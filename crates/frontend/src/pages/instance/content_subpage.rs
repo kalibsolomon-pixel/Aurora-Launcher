@@ -299,21 +299,21 @@ impl Render for InstanceContentSubpage {
 
         self.content_states.observe(self.content_type.content_folder());
 
+        use crate::aurora_ui::{bevel, components, tokens::*};
+
         let self_entity = cx.entity();
         let header = h_flex()
-            .gap_3()
-            .mb_1()
-            .ml_1()
-            .child(div().text_lg().child(self.content_type.title()))
-            .child(Button::new("update_check").label(t::instance::content::update::check::label(false)).success().compact().small().on_click({
+            .gap(SPACE_2)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
+            .child(components::raised(Button::new("update_check").label(t::instance::content::update::check::label(false)).primary().compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let instance_id = self.instance;
                 move |_, window, cx| {
                     crate::root::start_update_check(instance_id, &backend_handle, window, cx);
                 }
-            }))
-            .child(DropdownButton::new("addcontent")
-                .success()
+            })))
+            .child(components::raised(DropdownButton::new("addcontent")
+                .primary()
                 .small()
                 .button(match source {
                     PreferredAddContentSource::Modrinth => {
@@ -344,15 +344,15 @@ impl Render for InstanceContentSubpage {
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_file));
 
                     this.item(mr).when(schema::curseforge::curseforge_enabled(), |this| this.item(cf)).item(file)
-                }))
+                })))
             .when(!self.needs_update_check && self.update_count > 0, |this| {
-                this.child(Button::new("update_all")
+                this.child(components::raised(Button::new("update_all")
                     .label(match self.content_type {
                         ContentType::Mods => t::instance::content::update_all_mods(self.update_count),
                         ContentType::ResourcePacks => t::instance::content::update_all_resourcepacks(self.update_count),
                         ContentType::Shaders => t::instance::content::update_all_shaders(self.update_count),
                     })
-                    .success()
+                    .primary()
                     .compact()
                     .small()
                     .on_click({
@@ -366,7 +366,7 @@ impl Render for InstanceContentSubpage {
                                 page.content_list.update(cx, |_, cx| cx.notify());
                             }
                         })
-                    }))
+                    })))
             });
 
         let filter_bar_controls = h_flex()
@@ -404,11 +404,10 @@ impl Render for InstanceContentSubpage {
                 )
             )
             .absolute()
-            .top(px(4.0))
-            .right(px(12.0));
+            .top(SPACE_1)
+            .right(SPACE_3);
 
-        let theme = cx.theme();
-        v_flex().p_4().size_full()
+        components::card(cx).flex().flex_col().gap(SPACE_2).size_full()
             .child(header)
             .child(div()
                 .id("content-list-area")
@@ -420,11 +419,10 @@ impl Render for InstanceContentSubpage {
                     this.install_paths(paths.paths(), window, cx);
                 }))
                 .size_full()
-                .border_1()
-                .rounded(theme.radius)
-                .border_color(theme.border)
+                .bg(cx.theme().tab_bar)
                 .child(List::new(&self.content_list).search_placeholder(t::common::search()))
                 .child(filter_bar_controls)
+                .child(bevel::overlay(bevel::Bevel::Inset, BEVEL_SM))
                 .on_click({
                     let content_list = self.content_list.clone();
                     move |_, _, cx| {

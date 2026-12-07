@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{Hsla, px, white};
-use gpui_component::{Colorize, Theme, ThemeConfig, ThemeMode, ThemeSet};
+use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 
 /// Aurora Client's factory accent, so the launcher and the Client match out of the box.
 pub const DEFAULT_THEME_COLOR: &str = "#5C6BC0";
@@ -47,9 +47,15 @@ pub fn parse_theme_color(hex: &str) -> Option<Hsla> {
     gpui_component::try_parse_color(hex).ok()
 }
 
-/// The theme color lifted 15% toward white: hover states and the top of accent gradients.
+/// The theme color lifted 15% toward white: hover states and the top of accent gradients. Only lightness changes,
+/// so the hue never drifts (an HSL mix with white would pull it toward red).
 pub fn lifted(color: Hsla) -> Hsla {
-    color.mix(white(), 0.85)
+    Hsla { l: color.l + (1.0 - color.l) * 0.15, ..color }
+}
+
+/// The theme color deepened 25% toward black: pressed states.
+pub fn deepened(color: Hsla) -> Hsla {
+    Hsla { l: color.l * 0.75, ..color }
 }
 
 /// Forces square geometry and tints every accent role with `color`.
@@ -59,7 +65,7 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
     theme.tile_radius = px(0.0);
 
     let hover = lifted(color);
-    let active = color.mix(gpui::black(), 0.75);
+    let active = deepened(color);
     // Light accents such as Iron or Gold need dark text to stay readable.
     let on_color = if color.l > 0.62 { gpui::hsla(0.0, 0.0, 0.08, 1.0) } else { white() };
 
@@ -84,6 +90,9 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
     theme.chart_2 = color;
     theme.chart_1 = hover;
     theme.chart_3 = active;
+
+    // Buttons, switches and other gpui-component controls read the token copy, so rebuild it from the tinted colors.
+    theme.tokens = gpui_component::ThemeTokens::from(&theme.colors);
 }
 
 #[cfg(test)]

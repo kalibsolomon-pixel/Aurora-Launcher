@@ -1,21 +1,52 @@
 use std::rc::Rc;
 
 use gpui::*;
-use gpui_component::{ActiveTheme, ThemeRegistry, button::{Button, ButtonVariants}, select::{Select, SelectEvent}};
+use gpui_component::{ActiveTheme, Sizable, ThemeRegistry, button::Button, h_flex, input::{Input, InputEvent, InputState}, select::{Select, SelectEvent}};
 
-use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage}};
+use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot}};
 
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
     SettingPage {
-        title: t::settings::appearance,
+        title: t::aurora::customization,
         groups: vec![
             SettingGroup {
-                title: Some(t::settings::appearance::theme),
+                title: Some(t::aurora::theme_color),
                 items: vec![
+                    SettingItem {
+                        title: t::aurora::theme_color,
+                        description: t::aurora::theme_color_desc,
+                        widget: SettingItemWidget::Any(Rc::new(|_, cx| theme_color_swatches(cx))),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::custom_color,
+                        description: t::aurora::custom_color_desc,
+                        widget: SettingItemWidget::Any(Rc::new(custom_color_input)),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::mode,
+                        description: t::aurora::mode_desc,
+                        widget: SettingItemWidget::Any(Rc::new(|_, cx| theme_mode_strip(cx))),
+                        ..Default::default()
+                    },
+                ].into(),
+                searched_items: None
+            },
+            SettingGroup {
+                title: Some(t::aurora::advanced),
+                items: vec![
+                    SettingItem {
+                        title: t::aurora::advanced,
+                        description: t::aurora::advanced_desc,
+                        widget: SettingItemWidget::Any(Rc::new(|_, cx| advanced_toggle(cx))),
+                        ..Default::default()
+                    },
                     SettingItem {
                         title: t::settings::appearance::theme::base_theme,
                         description: t::settings::appearance::theme::base_theme_desc,
                         widget: create_theme_dropdown(window, cx),
+                        advanced: true,
                         ..Default::default()
                     },
                     SettingItem {
@@ -24,20 +55,22 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         widget: SettingItemWidget::Any(Rc::new({
                             let theme_folder = data.theme_folder.clone();
                             move |_, _| {
-                                Button::new("open-theme-folder").info().icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
+                                crate::aurora_ui::components::raised(Button::new("open-theme-folder").icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
                                     let theme_folder = theme_folder.clone();
                                     move |_, window, cx| {
                                         crate::open_folder(&theme_folder, window, cx);
                                     }
-                                }).into_any_element()
+                                }))
                             }
                         })),
+                        advanced: true,
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::appearance::theme::font,
                         description: t::settings::appearance::theme::font_desc,
                         widget: create_font_dropdown(window, cx),
+                        advanced: true,
                         ..Default::default()
                     },
                     SettingItem {
@@ -52,48 +85,42 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                             min: Some(8),
                             max: Some(32),
                         },
+                        advanced: true,
                         ..Default::default()
                     },
-                ].into(),
-                searched_items: None
-            },
-            SettingGroup {
-                title: Some(t::settings::appearance::window),
-                items: vec![
-                    SettingItem {
-                        title: t::settings::appearance::window::use_os_titlebar,
-                        description: t::settings::appearance::window::use_os_titlebar_desc,
-                        widget: SettingItemWidget::Switch(|cfg| cfg.use_os_titlebar, |cfg, val| cfg.use_os_titlebar = val),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::window::hide_main_window,
-                        description: t::settings::appearance::window::hide_main_window_desc,
-                        widget: SettingItemWidget::Switch(|cfg| cfg.hide_main_window_on_launch, |cfg, val| cfg.hide_main_window_on_launch = val),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::window::quit_when_main_window_closed,
-                        description: t::settings::appearance::window::quit_when_main_window_closed_desc,
-                        widget: SettingItemWidget::Switch(|cfg| cfg.quit_on_main_closed, |cfg, val| cfg.quit_on_main_closed = val),
-                        ..Default::default()
-                    },
-                ].into(),
-                searched_items: None
-            },
-            SettingGroup {
-                title: Some(t::settings::appearance::sidebar),
-                items: vec![
                     SettingItem {
                         title: t::settings::appearance::sidebar::show_sidebar_icons,
                         description: t::settings::appearance::sidebar::show_sidebar_icons_desc,
                         widget: SettingItemWidget::Switch(|cfg| cfg.show_sidebar_icons, |cfg, val| cfg.show_sidebar_icons = val),
+                        advanced: true,
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::appearance::sidebar::show_quickplay_page,
                         description: t::settings::appearance::sidebar::show_quickplay_page_desc,
                         widget: SettingItemWidget::Switch(|cfg| cfg.show_quickplay_page, |cfg, val| cfg.show_quickplay_page = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::window::use_os_titlebar,
+                        description: t::settings::appearance::window::use_os_titlebar_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.use_os_titlebar, |cfg, val| cfg.use_os_titlebar = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::window::hide_main_window,
+                        description: t::settings::appearance::window::hide_main_window_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.hide_main_window_on_launch, |cfg, val| cfg.hide_main_window_on_launch = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::window::quit_when_main_window_closed,
+                        description: t::settings::appearance::window::quit_when_main_window_closed_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.quit_on_main_closed, |cfg, val| cfg.quit_on_main_closed = val),
+                        advanced: true,
                         ..Default::default()
                     },
                 ].into(),
@@ -104,16 +131,118 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
     }
 }
 
-fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
-    let themes = ThemeRegistry::global(cx).sorted_themes()
-        .iter()
-        .map(|theme| NamedDropdownItem {
-            name: DropdownName::Literal(theme.name.clone()),
-            item: theme.name.clone()
+/// The saved theme color, or Aurora's default.
+fn current_theme_color(cx: &App) -> SharedString {
+    InterfaceConfig::get(cx).theme_color.clone()
+        .unwrap_or(SharedString::new_static(crate::aurora_ui::theme::DEFAULT_THEME_COLOR))
+}
+
+fn set_theme_color(hex: SharedString, cx: &mut App) {
+    InterfaceConfig::get_mut(cx).theme_color = Some(hex);
+    InterfaceConfig::apply_theme(cx, true);
+}
+
+/// Square bevelled swatches. Every swatch keeps the same 2 px frame, drawn only when selected, so none shift.
+fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::{components, theme::{THEME_COLOR_PRESETS, parse_theme_color}, tokens::{CONTROL_SM, SPACE_1}};
+
+    let current = current_theme_color(cx);
+    let selected_frame = cx.theme().foreground;
+    // A tight row (SPACE_1), so all presets fit beside the setting's title.
+    h_flex()
+        .gap(SPACE_1)
+        .children(THEME_COLOR_PRESETS.iter().map(|(name, hex)| {
+            let color = parse_theme_color(hex).expect("presets are valid colors");
+            let selected = current.eq_ignore_ascii_case(hex);
+            div()
+                .id(*name)
+                .flex_none()
+                .border_2()
+                .border_color(if selected { selected_frame } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(*name).build(window, cx))
+                .on_click(move |_, _, cx| set_theme_color(SharedString::new_static(hex), cx))
+                .child(components::raised(div().size(CONTROL_SM).bg(color)))
+        }))
+        .into_any_element()
+}
+
+/// A `#RRGGBB` field for any other color; invalid input is ignored.
+fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
+    let mut initialized = false;
+    let state = window.use_keyed_state("aurora-custom-theme-color", cx, |window, cx| {
+        initialized = true;
+        let mut state = InputState::new(window, cx).placeholder(crate::aurora_ui::theme::DEFAULT_THEME_COLOR);
+        state.set_value(current_theme_color(cx), window, cx);
+        state
+    });
+    // Follow swatch changes unless the user is typing.
+    let current = current_theme_color(cx);
+    if !initialized && !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value() != current {
+        state.update(cx, |state, cx| state.set_value(current, window, cx));
+    }
+    if initialized {
+        cx.subscribe_in(&state, window, |_, input, event: &InputEvent, _, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let value = input.read(cx).value().trim().to_uppercase();
+            if crate::aurora_ui::theme::parse_theme_color(&value).is_some() {
+                set_theme_color(value.into(), cx);
+            }
+        }).detach();
+    }
+    div().w(crate::aurora_ui::tokens::FIELD_SM).child(Input::new(&state).small()).into_any_element()
+}
+
+/// Dark, Light and Auto as a sunken tab strip.
+fn theme_mode_strip(cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::components;
+    use crate::interface_config::AuroraThemeMode;
+
+    let current = InterfaceConfig::get(cx).theme_mode;
+    let mut strip = components::tab_strip(cx);
+    for (mode, label) in [
+        (AuroraThemeMode::Dark, t::aurora::mode_dark()),
+        (AuroraThemeMode::Light, t::aurora::mode_light()),
+        (AuroraThemeMode::Auto, t::aurora::mode_auto()),
+    ] {
+        strip = strip.child(components::tab(label, label, mode == current, cx).on_click(move |_, _, cx| {
+            InterfaceConfig::get_mut(cx).theme_mode = mode;
+            InterfaceConfig::apply_theme(cx, true);
+        }));
+    }
+    strip.into_any_element()
+}
+
+/// Expands or collapses every advanced option.
+fn advanced_toggle(cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::{components::{ActionKind, action_button}, tokens::CONTROL_MD};
+
+    let expanded = InterfaceConfig::get(cx).show_advanced_customization;
+    action_button("aurora-advanced-toggle", ActionKind::Neutral, CONTROL_MD, cx)
+        .child(if expanded { t::aurora::hide_advanced() } else { t::aurora::show_advanced() })
+        .child(if expanded { PandoraIcon::ChevronUp } else { PandoraIcon::ChevronDown })
+        .on_click(|_, _, cx| {
+            let config = InterfaceConfig::get_mut(cx);
+            config.show_advanced_customization = !config.show_advanced_customization;
+            cx.refresh_windows();
         })
+        .into_any_element()
+}
+
+fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
+    let aurora = SharedString::new_static(crate::interface_config::DEFAULT_THEME);
+    let themes = std::iter::once(NamedDropdownItem { name: DropdownName::Literal(aurora.clone()), item: aurora.clone() })
+        .chain(ThemeRegistry::global(cx).sorted_themes()
+            .iter()
+            .map(|theme| NamedDropdownItem {
+                name: DropdownName::Literal(theme.name.clone()),
+                item: theme.name.clone()
+            }))
         .collect();
 
-    let initial = cx.theme().theme_name().clone();
+    let initial = InterfaceConfig::get(cx).active_theme.clone().unwrap_or(aurora);
     let dropdown = SearchableNamedDropdown::create_and_select(themes, initial, window, cx);
 
     cx.subscribe(&dropdown, |_, event: &SelectEvent<_>, cx| {

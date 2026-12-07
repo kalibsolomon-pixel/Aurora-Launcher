@@ -5161,3 +5161,47 @@ en = "Update to the newest verified release"
 en = "Managed by Aurora Launcher. Use Check for updates to find new versions"
 [aurora.import_2x_found]
 en = "Aurora Launcher 2.x was found. Choose what to import; your 2.x data is left unchanged."
+[aurora.overview]
+en = "Overview"
+[aurora.play]
+en = "PLAY"
+[aurora.playtime]
+en = "Playtime"
+[aurora.last_played]
+en = "Last played"
+[aurora.never_played]
+en = "Never"
+[aurora.today]
+en = "Today"
+[aurora.yesterday]
+en = "Yesterday"
+[aurora.days_ago]
+en = "${days: &str} days ago"
+[aurora.customization]
+en = "Customization"
+[aurora.theme_color]
+en = "Theme color"
+[aurora.theme_color_desc]
+en = "Tints buttons, selections, tabs and badges"
+[aurora.custom_color]
+en = "Custom color"
+[aurora.custom_color_desc]
+en = "Any color as #RRGGBB"
+[aurora.mode]
+en = "Mode"
+[aurora.mode_desc]
+en = "Dark, light, or follow the system"
+[aurora.mode_dark]
+en = "Dark"
+[aurora.mode_light]
+en = "Light"
+[aurora.mode_auto]
+en = "Auto"
+[aurora.advanced]
+en = "Advanced"
+[aurora.advanced_desc]
+en = "Base theme, fonts, sidebar and window behaviour"
+[aurora.show_advanced]
+en = "Show"
+[aurora.hide_advanced]
+en = "Hide"

@@ -21,6 +21,9 @@ pub const CONTROL_MD: Pixels = px(28.0);
 /// The primary Play button.
 pub const CONTROL_LG: Pixels = px(40.0);
 
+/// Short text fields, such as a `#RRGGBB` color.
+pub const FIELD_SM: Pixels = px(120.0);
+
 /// Instance or mod icon in a list row.
 pub const ICON_ROW: Pixels = px(28.0);
 /// Instance icon in a page header.

@@ -34,6 +34,8 @@ pub struct InterfaceConfig {
     pub theme_color: Option<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub theme_mode: AuroraThemeMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub show_advanced_customization: bool,
 
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -129,7 +131,8 @@ pub struct InterfaceConfig {
     pub quickplay_minecraft_version: Option<SharedString>,
 }
 
-pub const DEFAULT_THEME: &'static str = "Default Dark";
+/// The base theme entry that means "Aurora's own theme for the current mode".
+pub const DEFAULT_THEME: &'static str = "Aurora";
 
 #[cfg(windows)]
 pub const DEFAULT_FONT: &'static str = "Inter 24pt 24pt";
@@ -312,6 +315,7 @@ impl Default for InterfaceConfig {
             font_size: None,
             theme_color: None,
             theme_mode: Default::default(),
+            show_advanced_customization: false,
             main_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),

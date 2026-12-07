@@ -9,7 +9,7 @@ use schema::pandora_update::UpdatePrompt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, menu::{MenuGroup, MenuGroupItem}, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}, shrinking_text::ShrinkingText}, entity::{
+    component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}, shrinking_text::ShrinkingText}, entity::{
         DataEntities, account::AccountExt, instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, quickplay::QuickplayPage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
 };
@@ -254,6 +254,11 @@ impl LauncherUI {
         let mut pending_page = None;
 
         Self::offer_aurora2_import(&data.backend_handle, window, cx);
+        cx.observe_window_appearance(window, |_, _, cx| {
+            if InterfaceConfig::get(cx).theme_mode == crate::interface_config::AuroraThemeMode::Auto {
+                InterfaceConfig::apply_theme(cx, false);
+            }
+        }).detach();
 
         let page = match Self::create_page(&data, main_page.clone(), window, cx) {
             Ok(page) => page,
@@ -499,63 +504,95 @@ impl Render for LauncherUI {
         ];
 
         let sidebar_pages = if !iconized_sidebar {
-            let mut groups: heapless::Vec<MenuGroup, 4> = heapless::Vec::new();
+            use crate::aurora_ui::{components, tokens::*};
+            let muted = cx.theme().muted_foreground;
 
-            for (group_name, group_entries) in page_groups {
-                let mut group = MenuGroup::new(*group_name);
+            let mut pages = v_flex().gap(SPACE_1);
+            for (_, group_entries) in page_groups {
                 for (show, title, icon, page) in *group_entries {
-                    if !*show {
+                    // Instances live in their own section below.
+                    if !*show || *page == PageType::Instances {
                         continue;
                     }
                     let page = page.clone();
-                    group = group.child(MenuGroupItem::new(*title)
-                        .when(show_sidebar_icons, |this| this.icon(icon.clone()))
-                        .active(page_type == page)
+                    pages = pages.child(components::selectable(page_type == page, cx)
+                        .id(*title)
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .px(SPACE_2)
+                        .h(CONTROL_MD)
+                        .when(show_sidebar_icons, |this| this.child(icon.clone()))
+                        .child(*title)
                         .on_click(cx.listener(move |launcher, _, window, cx| {
                             launcher.switch_page(page.clone(), &[], window, cx);
                         })));
                 }
-                let _ = groups.push(group);
             }
 
-            if !self.recent_instances.is_empty() {
-                let mut recent_instances_group = MenuGroup::new(t::instance::recent());
+            let instances_header = h_flex()
+                .px(SPACE_2)
+                .pt(SPACE_3)
+                .pb(SPACE_1)
+                .gap(SPACE_2)
+                .text_xs()
+                .text_color(muted)
+                .child(div()
+                    .id("instances-section")
+                    .flex_1()
+                    .cursor_pointer()
+                    .child(t::instance::title().to_uppercase())
+                    .on_click(cx.listener(|launcher, _, window, cx| {
+                        launcher.switch_page(PageType::Instances, &[], window, cx);
+                    })))
+                .child(div()
+                    .id("instances-create")
+                    .cursor_pointer()
+                    .child(PandoraIcon::Plus)
+                    .tooltip(|window, cx| Tooltip::new(t::instance::create()).build(window, cx))
+                    .on_click({
+                        let data = self.data.clone();
+                        move |_, window, cx| {
+                            crate::modals::create_instance::open_create_instance(data.metadata.clone(),
+                                data.instances.clone(), data.backend_handle.clone(), window, cx);
+                        }
+                    }));
 
-                for instance in &self.recent_instances {
-                    let name = instance.name.clone();
-                    let active = page_type == PageType::InstancePage { name: name.clone() };
-                    let item = MenuGroupItem::new(name.clone())
-                        .when(show_sidebar_icons, |this| {
-                            let size = (window.rem_size().as_f32() * 0.875).round() as u32;
-                            let size_px = px(size as f32);
-                            let icon = if let Some(icon) = instance.icon.clone() {
-                                let transform = png_render_cache::ImageTransformation::Resize { width: size, height: size };
-                                png_render_cache::render_with_transform(icon, transform, cx)
-                                    .rounded(cx.theme().radius).size(size_px).min_w(size_px).min_h(size_px).into_any_element()
-                            } else {
-                                let icon_path = instance.configuration.instance_fallback_icon
-                                    .map(|s| s.as_str())
-                                    .unwrap_or("icons/box.svg");
-                                Icon::default().path(icon_path).size(size_px).min_w(size_px).min_h(size_px).into_any_element()
-                            };
-                            this.icon(icon)
-                        })
-                        .active(active)
-                        .on_click(cx.listener(move |launcher, _, window, cx| {
-                            launcher.switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
-                        }));
-                    recent_instances_group = recent_instances_group.child(item);
-                }
-
-                let _ = groups.push(recent_instances_group);
+            let instances: Vec<InstanceEntry> = self.data.instances.read(cx).entries.values()
+                .map(|entry| entry.read(cx).clone())
+                .filter(|entry| entry.name != schema::quickplay::INSTANCE_NAME)
+                .collect();
+            let mut instance_list = v_flex().gap(SPACE_1);
+            for instance in instances {
+                let name = instance.name.clone();
+                let selected = page_type == PageType::InstancePage { name: name.clone() };
+                let details = format!("{} · {}", instance.configuration.minecraft_version,
+                    instance.configuration.loader.pretty_name());
+                instance_list = instance_list.child(components::selectable(selected, cx)
+                    .id(SharedString::from(format!("sidebar-instance-{name}")))
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .px(SPACE_2)
+                    .py(SPACE_1)
+                    .child(instance_icon(&instance, ICON_ROW, cx))
+                    .child(v_flex()
+                        .min_w_0()
+                        .child(div().truncate().child(name.clone()))
+                        .child(div().text_xs().text_color(muted).truncate().child(details)))
+                    .on_click(cx.listener(move |launcher, _, window, cx| {
+                        launcher.switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
+                    })));
             }
 
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .px_3()
-                .gap_y_3()
-                .children(groups)
+                .px(SPACE_2)
+                .text_sm()
+                .child(pages)
+                .child(instances_header)
+                .child(instance_list)
                 .overflow_y_scrollbar()
                 .into_any_element()
         } else {
@@ -682,10 +719,11 @@ impl Render for LauncherUI {
         let account_button = h_flex()
             .id("account-button")
             .flex_1()
-            .p_2()
+            .px(crate::aurora_ui::tokens::SPACE_2)
+            .py(crate::aurora_ui::tokens::SPACE_1)
             .max_w_full()
-            .gap_2()
-            .justify_center()
+            .gap(crate::aurora_ui::tokens::SPACE_2)
+            .when(iconized_sidebar, |this| this.justify_center())
             .text_size(rems(0.9375))
             .line_height(rems(1.0))
             .rounded(cx.theme().radius)
@@ -693,7 +731,10 @@ impl Render for LauncherUI {
                 this.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
-            .child(account_head.size_8().min_w_8().min_h_8())
+            .child(crate::aurora_ui::components::raised(account_head
+                .size(crate::aurora_ui::tokens::ICON_ROW)
+                .min_w(crate::aurora_ui::tokens::ICON_ROW)
+                .min_h(crate::aurora_ui::tokens::ICON_ROW)))
             .when(!iconized_sidebar, |this| this.child(ShrinkingText::new(account_name)))
             .on_click({
                 let data = self.data.clone();
@@ -710,7 +751,11 @@ impl Render for LauncherUI {
 
         let settings_button = div()
             .id("settings-button")
-            .p_2()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
@@ -725,7 +770,11 @@ impl Render for LauncherUI {
             });
         let bug_report_button = div()
             .id("bug-report-button")
-            .p_2()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
@@ -743,7 +792,11 @@ impl Render for LauncherUI {
         let discord_invite = option_env!("DISCORD_INVITE").unwrap_or("");
         let discord_button = div()
             .id("discord-button")
-            .p_2()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
@@ -790,21 +843,31 @@ impl Render for LauncherUI {
                     window.start_window_move();
                 }
             }))
-            .when_else(cfg!(target_os = "macos"), |this| this.pt(px(41.0)), |this| this.pt(px(14.0)))
-            .px_5()
-            .pb_2()
-            .gap_2()
+            .when_else(cfg!(target_os = "macos"), |this| this.pt(px(40.0)), |this| this.pt(crate::aurora_ui::tokens::SPACE_3))
+            .px(crate::aurora_ui::tokens::SPACE_4)
+            .pb(crate::aurora_ui::tokens::SPACE_3)
+            .gap(crate::aurora_ui::tokens::SPACE_2)
             .w_full()
-            .justify_center()
+            .when_else(iconized_sidebar, |this| this.justify_center(), |this| this.justify_start())
             .text_size(rems(0.9375))
-            .child(Icon::new(PandoraIcon::Pandora).size_8().min_w_8().min_h_8())
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(aurora_mark(cx))
             .when(!iconized_sidebar, |this| this.child(t::common::app_name()));
         let footer_buttons = h_flex()
             .when(iconized_sidebar, |this| this.flex_col())
             .child(settings_button)
             .child(bug_report_button)
             .when(!discord_invite.is_empty(), |this| this.child(discord_button));
-        let footer = v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(account_button);
+        let footer = if iconized_sidebar {
+            v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(account_button)
+        } else {
+            v_flex()
+                .px(crate::aurora_ui::tokens::SPACE_2)
+                .pb(crate::aurora_ui::tokens::SPACE_2)
+                .gap(crate::aurora_ui::tokens::SPACE_2)
+                .child(crate::aurora_ui::components::groove())
+                .child(h_flex().gap(crate::aurora_ui::tokens::SPACE_1).child(account_button).child(footer_buttons))
+        };
         let sidebar = v_flex()
             .size_full()
             .min_size_full()
@@ -870,4 +933,35 @@ fn open_bug_report_url(window: &mut Window, cx: &mut App) {
     };
 
     cx.open_url(&format!("{}/issues/new?body={}", github, urlencoding::encode(&body)));
+}
+
+/// Aurora's mark: an accent square with a bevel, sized like a list icon.
+fn aurora_mark(cx: &App) -> AnyElement {
+    use crate::aurora_ui::{components, tokens::ICON_ROW};
+    components::raised(components::accent_face(cx)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(ICON_ROW)
+        .font_weight(FontWeight::BOLD)
+        .child("A"))
+}
+
+/// An instance's icon (its own image or its fallback icon) at `size`, with a raised bevel.
+pub fn instance_icon(instance: &InstanceEntry, size: Pixels, cx: &mut App) -> AnyElement {
+    let icon = if let Some(icon) = instance.icon.clone() {
+        let pixels = size.as_f32().round() as u32;
+        let transform = png_render_cache::ImageTransformation::Resize { width: pixels, height: pixels };
+        png_render_cache::render_with_transform(icon, transform, cx).size(size).min_w(size).min_h(size).into_any_element()
+    } else {
+        let icon_path = instance.configuration.instance_fallback_icon.map(|s| s.as_str()).unwrap_or("icons/box.svg");
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(size)
+            .child(Icon::default().path(icon_path).size(size * 0.6))
+            .into_any_element()
+    };
+    crate::aurora_ui::components::raised(icon)
 }

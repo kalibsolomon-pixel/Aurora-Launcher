@@ -345,8 +345,12 @@ impl SettingsRoot {
 
                 let mut has_backend_missing = false;
 
+                let show_advanced = group.searched_items.is_some() || InterfaceConfig::get(cx).show_advanced_customization;
                 for item_ix in items {
                     let item = &group.items[item_ix];
+                    if item.advanced && !show_advanced {
+                        continue;
+                    }
 
                     let widget = match &item.widget {
                         SettingItemWidget::None => {
@@ -505,6 +509,8 @@ struct SettingItem {
     title: fn() -> &'static str,
     description: fn() -> &'static str,
     widget: SettingItemWidget,
+    /// Shown only while the Customization page's Advanced section is expanded, or when a search matches it.
+    advanced: bool,
     casefolded_title: Option<String>,
     casefolded_description: Option<String>,
 }
@@ -515,6 +521,7 @@ impl Clone for SettingItem {
             title: self.title.clone(),
             description: self.description.clone(),
             widget: self.widget.clone(),
+            advanced: self.advanced,
             casefolded_title: None,
             casefolded_description: None
         }
@@ -527,6 +534,7 @@ impl Default for SettingItem {
             title: || "",
             description: || "",
             widget: SettingItemWidget::default(),
+            advanced: false,
             casefolded_title: None,
             casefolded_description: None
         }

@@ -101,7 +101,8 @@
         "base.magenta": "purple-400",
         "base.magenta.light": "purple-300",
         "base.cyan": "cyan-400",
-        "base.cyan.light": "cyan-300"
+        "base.cyan.light": "cyan-300",
+        "switch.thumb.background": "#c9ccd6"
       },
       "highlight": {
         "editor.foreground": "#CACCCA",
@@ -319,6 +320,7 @@
         "base.magenta.light": "purple-400",
         "base.cyan": "cyan-600",
         "base.cyan.light": "cyan-400",
+        "switch.thumb.background": "#ffffff",
         "description_list_label.background": "#f7f8fb"
       },
       "highlight": {

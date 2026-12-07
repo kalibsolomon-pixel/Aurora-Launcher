@@ -128,74 +128,79 @@ impl Render for InstanceQuickplaySubpage {
                 .send_with_serial(MessageToBackend::RequestLoadServers { id: instance_id }, &self.servers_serial);
         }
 
-        let worlds_header = div().mb_1().ml_1().text_lg().child(t::instance::worlds());
-        let servers_header = div().mb_1().ml_1().text_lg().child(t::instance::servers());
+        use crate::aurora_ui::{components, tokens::*};
+
         let total_playtime = format_playtime(playtime.total_secs);
         let current_session = if playtime.current_session_secs > 0 {
             format_playtime(playtime.current_session_secs)
         } else {
             t::instance::current_session::not_running().into()
         };
+        let last_played: SharedString = match playtime.last_played_unix_ms {
+            Some(unix_ms) => format_last_played(unix_ms),
+            None => t::aurora::never_played().into(),
+        };
+        let muted = theme.muted_foreground;
+        let stat = |label: &'static str, value: SharedString| {
+            v_flex()
+                .flex_1()
+                .gap(SPACE_1)
+                .child(div().text_sm().text_color(muted).child(label))
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(value))
+        };
+
+        let playtime_card = components::card(cx)
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
+            .child(h_flex()
+                .gap(SPACE_3)
+                .child(stat(t::instance::total_playtime(), total_playtime))
+                .child(stat(t::instance::current_session(), current_session.into()))
+                .child(stat(t::aurora::last_played(), last_played)));
+
+        let list_card = |title: &'static str, list: AnyElement| {
+            components::card(cx)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(SPACE_2)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(components::well(cx).flex().flex_col().flex_1().min_h_0().text_sm().child(list))
+        };
 
         v_flex()
-            .p_4()
-            .gap_4()
             .size_full()
-            .child(
-                h_flex()
-                    .gap_4()
-                    .child(card(
-                        t::instance::current_session(),
-                        current_session.into(),
-                        theme,
-                    ))
-                    .child(card(
-                        t::instance::total_playtime(),
-                        total_playtime,
-                        theme,
-                    )),
-            )
-            .child(
-                h_flex()
-                    .size_full()
-                    .gap_4()
-                    .child(
-                        v_flex().size_full().child(worlds_header).child(
-                            v_flex()
-                                .text_base()
-                                .size_full()
-                                .border_1()
-                                .rounded(theme.radius)
-                                .border_color(theme.border)
-                                .child(List::new(&self.world_list).search_placeholder(t::common::search())),
-                        ),
-                    )
-                    .child(
-                        v_flex().size_full().child(servers_header).child(
-                            v_flex()
-                                .text_base()
-                                .size_full()
-                                .border_1()
-                                .rounded(theme.radius)
-                                .border_color(theme.border)
-                                .child(List::new(&self.server_list).search_placeholder(t::common::search())),
-                        ),
-                    ),
-            )
+            .gap(SPACE_3)
+            .child(playtime_card)
+            .child(h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .gap(SPACE_3)
+                .child(list_card(t::instance::worlds(), List::new(&self.world_list)
+                    .search_placeholder(t::common::search())
+                    .into_any_element()))
+                .child(list_card(t::instance::servers(), List::new(&self.server_list)
+                    .search_placeholder(t::common::search())
+                    .into_any_element())))
     }
 }
 
-fn card(label: impl Into<SharedString>, value: SharedString, theme: &Theme) -> Div {
-    v_flex()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .min_w_40()
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius)
-        .child(div().text_sm().text_color(theme.muted_foreground).child(label.into()))
-        .child(div().text_lg().child(value))
+/// "Today", "Yesterday", "3 days ago" or the date, from a Unix time in milliseconds.
+fn format_last_played(unix_ms: i64) -> SharedString {
+    let Some(played) = chrono::DateTime::from_timestamp_millis(unix_ms) else {
+        return t::aurora::never_played().into();
+    };
+    let days = (chrono::Utc::now().date_naive() - played.date_naive()).num_days();
+    match days {
+        ..=0 => t::aurora::today().into(),
+        1 => t::aurora::yesterday().into(),
+        2..=30 => t::aurora::days_ago(&days.to_string()).into(),
+        _ => played.format("%Y-%m-%d").to_string().into(),
+    }
 }
 
 fn format_playtime(total_secs: u64) -> SharedString {

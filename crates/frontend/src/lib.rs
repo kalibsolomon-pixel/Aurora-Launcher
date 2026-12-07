@@ -92,6 +92,9 @@ pub fn start(
             InterfaceConfig::apply_theme(cx, true);
         });
         InterfaceConfig::apply_theme(cx, false);
+        // gpui-component re-applies the plain base theme whenever the registry reloads (for example when the themes
+        // folder changes). Registered after its observer, this puts Aurora's geometry and theme color back on top.
+        cx.observe_global::<gpui_component::ThemeRegistry>(|cx| InterfaceConfig::apply_theme(cx, false)).detach();
 
         cx.set_quit_mode(QuitMode::Explicit);
 
