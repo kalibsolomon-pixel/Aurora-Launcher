@@ -66,6 +66,14 @@ pub enum MessageToBackend {
         loader: Loader,
         icon: Option<EmbeddedOrRaw>,
     },
+    /// A Fabric instance with the newest compatible Aurora Client, Fabric API and optionally Ephemera.
+    CreateAuroraInstance {
+        name: Ustr,
+        version: Ustr,
+        include_ephemera: bool,
+        icon: Option<EmbeddedOrRaw>,
+        modal_action: ModalAction,
+    },
     DeleteInstance {
         id: InstanceID,
     },

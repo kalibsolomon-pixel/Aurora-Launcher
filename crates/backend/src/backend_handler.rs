@@ -92,6 +92,12 @@ impl BackendState {
             MessageToBackend::CreateInstance { name, version, loader, icon } => {
                 self.create_instance(&name, &version, loader, icon);
             },
+            MessageToBackend::CreateAuroraInstance { name, version, include_ephemera, icon, modal_action } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.create_aurora_instance(name, version, include_ephemera, icon, modal_action).await;
+                });
+            },
             MessageToBackend::DeleteInstance { id } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     let result = std::fs::remove_dir_all(&instance.root_path);

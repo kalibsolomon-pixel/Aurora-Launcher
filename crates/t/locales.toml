@@ -5142,3 +5142,16 @@ hu = "mp"
 ru = "с"
 fr = "s"
 it = "s"
+
+
+# Aurora Launcher
+[aurora.loader]
+en = "Aurora"
+[aurora.include_ephemera]
+en = "Include Ephemera performance engine"
+[aurora.description]
+en = "Fabric with the newest Aurora Client and Fabric API for this Minecraft version"
+[aurora.creating]
+en = "Creating Aurora instance"
+[aurora.create_error]
+en = "Unable to create Aurora instance"

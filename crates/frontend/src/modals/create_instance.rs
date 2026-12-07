@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use bridge::{handle::BackendHandle, message::{EmbeddedOrRaw, MessageToBackend}};
+use bridge::{handle::BackendHandle, message::{EmbeddedOrRaw, MessageToBackend}, modal_action::ModalAction};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Icon, Selectable, WindowExt, alert::Alert, button::{Button, ButtonGroup, ButtonVariants}, checkbox::Checkbox, dialog::Dialog, h_flex, input::{Input, InputEvent, InputState}, select::{Select, SelectState}, skeleton::Skeleton, v_flex
@@ -16,6 +16,9 @@ struct CreateInstanceModalState {
     minecraft_version_dropdown: Entity<SelectState<VersionList>>,
     name_input_state: Entity<InputState>,
     selected_loader: Loader,
+    /// The Aurora preset: Fabric with Aurora Client, Fabric API and optionally Ephemera.
+    aurora_selected: bool,
+    include_ephemera: bool,
     loaded_versions: bool,
     error_loading_versions: Option<SharedString>,
     name_invalid: bool,
@@ -73,7 +76,9 @@ impl CreateInstanceModalState {
             backend_handle,
             minecraft_version_dropdown,
             name_input_state,
-            selected_loader: Loader::Vanilla,
+            selected_loader: Loader::Fabric,
+            aurora_selected: true,
+            include_ephemera: true,
             loaded_versions: false,
             error_loading_versions: None,
             name_invalid: false,
@@ -245,33 +250,41 @@ impl CreateInstanceModalState {
                 .outline()
                 .h_full()
                 .child(
+                    Button::new("loader-aurora")
+                        .label(t::aurora::loader())
+                        .selected(self.aurora_selected),
+                )
+                .child(
                     Button::new("loader-vanilla")
                         .label(t::instance::vanilla())
-                        .selected(self.selected_loader == Loader::Vanilla),
+                        .selected(!self.aurora_selected && self.selected_loader == Loader::Vanilla),
                 )
                 .child(
                     Button::new("loader-fabric")
                         .label(t::modrinth::category::fabric())
-                        .selected(self.selected_loader == Loader::Fabric),
+                        .selected(!self.aurora_selected && self.selected_loader == Loader::Fabric),
                 )
                 .child(
                     Button::new("loader-forge")
                         .label(t::modrinth::category::forge())
-                        .selected(self.selected_loader == Loader::Forge),
+                        .selected(!self.aurora_selected && self.selected_loader == Loader::Forge),
                 )
                 .child(
                     Button::new("loader-neoforge")
                         .label(t::modrinth::category::neoforge())
-                        .selected(self.selected_loader == Loader::NeoForge),
+                        .selected(!self.aurora_selected && self.selected_loader == Loader::NeoForge),
                 )
                 .on_click(cx.listener(move |this, selected: &Vec<usize>, _, _| {
-                    match selected.first() {
-                        Some(0) => this.selected_loader = Loader::Vanilla,
-                        Some(1) => this.selected_loader = Loader::Fabric,
-                        Some(2) => this.selected_loader = Loader::Forge,
-                        Some(3) => this.selected_loader = Loader::NeoForge,
-                        _ => {},
+                    let (aurora, loader) = match selected.first() {
+                        Some(0) => (true, Loader::Fabric),
+                        Some(1) => (false, Loader::Vanilla),
+                        Some(2) => (false, Loader::Fabric),
+                        Some(3) => (false, Loader::Forge),
+                        Some(4) => (false, Loader::NeoForge),
+                        _ => return,
                     };
+                    this.aurora_selected = aurora;
+                    this.selected_loader = loader;
                 }))
                 .into_any_element();
         };
@@ -284,6 +297,19 @@ impl CreateInstanceModalState {
             ))
             .child(crate::labelled(t::instance::version(), v_flex().gap_2().child(version_dropdown).child(show_snapshots_button)))
             .child(crate::labelled(t::instance::modloader(), loader_button_group))
+            .when(self.loaded_versions && self.aurora_selected, |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::description()))
+                        .child(
+                            Checkbox::new("include_ephemera")
+                                .checked(self.include_ephemera)
+                                .label(t::aurora::include_ephemera())
+                                .on_click(cx.listener(|this, include: &bool, _, _| this.include_ephemera = *include)),
+                        ),
+                )
+            })
             .child(h_flex().gap_2().child(Button::new("icon").icon(PandoraIcon::Plus).label(t::instance::select_icon()).on_click({
                 let entity = cx.entity();
                 move |_, window, cx| {
@@ -336,6 +362,26 @@ impl CreateInstanceModalState {
                             let mut name = this.name_input_state.read(cx).value().clone();
                             if name.is_empty() {
                                 name = this.unique_fallback_name.clone();
+                            }
+
+                            if this.aurora_selected {
+                                let modal_action = ModalAction::default();
+                                this.backend_handle.send(MessageToBackend::CreateAuroraInstance {
+                                    name: name.as_str().into(),
+                                    version: selected_version.as_str().into(),
+                                    include_ephemera: this.include_ephemera,
+                                    icon: this.icon.clone(),
+                                    modal_action: modal_action.clone(),
+                                });
+                                window.close_dialog(cx);
+                                crate::modals::generic::show_modal(
+                                    window,
+                                    cx,
+                                    t::aurora::creating().into(),
+                                    t::aurora::create_error().into(),
+                                    modal_action,
+                                );
+                                return;
                             }
 
                             this.backend_handle.send(MessageToBackend::CreateInstance {
