@@ -422,7 +422,7 @@ impl InstanceList {
             ).child(h_flex()
                 .gap(SPACE_2)
                 .child(play_button.flex_1().small())
-                .child(Button::new(("view", index)).flex_1().small().ghost().label(t::instance::view()).on_click({
+                .child(Button::new(("view", index)).flex_1().small().label(t::instance::view()).on_click({
                     let name = item.name.clone();
                     move |_, window, cx| {
                         root::switch_page(ui::PageType::InstancePage { name: name.clone() },

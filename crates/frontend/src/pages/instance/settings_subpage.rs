@@ -934,7 +934,7 @@ impl InstanceSettingsSubpage {
             },
             None => {
                 let backend = self.backend_handle.clone();
-                let mut col = v_flex().gap(SPACE_1).child(
+                let mut col = v_flex().gap(SPACE_1).items_start().child(
                     Button::new("add_ephemera")
                         .small()
                         .icon(PandoraIcon::Plus)
@@ -972,7 +972,7 @@ impl InstanceSettingsSubpage {
             },
         };
 
-        let mut section = v_flex().gap(SPACE_2).child(client_row).child(ephemera_row);
+        let mut section = v_flex().gap(SPACE_2).items_start().child(client_row).child(ephemera_row);
         if let Some(banner) = crate::modals::add_aurora::render_conflict_banners(
             instance_id, status, &self.backend_handle, mods_locked, cx,
         ) {
@@ -1447,7 +1447,7 @@ impl Render for InstanceSettingsSubpage {
             .child(crate::labelled(
                 t::instance::sync::label(),
                 // Stated positively: on means this instance takes part in syncing.
-                Switch::new("syncing").label(t::aurora::sync_this_instance()).checked(!self.disable_file_syncing).on_click(cx.listener(|page, value: &bool, _, _| {
+                Switch::new("syncing").label_leading().label(t::aurora::sync_this_instance()).checked(!self.disable_file_syncing).on_click(cx.listener(|page, value: &bool, _, _| {
                     page.disable_file_syncing = !*value;
                     page.backend_handle.send(MessageToBackend::SetInstanceDisableFileSyncing {
                         id: page.instance_id,
@@ -1484,7 +1484,7 @@ impl Render for InstanceSettingsSubpage {
             .child(self.render_performance(cx))
             .child(v_flex()
                 .gap_1()
-                .child(Switch::new("memory").label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("memory").label_leading().label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.memory_override_enabled != *value {
                         page.memory_override_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceMemory {
@@ -1494,28 +1494,23 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(h_flex()
+                .child(v_flex()
                     .gap_1()
                     .opacity(if memory_override_enabled { 1.0 } else { 0.45 })
-                    .child(v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(NumberInput::new(&self.memory_min_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))
-                        .child(NumberInput::new(&self.memory_max_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))
-                    )
-                    .child(v_flex()
-                        .flex_none()
-                        .gap_1()
-                        .line_height(px(24.0))
-                        .child(t::common::min())
-                        .child(t::common::max()))
+                    .child(h_flex()
+                        .gap(SPACE_3)
+                        .child(div().w(rems(4.5)).text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::memory_minimum()))
+                        .child(div().w(rems(14.0)).child(NumberInput::new(&self.memory_min_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))))
+                    .child(h_flex()
+                        .gap(SPACE_3)
+                        .child(div().w(rems(4.5)).text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::memory_maximum()))
+                        .child(div().w(rems(14.0)).child(NumberInput::new(&self.memory_max_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))))
                 )
             )
             .child(self.render_game_window(cx))
             .child(v_flex()
                 .gap_1()
-                .child(Switch::new("jvm_flags").label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("jvm_flags").label_leading().label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_flags_enabled != *value {
                         page.jvm_flags_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
@@ -1529,7 +1524,7 @@ impl Render for InstanceSettingsSubpage {
             )
             .child(v_flex()
                 .gap_1()
-                .child(Switch::new("jvm_binary").label(t::instance::jvm_binary()).checked(jvm_binary_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("jvm_binary").label_leading().label(t::instance::jvm_binary()).checked(jvm_binary_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_binary_enabled != *value {
                         page.jvm_binary_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmBinary {
@@ -1551,7 +1546,7 @@ impl Render for InstanceSettingsSubpage {
             )
             .child(v_flex()
                 .gap_1()
-                .child(Switch::new("system_glfw").label(t::instance::glfw_lib()).checked(self.override_glfw_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("system_glfw").label_leading().label(t::instance::glfw_lib()).checked(self.override_glfw_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.override_glfw_enabled != *value {
                         page.override_glfw_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceSystemLibraries {
@@ -1572,7 +1567,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
             ).child(v_flex()
                 .gap_1()
-                .child(Switch::new("system_openal").label(t::instance::openal_lib()).checked(self.override_openal_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("system_openal").label_leading().label(t::instance::openal_lib()).checked(self.override_openal_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.override_openal_enabled != *value {
                         page.override_openal_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceSystemLibraries {
@@ -1594,7 +1589,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
             ).child(v_flex()
                 .gap_1()
-                .child(Switch::new("wrapper_command").label(t::instance::wrapper_command()).checked(wrapper_command_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("wrapper_command").label_leading().label(t::instance::wrapper_command()).checked(wrapper_command_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.wrapper_command_enabled != *value {
                         page.wrapper_command_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceWrapperCommand {

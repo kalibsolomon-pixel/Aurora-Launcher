@@ -547,6 +547,17 @@ impl SyncingPage {
                 }))
         };
 
+        // Instances that could not link yet, once for the whole group.
+        let mut waiting: Vec<Arc<str>> = Vec::new();
+        for state in group.targets.values().filter(|state| state.enabled) {
+            for name in &state.cannot_sync_instances {
+                if !waiting.contains(name) {
+                    waiting.push(name.clone());
+                }
+            }
+        }
+        let warning = cx.theme().warning;
+
         v_flex()
             .gap(SPACE_2)
             .child(
@@ -555,6 +566,17 @@ impl SyncingPage {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::sync_shared()))
                     .child(div().text_sm().text_color(muted).child(t::aurora::sync_shared_help())),
             )
+            .when(!waiting.is_empty() && !group.members.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .gap(SPACE_2)
+                        .items_start()
+                        .text_sm()
+                        .text_color(warning)
+                        .child(div().flex_none().child(PandoraIcon::Clock))
+                        .child(div().flex_1().min_w_0().child(t::aurora::sync_waiting_banner(&waiting.join(", ")))),
+                )
+            })
             .child(div().grid().grid_cols(3).gap(SPACE_2).children(tiles))
             .child(
                 h_flex()
@@ -587,8 +609,7 @@ impl SyncingPage {
         let status: Option<(SharedString, bool)> = state.filter(|_| enabled && !group.members.is_empty()).map(|state| {
             let total = group.members.len();
             if state.cannot_sync_count > 0 {
-                let names = state.cannot_sync_instances.join(", ");
-                (t::aurora::sync_waiting(&state.cannot_sync_count.to_string(), &names).into(), true)
+                (t::aurora::sync_waiting_short(&state.cannot_sync_count.to_string()).into(), true)
             } else if is_file {
                 (t::aurora::sync_file_status(&total.to_string()).into(), false)
             } else {
@@ -613,12 +634,8 @@ impl SyncingPage {
                     page.send(message, format!("{group_id}/{target}"), cx);
                 }));
 
-        let face = if enabled {
-            components::raised_face(cx)
-        } else {
-            components::well(cx)
-        };
-        face.relative()
+        components::well(cx)
+            .relative()
             .flex()
             .items_center()
             .gap(SPACE_2)
@@ -644,9 +661,6 @@ impl SyncingPage {
                 Spinner::new().small().into_any_element()
             } else {
                 switch.into_any_element()
-            })
-            .when(enabled, |this| {
-                this.child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, BEVEL_SM))
             })
             .into_any_element()
     }

@@ -48,13 +48,15 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::java::defaults::memory_min,
                         description: t::settings::java::defaults::memory_min_desc,
-                        widget: super::dependent(create_memory_min_widget(), |backend| backend.memory.as_ref().is_some_and(|memory| memory.enabled)),
+                        widget: create_memory_min_widget(),
+                        active_when: Some(|backend| backend.memory.as_ref().is_some_and(|memory| memory.enabled)),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::java::defaults::memory_max,
                         description: t::settings::java::defaults::memory_max_desc,
-                        widget: super::dependent(create_memory_max_widget(), |backend| backend.memory.as_ref().is_some_and(|memory| memory.enabled)),
+                        widget: create_memory_max_widget(),
+                        active_when: Some(|backend| backend.memory.as_ref().is_some_and(|memory| memory.enabled)),
                         ..Default::default()
                     },
                     SettingItem {
@@ -84,7 +86,8 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::java::defaults::jvm_flags,
                         description: t::settings::java::defaults::jvm_flags_desc,
-                        widget: super::dependent(create_jvm_flags_widget(), |backend| backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled)),
+                        widget: create_jvm_flags_widget(),
+                        active_when: Some(|backend| backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled)),
                         ..Default::default()
                     },
                     SettingItem {
@@ -114,7 +117,8 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::java::defaults::jvm_binary,
                         description: t::settings::java::defaults::jvm_binary_desc,
-                        widget: super::dependent(create_jvm_binary_widget(), |backend| backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled)),
+                        widget: create_jvm_binary_widget(),
+                        active_when: Some(|backend| backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled)),
                         ..Default::default()
                     },
                 ].into(),

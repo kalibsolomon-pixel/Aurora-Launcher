@@ -284,7 +284,8 @@ impl SettingsRoot {
                 })
             }
 
-            if page.groups.len() > 1 {
+            let page_open = self.settings.selected_page == Some(page_ix) || page.searched_groups.is_some();
+            if page.groups.len() > 1 && page_open {
                 let (groups, mut group_elements) = if let Some(searched) = &page.searched_groups {
                     (itertools::Either::Left(searched.iter().copied()), Vec::with_capacity(searched.len()))
                 } else {
@@ -305,6 +306,7 @@ impl SettingsRoot {
                         .w_full()
                         .rounded(cx.theme().radius)
                         .text_sm()
+                        .text_color(cx.theme().muted_foreground)
                         .overflow_x_hidden()
                         .whitespace_nowrap()
                         .hover(|this| {
@@ -325,7 +327,7 @@ impl SettingsRoot {
                         }));
 
                     if self.settings.selected_page == Some(page_ix) && self.settings.selected_group == Some(group_ix) {
-                        group_element = group_element.underline();
+                        group_element = group_element.text_color(cx.theme().foreground);
                     }
 
                     group_elements.push(group_element.into_any());
@@ -478,12 +480,17 @@ impl SettingsRoot {
                         },
                     };
 
+                    let inactive = item
+                        .active_when
+                        .zip(root.backend_config())
+                        .is_some_and(|(active, backend)| !active(backend));
                     let item_element = h_flex()
                         .justify_between()
                         .items_center()
                         .gap(SPACE_4)
                         .w_full()
                         .py(SPACE_2)
+                        .when(inactive, |row| row.opacity(0.45))
                         .child(v_flex()
                             .flex_1()
                             .max_w_3_5()
@@ -562,23 +569,14 @@ enum SettingItemWidget {
     FullWidth(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
 }
 
-/// Dims a setting while the switch it depends on is off, so it reads as not in use.
-fn dependent(widget: SettingItemWidget, active: fn(&BackendConfig) -> bool) -> SettingItemWidget {
-    let SettingItemWidget::Backend(render) = widget else {
-        return widget;
-    };
-    SettingItemWidget::Backend(Rc::new(move |backend, window, cx| {
-        let element = render(backend, window, cx);
-        div().opacity(if active(backend) { 1.0 } else { 0.4 }).child(element).into_any_element()
-    }))
-}
-
 struct SettingItem {
     title: fn() -> &'static str,
     description: fn() -> &'static str,
     widget: SettingItemWidget,
     /// Shown only while the Customization page's Advanced section is expanded, or when a search matches it.
     advanced: bool,
+    /// The switch this setting depends on; while it is off, the whole row is dimmed so it reads as not in use.
+    active_when: Option<fn(&BackendConfig) -> bool>,
     casefolded_title: Option<String>,
     casefolded_description: Option<String>,
 }
@@ -590,6 +588,7 @@ impl Clone for SettingItem {
             description: self.description.clone(),
             widget: self.widget.clone(),
             advanced: self.advanced,
+            active_when: self.active_when,
             casefolded_title: None,
             casefolded_description: None
         }
@@ -603,6 +602,7 @@ impl Default for SettingItem {
             description: || "",
             widget: SettingItemWidget::default(),
             advanced: false,
+            active_when: None,
             casefolded_title: None,
             casefolded_description: None
         }

@@ -28,10 +28,10 @@ pub fn create_styled_text(text: &schema::text_component::FlatTextComponent, gray
                 run.range.clone(),
                 gpui::HighlightStyle {
                     color: run.style.colour.map(|rgb| {
-                        // Minecraft's dark colors (dark blue, dark gray, black) vanish on a dark row: lift them to a
-                        // readable lightness, keeping their hue.
+                        // Minecraft colors keep their hue but settle to secondary-text strength: dark ones (dark
+                        // blue, dark gray, black) are lifted so they read on a dark row, bright ones are calmed.
                         let hsla: gpui::Hsla = gpui::rgb(rgb).into();
-                        let hsla = gpui::Hsla { l: hsla.l.max(0.6), s: hsla.s * 0.7, ..hsla };
+                        let hsla = gpui::Hsla { l: hsla.l.clamp(0.62, 0.74), s: hsla.s * 0.45, ..hsla };
                         if grayscale {
                             hsla.grayscale()
                         } else {

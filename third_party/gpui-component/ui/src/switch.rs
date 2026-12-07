@@ -60,6 +60,13 @@ impl Switch {
         self
     }
 
+    /// Aurora: put the label first and the switch at the far end of the row, like a settings row.
+    pub fn label_leading(mut self) -> Self {
+        self.label_side = Side::Left;
+        self.style.size.width = Some(gpui::relative(1.).into());
+        self
+    }
+
     /// Add a click handler for the switch.
     pub fn on_click<F>(mut self, handler: F) -> Self
     where
@@ -164,7 +171,9 @@ impl RenderOnce for Switch {
                 .h_flex()
                 .gap_2()
                 .items_start()
-                .when(self.label_side.is_left(), |this| this.flex_row_reverse())
+                .when(self.label_side.is_left(), |this| {
+                    this.flex_row_reverse().w_full().justify_between()
+                })
                 .child(
                     // Switch Bar
                     SwitchTrack::new((self.id.clone(), "track"))

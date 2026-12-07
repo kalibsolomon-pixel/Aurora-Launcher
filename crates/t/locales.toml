@@ -4722,7 +4722,7 @@ tr = "Vekil sunucu parolası (kimlik doğrulama etkin olduğunda)"
 ru = "Пароль прокси (при включённой аутентификации)"
 hu = "Proxy jelszó (ha bevan kapcsolva a hitelesítés)"
 [settings.network.launcher_proxy.password_hidden]
-en = "Saved"
+en = "••••••••"
 ru = "(скрыт)"
 
 [skins.title]
@@ -5827,11 +5827,11 @@ en = "LOADER"
 [modrinth.filters.refine]
 en = "REFINE"
 [aurora.settings_column_instance]
-en = "INSTANCE"
+en = "Instance"
 [aurora.settings_column_game]
-en = "GAME"
+en = "Game"
 [aurora.settings_column_manage]
-en = "MANAGE"
+en = "Manage"
 [aurora.delete_file]
 en = "Delete"
 [aurora.instances_heading]
@@ -5872,3 +5872,11 @@ en = "Discard"
 en = "Find the mod causing a crash by turning mods off in halves"
 [aurora.settings_dev_build]
 en = "Development build"
+[aurora.memory_minimum]
+en = "Minimum"
+[aurora.memory_maximum]
+en = "Maximum"
+[aurora.sync_waiting_short]
+en = "Waiting for ${count: &str}"
+[aurora.sync_waiting_banner]
+en = "Waiting to link: ${names: &str}. Folders link when each instance is next closed or started."

@@ -155,7 +155,9 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
                 .items_center()
                 .text_sm()
                 .child(div().text_color(muted).child(range_label))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs)))
+                .when(range_secs > 0, |row| {
+                    row.child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs)))
+                })
                 .child(div().flex_1())
                 .child(range_tabs),
         )
@@ -216,7 +218,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
         let secs = *secs;
         let is_today = index == last;
         let date = today - chrono::Duration::days((last - index) as i64);
-        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(secs)).into();
+        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%b %-d"), format_playtime(secs)).into();
         let column = div()
             .id(("playtime-day", index))
             .flex_1()
@@ -321,7 +323,7 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
         let secs = *secs;
         let is_today = index == last;
         let date = today - chrono::Duration::days((last - index) as i64);
-        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(secs)).into();
+        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%b %-d"), format_playtime(secs)).into();
         let column = div()
             .id(("playtime-30d", index))
             .flex_1()
@@ -805,16 +807,16 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
 }
 
 /// The theme-color Play or Join button of a Quick play row.
-/// A row's Play or Join: neutral, with the play mark in the theme color, so the page's one solid accent stays the
-/// main Play button.
+/// A row's Play or Join: neutral, so the page's one solid accent stays the main Play button.
 fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
     action_button(id, ActionKind::Neutral, CONTROL_SM, cx)
         .text_sm()
-        .child(div().text_color(cx.theme().primary).child(PandoraIcon::PlayFilled))
+        .child(PandoraIcon::PlayFilled)
         .child(label)
 }
 
-/// "Today", "Yesterday", "3 days ago" or the date, from a Unix time in milliseconds.
+/// "Today", "Yesterday", "3 days ago" or the date ("Nov 5", with the year when not this one),
+/// from a Unix time in milliseconds.
 pub fn format_last_played(unix_ms: i64) -> SharedString {
     let Some(played) = chrono::DateTime::from_timestamp_millis(unix_ms) else {
         return t::aurora::never_played().into();
@@ -824,7 +826,12 @@ pub fn format_last_played(unix_ms: i64) -> SharedString {
         ..=0 => t::aurora::today().into(),
         1 => t::aurora::yesterday().into(),
         2..=30 => t::aurora::days_ago(&days.to_string()).into(),
-        _ => played.format("%Y-%m-%d").to_string().into(),
+        _ => {
+            use chrono::Datelike;
+            let played = played.with_timezone(&chrono::Local);
+            let format = if played.year() == chrono::Local::now().year() { "%b %-d" } else { "%b %-d, %Y" };
+            played.format(format).to_string().into()
+        }
     }
 }
 

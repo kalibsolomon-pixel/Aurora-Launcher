@@ -34,19 +34,22 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::network::launcher_proxy::protocol,
                         description: t::settings::network::launcher_proxy::protocol_desc,
-                        widget: super::dependent(create_proxy_protocol_widget(), |backend| backend.proxy.enabled),
+                        widget: create_proxy_protocol_widget(),
+                        active_when: Some(|backend| backend.proxy.enabled),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::network::launcher_proxy::host,
                         description: t::settings::network::launcher_proxy::host_desc,
-                        widget: super::dependent(create_proxy_host_widget(), |backend| backend.proxy.enabled),
+                        widget: create_proxy_host_widget(),
+                        active_when: Some(|backend| backend.proxy.enabled),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::network::launcher_proxy::port,
                         description: t::settings::network::launcher_proxy::port_desc,
-                        widget: super::dependent(create_proxy_port_widget(), |backend| backend.proxy.enabled),
+                        widget: create_proxy_port_widget(),
+                        active_when: Some(|backend| backend.proxy.enabled),
                         ..Default::default()
                     },
                     SettingItem {
@@ -68,13 +71,15 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::network::launcher_proxy::username,
                         description: t::settings::network::launcher_proxy::username_desc,
-                        widget: super::dependent(create_proxy_username_widget(), |backend| backend.proxy.enabled && backend.proxy.auth_enabled),
+                        widget: create_proxy_username_widget(),
+                        active_when: Some(|backend| backend.proxy.enabled && backend.proxy.auth_enabled),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::network::launcher_proxy::password,
                         description: t::settings::network::launcher_proxy::password_desc,
-                        widget: super::dependent(create_proxy_password_widget(), |backend| backend.proxy.enabled && backend.proxy.auth_enabled),
+                        widget: create_proxy_password_widget(),
+                        active_when: Some(|backend| backend.proxy.enabled && backend.proxy.auth_enabled),
                         ..Default::default()
                     },
                 ].into(),

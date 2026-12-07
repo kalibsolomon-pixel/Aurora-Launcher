@@ -561,6 +561,7 @@ impl Render for LauncherUI {
                 }
             }
 
+            let on_instances = page_type == PageType::Instances;
             let instances_header = h_flex()
                 .px(SPACE_2)
                 .pt(SPACE_4)
@@ -568,7 +569,7 @@ impl Render for LauncherUI {
                 .gap(SPACE_2)
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
+                .text_color(if on_instances { cx.theme().primary } else { muted })
                 .child(div()
                     .id("instances-section")
                     .flex_1()
