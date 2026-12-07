@@ -5402,7 +5402,7 @@ en = "${product: &str} ${version: &str} (disabled)"
 [aurora.enable]
 en = "Enable"
 [aurora.ephemera_conflict_hint]
-en = "${names: &str} is enabled. Adding Ephemera will offer to disable it."
+en = "Conflicts with Ephemera: ${names: &str}. Adding Ephemera will offer to disable them."
 [aurora.conflict_dialog_title]
 en = "Conflicts with ${product: &str} ${version: &str}"
 [aurora.conflict_dialog_body]

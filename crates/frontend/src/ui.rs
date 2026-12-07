@@ -9,7 +9,7 @@ use schema::pandora_update::UpdatePrompt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}, shrinking_text::ShrinkingText}, entity::{
+    component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}}, entity::{
         DataEntities, account::AccountExt, instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, home::HomePage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
 };
@@ -32,8 +32,8 @@ pub struct LauncherUI {
 }
 
 pub const ICONIZED_SIDEBAR_WIDTH: f32 = 64.0;
-pub const MIN_SIDEBAR_WIDTH: f32 = 190.0;
-pub const MAX_SIDEBAR_WIDTH: f32 = 280.0;
+pub const MIN_SIDEBAR_WIDTH: f32 = 240.0;
+pub const MAX_SIDEBAR_WIDTH: f32 = 320.0;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -737,9 +737,9 @@ impl Render for LauncherUI {
             .id("account-button")
             .flex_1()
             .min_w_0()
-            .px(crate::aurora_ui::tokens::SPACE_2)
+            .px(crate::aurora_ui::tokens::SPACE_1)
             .py(crate::aurora_ui::tokens::SPACE_2)
-            .gap(crate::aurora_ui::tokens::SPACE_3)
+            .gap(crate::aurora_ui::tokens::SPACE_2)
             .when(iconized_sidebar, |this| this.justify_center())
             .font_weight(FontWeight::SEMIBOLD)
             .line_height(rems(1.0))
@@ -749,7 +749,7 @@ impl Render for LauncherUI {
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
             .child(crate::aurora_ui::components::icon_frame(account_head.size_full(), crate::aurora_ui::tokens::ICON_SIDEBAR, cx))
-            .when(!iconized_sidebar, |this| this.child(ShrinkingText::new(account_name)))
+            .when(!iconized_sidebar, |this| this.child(div().min_w_0().flex_1().truncate().child(account_name)))
             .on_click({
                 let data = self.data.clone();
                 move |_, window, cx| {
@@ -764,7 +764,7 @@ impl Render for LauncherUI {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(crate::aurora_ui::tokens::CONTROL_LG)
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
@@ -784,7 +784,7 @@ impl Render for LauncherUI {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(crate::aurora_ui::tokens::CONTROL_LG)
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
@@ -806,7 +806,7 @@ impl Render for LauncherUI {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(crate::aurora_ui::tokens::CONTROL_LG)
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
@@ -857,7 +857,8 @@ impl Render for LauncherUI {
             .px(crate::aurora_ui::tokens::SPACE_4)
             .pb(crate::aurora_ui::tokens::SPACE_4)
             .gap(crate::aurora_ui::tokens::SPACE_3)
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .when_else(iconized_sidebar, |this| this.justify_center(), |this| this.justify_start())
             .text_lg()
             .font_weight(FontWeight::BOLD)
@@ -868,15 +869,27 @@ impl Render for LauncherUI {
             .child(settings_button)
             .child(bug_report_button)
             .when(!discord_invite.is_empty(), |this| this.child(discord_button));
-        let footer = if iconized_sidebar {
-            v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(account_button)
+        // Settings and bug report sit beside the brand (outside its window-drag area), leaving the footer to the
+        // account; an iconized sidebar keeps them stacked in the footer.
+        let (header, footer) = if iconized_sidebar {
+            let footer =
+                v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(account_button);
+            (header.into_any_element(), footer)
         } else {
-            v_flex()
+            let header = h_flex()
+                .w_full()
+                .items_center()
+                .pr(crate::aurora_ui::tokens::SPACE_3)
+                .child(header)
+                .child(footer_buttons.flex_none())
+                .into_any_element();
+            let footer = v_flex()
                 .px(crate::aurora_ui::tokens::SPACE_3)
                 .pb(crate::aurora_ui::tokens::SPACE_3)
                 .gap(crate::aurora_ui::tokens::SPACE_2)
                 .child(crate::aurora_ui::components::groove())
-                .child(h_flex().gap(crate::aurora_ui::tokens::SPACE_1).child(account_button).child(footer_buttons))
+                .child(account_button);
+            (header, footer)
         };
         let sidebar = v_flex()
             .size_full()
