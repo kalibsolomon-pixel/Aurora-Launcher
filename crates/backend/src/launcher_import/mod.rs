@@ -7,6 +7,7 @@ use crate::{BackendState, launcher_import::{
     }
 };
 
+mod aurora2;
 mod multimc;
 mod modrinth;
 mod atlauncher;
@@ -27,6 +28,7 @@ pub fn get_import_from_other_launcher_job(other_launcher: OtherLauncher, path: A
                     path.join("instance.cfg").exists() && path.join("mmc-pack.json").exists()
                 }),
                 root: path,
+                display_names: Default::default(),
             })
         },
         OtherLauncher::CurseForge => {
@@ -35,7 +37,8 @@ pub fn get_import_from_other_launcher_job(other_launcher: OtherLauncher, path: A
                 paths: collect_subfolders_matching(&path.join("Instances"), &|path| {
                     path.join("minecraftinstance.json").exists()
                 }),
-                root: path
+                root: path,
+                display_names: Default::default(),
             })
         }
         OtherLauncher::Modrinth => {
@@ -51,6 +54,7 @@ pub fn get_import_from_other_launcher_job(other_launcher: OtherLauncher, path: A
                 import_accounts: false,
                 paths,
                 root: path,
+                display_names: Default::default(),
             })
         },
         OtherLauncher::ATLauncher => {
@@ -63,8 +67,10 @@ pub fn get_import_from_other_launcher_job(other_launcher: OtherLauncher, path: A
                     path.join("instance.json").exists()
                 }),
                 root: path,
+                display_names: Default::default(),
             })
         },
+        OtherLauncher::Aurora2 => aurora2::detect(path),
     }
 }
 
@@ -117,6 +123,9 @@ pub async fn import_from_other_launcher(backend: &BackendState, launcher: OtherL
         },
         OtherLauncher::ATLauncher => {
             import_from_atlauncher(backend, import_job, modal_action).await;
+        }
+        OtherLauncher::Aurora2 => {
+            aurora2::import_from_aurora2(backend, import_job, modal_action);
         }
     }
 }

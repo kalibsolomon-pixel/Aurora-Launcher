@@ -61,10 +61,17 @@ impl ImportPage {
                     }
 
                     for path in &import_job.paths {
-                        let Some(file_name) = path.file_name() else {
-                            continue;
+                        // Aurora Launcher 2.x folders are opaque ids, so its instances are matched by display name.
+                        let file_name = match import_job.display_names.get(path) {
+                            Some(name) => std::ffi::OsString::from(&**name),
+                            None => {
+                                let Some(file_name) = path.file_name() else {
+                                    continue;
+                                };
+                                file_name.to_os_string()
+                            },
                         };
-                        if instance_file_names.contains(file_name) {
+                        if instance_file_names.contains(&file_name) {
                             page.disabled_due_to_name_conflict.insert(path.clone());
                         }
                     }
@@ -224,10 +231,14 @@ impl Render for ImportPage {
                         .max_h_64()
                         .child(v_flex().overflow_y_scrollbar().gap_2().children(
                             import_job.paths.iter().enumerate().map(|(index, path)| {
+                                let label: SharedString = match import_job.display_names.get(path) {
+                                    Some(name) => name.to_string().into(),
+                                    None => path.to_string_lossy().to_string().into(),
+                                };
                                 if self.disabled_due_to_name_conflict.contains(&*path) {
                                     h_flex()
                                         .gap_4()
-                                        .child(Checkbox::new(index).checked(false).disabled(true).label(&*path.to_string_lossy()))
+                                        .child(Checkbox::new(index).checked(false).disabled(true).label(label.clone()))
                                         .child(h_flex()
                                             .gap_2()
                                             .line_height(rems(1.0))
@@ -238,7 +249,7 @@ impl Render for ImportPage {
                                 } else {
                                     Checkbox::new(index)
                                         .checked(!self.disabled_manually.contains(&*path))
-                                        .label(&*path.to_string_lossy())
+                                        .label(label.clone())
                                         .on_click({
                                             let path = path.clone();
                                             cx.listener(move |page, value, _, _| {
@@ -280,7 +291,8 @@ impl Render for ImportPage {
                                 paths: import_job.paths.iter().cloned().filter(|path| {
                                     !page.disabled_due_to_name_conflict.contains(&*path)
                                         && !page.disabled_manually.contains(&*path)
-                                }).collect()
+                                }).collect(),
+                                display_names: import_job.display_names.clone(),
                             },
                             modal_action: modal_action.clone()
                         });
