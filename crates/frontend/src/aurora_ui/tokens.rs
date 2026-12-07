@@ -24,10 +24,10 @@ pub const CONTROL_LG: Pixels = px(40.0);
 /// Short text fields, such as a `#RRGGBB` color.
 pub const FIELD_SM: Pixels = px(120.0);
 
-/// Instance or mod icon in a list row.
-pub const ICON_ROW: Pixels = px(28.0);
+/// Instance icon in the sidebar and world or server icon in a Quick play row.
+pub const ICON_ROW: Pixels = px(32.0);
 /// Content icon beside two lines of text (mods, resource packs, shaders).
-pub const ICON_LIST: Pixels = px(40.0);
+pub const ICON_LIST: Pixels = px(48.0);
 /// Height of the playtime chart.
 pub const CHART_HEIGHT: Pixels = px(64.0);
 

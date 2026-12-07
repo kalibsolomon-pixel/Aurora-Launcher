@@ -35,6 +35,11 @@ Rules:
 - A scrollbar takes a `SCROLLBAR_GUTTER` (12 px, one `SPACE_3`) beside the
   content and never covers it: no track stripe, a 4 px square thumb centred in
   the gutter (6 px while hovered or dragged).
+- Artwork (mod, pack, world, server and instance icons) sits in a raised
+  square frame, inside its bevel band, so it never runs under or past the
+  border (`components::icon_frame`).
+- A list row's hover and selection highlight cover exactly the row between its
+  grooves: rows carry their own padding, and the list item adds none.
 - Scrolling content clips inside its well's bevel, never on it. A list of
   cards splits the `SPACE_3` gap between them, half above and half below each
   card, and insets the list by the same half.
@@ -46,8 +51,8 @@ Rules:
 | `CONTROL_SM` | 24 | Inline row buttons, chips, toggles |
 | `CONTROL_MD` | 28 | Toolbar buttons, search fields, tab strip items |
 | `CONTROL_LG` | 40 | Primary Play button |
-| `ICON_ROW` | 28 | Instance icon in a sidebar or single-line row |
-| `ICON_LIST` | 40 | Content icon beside two lines of text (mods, resource packs, shaders) |
+| `ICON_ROW` | 32 | Instance icon in the sidebar, world or server icon in a Quick play row |
+| `ICON_LIST` | 48 | Content icon beside two lines of text (mods, resource packs, shaders) |
 | `ICON_HERO` | 56 | Instance icon in a page header |
 | `CHART_HEIGHT` | 64 | The playtime chart |
 | `SCROLLBAR_GUTTER` | 12 | A scrollbar beside scrolling content |
@@ -104,18 +109,27 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   pinned to the bottom.
 - **Sidebar labels:** the Modrinth browser is **Discover** while it is the only
   content source (CurseForge stays hidden until Aurora has its own key).
-- **Instance overview (home):** header card with icon, name, version chips
+- **Home** replaces Pandora's Quickplay page and is the first sidebar entry. It
+  shows the Home instance's overview: the instance last chosen in the sidebar,
+  otherwise the most recently played one. Choosing an instance in the sidebar
+  makes it the Home instance. With no instances, Home offers Create instance
+  and Import.
+- **Instance overview:** header card with icon, name, version chips
   (Minecraft, loader, and the installed Aurora Client and Ephemera in the theme
   color) and the Play button; inset tab strip (Overview, Mods, Resource packs,
   Shaders when enabled, Logs, Settings). Below, a Playtime card (total,
   sessions, last played, and the last seven days as bars) beside a wider Quick
-  play card with a Worlds | Servers strip, a search field and compact grooved
-  rows: icon, name over one detail line (world mode and date; server address,
-  players and ping), then Play or Join. Server rows keep their reorder arrows.
+  play card with a Worlds | Servers strip, a search field and raised tiles,
+  darker than the card: icon, name over one detail line (world mode and date;
+  server address, players and ping), then Play or Join. Server rows keep their
+  reorder arrows. The card is as tall as its rows and scrolls only when they
+  outgrow the page.
 - **Mods:** one card: title, then Check updates and Add from Modrinth on the
   right; an inset well with search, sort and Enabled first; grooved rows with
   icon, name, Managed badge for Aurora Client and Ephemera, "version · authors",
-  then the update action, delete and the toggle.
+  then the update action ("Up to date" for current managed mods), delete and
+  the toggle. Resource pack file names are shown without Minecraft formatting
+  codes.
 - **Settings window:** the selected page is raised like the main sidebar's
   selected item, and every group is a raised card.
 - Widgets are not customizable; playtime and quick play are built in.

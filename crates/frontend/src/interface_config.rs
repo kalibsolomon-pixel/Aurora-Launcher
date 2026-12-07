@@ -4,7 +4,7 @@ use bridge::instance::InstanceContentSummary;
 use gpui::{App, BorrowAppContext, SharedString, Task};
 use rand::RngCore;
 use rustc_hash::FxHashSet;
-use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType, quickplay::QuickplayPreset};
+use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType};
 use serde::{Deserialize, Serialize};
 
 use crate::{component::named_dropdown::DropdownName, pages::instance::instance_page::InstanceSubpageType, ui::PageType};
@@ -50,8 +50,9 @@ pub struct InterfaceConfig {
     pub sidebar_width: f32,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_sidebar_icons: bool,
-    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
-    pub show_quickplay_page: bool,
+    /// The instance Home shows, by name; see `pages::home::home_instance`.
+    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    pub home_instance: Option<SharedString>,
 
     // Instance management
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -123,12 +124,6 @@ pub struct InterfaceConfig {
     pub skin_list_show_3d: bool,
     #[serde(default = "default_zoom", deserialize_with = "schema::try_deserialize")]
     pub player_model_zoom: i32,
-
-    // Quickplay
-    #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub quickplay_preset: QuickplayPreset,
-    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
-    pub quickplay_minecraft_version: Option<SharedString>,
 }
 
 /// The base theme entry that means "Aurora's own theme for the current mode".
@@ -321,7 +316,7 @@ impl Default for InterfaceConfig {
             page_path: Default::default(),
             sidebar_width: Default::default(),
             show_sidebar_icons: true,
-            show_quickplay_page: true,
+            home_instance: None,
             quick_delete_mods: Default::default(),
             quick_delete_instance: Default::default(),
             preferred_add_content_source: Default::default(),
@@ -352,8 +347,6 @@ impl Default for InterfaceConfig {
             skin_list_sort_desc: false,
             skin_list_show_3d: true,
             player_model_zoom: default_zoom(),
-            quickplay_preset: QuickplayPreset::Vanilla,
-            quickplay_minecraft_version: None,
         }
     }
 }

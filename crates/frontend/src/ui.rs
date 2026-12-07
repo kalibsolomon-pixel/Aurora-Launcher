@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}, shrinking_text::ShrinkingText}, entity::{
         DataEntities, account::AccountExt, instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, quickplay::QuickplayPage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
+    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, home::HomePage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
 };
 
 pub struct LauncherUI {
@@ -38,7 +38,8 @@ pub const MAX_SIDEBAR_WIDTH: f32 = 225.0;
 #[serde(rename_all = "snake_case")]
 pub enum PageType {
     #[default]
-    Quickplay,
+    #[serde(alias = "quickplay")]
+    Home,
     Instances,
     Skins,
     Modrinth {
@@ -62,7 +63,7 @@ pub enum PageType {
 impl PageType {
     pub fn title(&self, data: &DataEntities, cx: &App) -> SharedString {
         match self {
-            PageType::Quickplay => t::quickplay::title().into(),
+            PageType::Home => t::aurora::home().into(),
             PageType::Instances => t::instance::title().into(),
             PageType::Skins => t::skins::title().into(),
             PageType::Modrinth { installing_for } => {
@@ -92,7 +93,7 @@ impl PageType {
 
 #[derive(Clone)]
 pub enum LauncherPage {
-    Quickplay(Entity<QuickplayPage>),
+    Home(Entity<HomePage>),
     Instances(Entity<InstancesPage>),
     Skins(Entity<SkinsPage>),
     Modrinth(Entity<ModrinthSearchPage>),
@@ -112,7 +113,7 @@ impl LauncherPage {
         }
 
         let (scrollable, controls, page) = match self {
-            LauncherPage::Quickplay(entity) => process(entity, window, cx),
+            LauncherPage::Home(entity) => process(entity, window, cx),
             LauncherPage::Instances(entity) => process(entity, window, cx),
             LauncherPage::Skins(entity) => process(entity, window, cx),
             LauncherPage::Modrinth(entity) => process(entity, window, cx),
@@ -236,14 +237,8 @@ impl LauncherUI {
                 InterfaceConfig::get_mut(cx).sidebar_width = width.as_f32();
             });
 
-        let mut main_page = config.main_page.clone();
+        let main_page = config.main_page.clone();
         let original_page_path = config.page_path.clone();
-
-        // If quickplay is hidden, fall back to the instances page
-        if !config.show_quickplay_page && main_page == PageType::Quickplay {
-            main_page = PageType::Instances;
-            InterfaceConfig::get_mut(cx).main_page = PageType::Instances;
-        }
 
         // If main_page failed to deserialize, also reset the path
         if main_page == PageType::Instances {
@@ -291,8 +286,8 @@ impl LauncherUI {
 
     fn create_page(data: &DataEntities, page: PageType, window: &mut Window, cx: &mut Context<Self>) -> Result<LauncherPage, PageType> {
         match page {
-            PageType::Quickplay => {
-                Ok(LauncherPage::Quickplay(cx.new(|cx| QuickplayPage::new(data, window, cx))))
+            PageType::Home => {
+                Ok(LauncherPage::Home(cx.new(|cx| HomePage::new(data, window, cx))))
             },
             PageType::Instances => {
                 Ok(LauncherPage::Instances(cx.new(|cx| InstancesPage::new(data, window, cx))))
@@ -482,14 +477,20 @@ impl Render for LauncherUI {
             }
         }
 
-        let (page_type, show_skins, iconized_sidebar, show_sidebar_icons, show_quickplay_page) = {
+        let (page_type, show_skins, iconized_sidebar, show_sidebar_icons) = {
             let config = InterfaceConfig::get(cx);
-            (config.main_page.clone(), !config.hide_skins, config.sidebar_width == ICONIZED_SIDEBAR_WIDTH, config.show_sidebar_icons, config.show_quickplay_page)
+            (config.main_page.clone(), !config.hide_skins, config.sidebar_width == ICONIZED_SIDEBAR_WIDTH, config.show_sidebar_icons)
+        };
+        // On Home, the Home instance is the selected one in the sidebar.
+        let home_instance = if page_type == PageType::Home {
+            crate::pages::home::home_instance(&self.data, cx)
+        } else {
+            None
         };
 
         let page_groups: &[(&'static str, &[(bool, &'static str, PandoraIcon, PageType)])] = &[
             ("Minecraft", &[
-                (show_quickplay_page, t::quickplay::title(), PandoraIcon::Rocket, PageType::Quickplay),
+                (true, t::aurora::home(), PandoraIcon::House, PageType::Home),
                 (true, t::instance::title(), PandoraIcon::Box, PageType::Instances),
             ]),
             (t::instance::content::title(), &[
@@ -565,7 +566,7 @@ impl Render for LauncherUI {
             let mut instance_list = v_flex().gap(SPACE_1);
             for instance in instances {
                 let name = instance.name.clone();
-                let selected = page_type == PageType::InstancePage { name: name.clone() };
+                let selected = page_type == PageType::InstancePage { name: name.clone() } || home_instance == Some(instance.id);
                 let details = format!("{} · {}", instance.configuration.minecraft_version,
                     instance.configuration.loader.pretty_name());
                 instance_list = instance_list.child(components::selectable(selected, cx)
@@ -581,7 +582,10 @@ impl Render for LauncherUI {
                         .child(div().truncate().child(name.clone()))
                         .child(div().text_xs().text_color(muted).truncate().child(details)))
                     .on_click(cx.listener(move |launcher, _, window, cx| {
-                        launcher.switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
+                        // Choosing an instance makes it the Home instance.
+                        InterfaceConfig::get_mut(cx).home_instance = Some(name.clone());
+                        launcher.switch_page(PageType::Home, &[], window, cx);
+                        cx.notify();
                     })));
             }
 
@@ -949,21 +953,18 @@ fn aurora_mark(cx: &App) -> AnyElement {
 
 /// An instance's icon (its own image or its fallback icon) at `size`, with a raised bevel.
 pub fn instance_icon(instance: &InstanceEntry, size: Pixels, cx: &mut App) -> AnyElement {
+    use crate::aurora_ui::components;
+
+    let art = components::icon_art_size(size);
     let icon = if let Some(icon) = instance.icon.clone() {
-        let pixels = size.as_f32().round() as u32;
+        let pixels = art.as_f32().round() as u32;
         let transform = png_render_cache::ImageTransformation::Resize { width: pixels, height: pixels };
-        png_render_cache::render_with_transform(icon, transform, cx).size(size).min_w(size).min_h(size).into_any_element()
+        png_render_cache::render_with_transform(icon, transform, cx).size(art).into_any_element()
     } else {
         let icon_path = instance.configuration.instance_fallback_icon.map(|s| s.as_str()).unwrap_or("icons/box.svg");
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(size)
-            .child(Icon::default().path(icon_path).size(size * 0.6))
-            .into_any_element()
+        Icon::default().path(icon_path).size(size * 0.55).into_any_element()
     };
-    crate::aurora_ui::components::raised(icon)
+    components::icon_frame(icon, size, cx)
 }
 
 /// The Modrinth browser is "Discover" while it is the only content source, and "Modrinth" beside CurseForge.

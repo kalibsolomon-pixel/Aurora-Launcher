@@ -5225,3 +5225,9 @@ en = "${count: &str} online"
 en = "Discover"
 [aurora.play_world]
 en = "Play"
+[aurora.home]
+en = "Home"
+[aurora.welcome]
+en = "Welcome to Aurora Launcher"
+[aurora.welcome_desc]
+en = "Create an instance with Aurora Client, or import the ones you already have."

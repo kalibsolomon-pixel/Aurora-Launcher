@@ -612,7 +612,7 @@ impl ModrinthSearchPage {
                     .gap(SPACE_3)
                     .w_full()
                     .h(RESULT_HEIGHT)
-                    .child(components::raised(image.size(ICON_HERO).min_w(ICON_HERO).min_h(ICON_HERO)))
+                    .child(components::icon_frame(image.size(components::icon_art_size(ICON_HERO)), ICON_HERO, cx))
                     .child(
                         v_flex()
                             .id(("open-project", index))

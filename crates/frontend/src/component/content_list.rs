@@ -15,7 +15,7 @@ use schema::{content::ContentSource, loader::Loader, text_component::FlatTextCom
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{aurora_ui::{components, tokens::{ICON_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
+use crate::{aurora_ui::{components, tokens::{ICON_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_6}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
 
 #[derive(Clone)]
 struct ContentEntryChild {
@@ -245,6 +245,14 @@ impl ContentListDelegate {
                         .on_click(open_change_version.clone())
                 )
             },
+            bridge::instance::ContentUpdateStatus::AlreadyUpToDate if managed => {
+                // Aurora Client and Ephemera have no version picker; just say they are current.
+                Some(
+                    Button::new(("update", element_id)).ghost().disabled(true)
+                        .label(t::instance::content::update::check::up_to_date())
+                        .tooltip(t::aurora::managed())
+                )
+            },
             bridge::instance::ContentUpdateStatus::AlreadyUpToDate => {
                 Some(
                     Button::new(("update", element_id)).icon(PandoraIcon::ArrowLeftRight)
@@ -380,11 +388,11 @@ impl ContentListDelegate {
 
         let mut item_content = h_flex()
             .relative()
-            .gap(SPACE_2)
-            .py(SPACE_2)
-            .pl(SPACE_2)
+            .gap(SPACE_3)
+            .py(SPACE_3)
+            .pl(SPACE_3)
             .when_some(expander, |this, expander| this.child(expander))
-            .child(components::raised(icon.size(ICON_LIST).min_w(ICON_LIST).min_h(ICON_LIST).grayscale(!summary.enabled)))
+            .child(components::icon_frame(icon.size(components::icon_art_size(ICON_LIST)).grayscale(!summary.enabled), ICON_LIST, cx))
             .when(!summary.enabled, |this| this.line_through())
             .line_height(rems(1.2))
             .child(desc1)
@@ -404,7 +412,8 @@ impl ContentListDelegate {
         right_buttons.push(toggle_control.into_any_element());
         item_content = item_content.child(h_flex().absolute().right(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
 
-        ListItem::new(("item", element_id)).px(SPACE_1).child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+        // No padding of its own, so the hover and selection highlight cover exactly the row between its grooves.
+        ListItem::new(("item", element_id)).p_0().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
             cx.stop_propagation();
             if click.standard_click() {
                 let delegate = this.delegate_mut();
@@ -507,9 +516,10 @@ impl ContentListDelegate {
             !visually_enabled, child.path.clone(), cx.theme().muted_foreground, None);
 
         let mut item_content = h_flex()
-            .gap(SPACE_2)
-            .py(SPACE_1)
-            .pl(SPACE_4)
+            .relative()
+            .gap(SPACE_3)
+            .py(SPACE_2)
+            .pl(SPACE_6)
             .child(
                 Switch::new(("toggle", element_id))
                     .checked(enabled && !child.disabled_third_party_downloads)
@@ -542,7 +552,7 @@ impl ContentListDelegate {
                     })
                     .px(SPACE_2)
             )
-            .child(components::raised(icon.size(ICON_LIST).min_w(ICON_LIST).min_h(ICON_LIST).grayscale(!visually_enabled)))
+            .child(components::icon_frame(icon.size(components::icon_art_size(ICON_LIST)).grayscale(!visually_enabled), ICON_LIST, cx))
             .line_height(rems(1.2))
             .child(desc1.when(!visually_enabled, |this| this.line_through()))
             .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
@@ -569,7 +579,7 @@ impl ContentListDelegate {
             }));
         }
 
-        ListItem::new(("item", element_id)).px(SPACE_1).child(item_content)
+        ListItem::new(("item", element_id)).p_0().child(item_content)
     }
 
     pub fn set_content(&mut self, new_content: &[InstanceContentSummary]) {
@@ -905,22 +915,23 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
             let styled_text = super::create_styled_text(&*rich_description, grayscale);
 
             let description1 = v_flex()
-                .min_w_2_5()
-                .gap_2()
+                .min_w_0()
+                .flex_1()
+                .gap(SPACE_1)
                 .whitespace_nowrap()
                 .overflow_x_hidden()
-                .line_height(relative(1.0))
-                .child(SharedString::from(filename))
-                .child(div().line_clamp(2).child(styled_text));
+                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
+                .child(div().text_sm().line_clamp(2).child(styled_text));
             return (description1, None);
         }
 
         let description1 = v_flex()
-            .min_w_1_5()
+            .min_w_0()
+            .flex_1()
             .whitespace_nowrap()
             .overflow_x_hidden()
-            .child(SharedString::from(filename))
-            .child(div().text_color(secondary).child(SharedString::from(version)));
+            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
+            .child(div().text_sm().text_color(secondary).child(SharedString::from(version)));
         return (description1, None);
     }
 
@@ -933,10 +944,39 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         .child(
             h_flex()
                 .gap(SPACE_2)
-                .child(SharedString::from(name.unwrap_or(filename)))
+                .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(name.unwrap_or(filename))))
                 .when_some(badge, |this, badge| this.child(badge)),
         )
-        .child(div().text_color(secondary).text_ellipsis().child(detail));
+        .child(div().text_sm().text_color(secondary).text_ellipsis().child(detail));
 
     (description1, None)
+}
+
+/// A file name for display: Minecraft formatting codes (`\u{a7}` and the character after it), which resource pack
+/// authors put in their file names, are removed, and runs of spaces collapse to one.
+fn plain_title(filename: &str) -> SharedString {
+    let mut title = String::with_capacity(filename.len());
+    let mut chars = filename.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{a7}' {
+            chars.next();
+        } else if !(c == ' ' && title.ends_with(' ')) {
+            title.push(c);
+        }
+    }
+    let title = title.trim();
+    if title.is_empty() { filename.to_owned().into() } else { title.to_owned().into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_title;
+
+    #[test]
+    fn formatting_codes_are_removed_from_titles() {
+        assert_eq!(plain_title("\u{a7}b\u{a7}lSpectator Xray \u{a7}7v1.2.1.zip").as_ref(), "Spectator Xray v1.2.1.zip");
+        assert_eq!(plain_title("!    \u{a7}3defrosted").as_ref(), "! defrosted");
+        assert_eq!(plain_title("\u{a7}a").as_ref(), "\u{a7}a");
+        assert_eq!(plain_title("Plain.zip").as_ref(), "Plain.zip");
+    }
 }

@@ -27,6 +27,7 @@ pub struct ListItem {
     mode: ListItemMode,
     style: StyleRefinement,
     disabled: bool,
+    hover_highlight: bool,
     selected: bool,
     secondary_selected: bool,
     confirmed: bool,
@@ -47,6 +48,7 @@ impl ListItem {
             base: h_flex().id(id),
             style: StyleRefinement::default(),
             disabled: false,
+            hover_highlight: true,
             selected: false,
             secondary_selected: false,
             confirmed: false,
@@ -85,6 +87,13 @@ impl ListItem {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Whether hovering paints the list's hover background, default true. Turn it off when the item draws its own
+    /// surface (a raised tile) that the hover background would not line up with (Aurora addition).
+    pub fn hover_highlight(mut self, hover_highlight: bool) -> Self {
+        self.hover_highlight = hover_highlight;
         self
     }
 
@@ -208,7 +217,7 @@ impl RenderOnce for ListItem {
                                 })
                             })
                     })
-                    .when(!is_active, |this| {
+                    .when(!is_active && self.hover_highlight, |this| {
                         this.hover(|this| this.bg(cx.theme().tokens.list_hover))
                     })
             })

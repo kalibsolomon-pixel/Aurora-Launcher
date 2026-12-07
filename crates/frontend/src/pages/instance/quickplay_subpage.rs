@@ -8,107 +8,65 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Colorize, Disableable, IndexPath, Sizable, button::{Button, ButtonVariants}, h_flex, list::{List, ListDelegate, ListItem, ListState}, spinner::Spinner, v_flex
+    ActiveTheme as _, Colorize, Disableable, Sizable, button::{Button, ButtonVariants}, h_flex,
+    input::{Input, InputEvent, InputState}, scroll::ScrollableElement, spinner::Spinner, v_flex,
 };
 
 use crate::{
-    aurora_ui::{components::{self, ActionKind, action_button}, tokens::*},
+    aurora_ui::{bevel, components::{self, ActionKind, action_button}, tokens::*},
     entity::{DataEntities, instance::InstanceEntry}, icon::PandoraIcon, interface_config::InterfaceConfig, png_render_cache, root,
 };
 
 pub struct InstanceQuickplaySubpage {
     instance: Entity<InstanceEntry>,
+    data: DataEntities,
     backend_handle: BackendHandle,
     worlds_state: BridgeDataLoadState,
-    world_list: Entity<ListState<WorldsListDelegate>>,
     servers_state: BridgeDataLoadState,
-    server_list: Entity<ListState<ServersListDelegate>>,
     worlds_serial: AtomicOptionSerial,
     servers_serial: AtomicOptionSerial,
+    search: Entity<InputState>,
     /// Which list the Quick play card shows.
     showing_servers: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl InstanceQuickplaySubpage {
     pub fn new(
         instance: &Entity<InstanceEntry>,
         data: &DataEntities,
-        mut window: &mut gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let instance_entity = instance.clone();
-        let instance = instance.read(cx);
-        let instance_id = instance.id;
+        let entry = instance.read(cx);
+        let worlds_state = entry.worlds_state.clone();
+        let servers_state = entry.servers_state.clone();
+        let worlds = entry.worlds.clone();
+        let servers = entry.servers.clone();
 
-        let worlds_state = instance.worlds_state.clone();
-        let servers_state = instance.servers_state.clone();
-
-        let worlds = instance.worlds.read(cx).clone().map(|l| l.to_vec());
-        let worlds_list_delegate = WorldsListDelegate {
-            id: instance_id,
-            name: instance.name.clone(),
-            data: data.clone(),
-            loaded: worlds.is_some(),
-            worlds: worlds.clone().unwrap_or_default(),
-            searched: worlds.unwrap_or_default(),
-        };
-
-        let servers = instance.servers.read(cx).clone().map(|l| l.to_vec());
-        let servers_list_delegate = ServersListDelegate {
-            id: instance_id,
-            name: instance.name.clone(),
-            data: data.clone(),
-            loaded: servers.is_some(),
-            servers: servers.clone().unwrap_or_default(),
-            searched: servers.unwrap_or_default(),
-            search_query: String::new(),
-        };
-
-        let worlds = instance.worlds.clone();
-        let servers = instance.servers.clone();
-
-        let window2 = &mut window;
-        let world_list = cx.new(move |cx| {
-            cx.observe(&worlds, |list: &mut ListState<WorldsListDelegate>, worlds, cx| {
-                let worlds = worlds.read(cx).clone().map(|l| l.to_vec());
-                let delegate = list.delegate_mut();
-                delegate.loaded = worlds.is_some();
-                delegate.worlds = worlds.clone().unwrap_or_default();
-                delegate.searched = worlds.unwrap_or_default();
-                cx.notify();
-            })
-            .detach();
-
-            ListState::new(worlds_list_delegate, window2, cx).selectable(false).searchable(true)
-        });
-
-        let server_list = cx.new(move |cx| {
-            cx.observe(&servers, |list: &mut ListState<ServersListDelegate>, servers, cx| {
-                let servers = servers.read(cx).clone().map(|l| l.to_vec());
-                let delegate = list.delegate_mut();
-                delegate.set_servers(servers);
-                cx.notify();
-            })
-            .detach();
-
-            ListState::new(servers_list_delegate, window, cx).selectable(false).searchable(true)
-        });
-
-        cx.observe(&instance_entity, |_, _, cx| {
-            cx.notify();
-        })
-        .detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
+        let _subscriptions = vec![
+            cx.observe(instance, |_, _, cx| cx.notify()),
+            cx.observe(&worlds, |_, _, cx| cx.notify()),
+            cx.observe(&servers, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
+        ];
 
         Self {
-            instance: instance_entity,
+            instance: instance.clone(),
+            data: data.clone(),
             backend_handle: data.backend_handle.clone(),
             worlds_state,
-            world_list,
             servers_state,
-            server_list,
             worlds_serial: AtomicOptionSerial::default(),
             servers_serial: AtomicOptionSerial::default(),
+            search,
             showing_servers: false,
+            _subscriptions,
         }
     }
 }
@@ -179,25 +137,23 @@ impl Render for InstanceQuickplaySubpage {
                     this.showing_servers = true;
                     cx.notify();
                 })));
-        let list = if showing_servers {
-            List::new(&self.server_list).search_placeholder(t::common::search()).into_any_element()
-        } else {
-            List::new(&self.world_list).search_placeholder(t::common::search()).into_any_element()
-        };
+        let rows = if showing_servers { self.server_rows(cx) } else { self.world_rows(cx) };
 
+        // The card is as tall as its rows and scrolls only when they outgrow the page.
         let quick_play_card = components::card(cx)
             .flex()
             .flex_col()
             .flex_grow(1.6)
             .flex_basis(relative(0.0))
             .min_w_0()
-            .h_full()
+            .max_h_full()
             .gap(SPACE_2)
             .child(h_flex()
                 .gap(SPACE_2)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
                 .child(list_tabs))
-            .child(components::well(cx).flex().flex_col().flex_1().min_h_0().child(list));
+            .child(Input::new(&self.search).prefix(PandoraIcon::Search).small())
+            .child(v_flex().flex_shrink(1.0).min_h_0().child(rows));
 
         h_flex()
             .size_full()
@@ -205,6 +161,181 @@ impl Render for InstanceQuickplaySubpage {
             .gap(SPACE_3)
             .child(playtime_card)
             .child(quick_play_card)
+    }
+}
+
+
+impl InstanceQuickplaySubpage {
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
+    /// A spinner while the list loads, a note when it is empty, otherwise the rows in a scroll area.
+    fn row_list(rows: Option<Vec<AnyElement>>, id: &'static str, cx: &App) -> AnyElement {
+        match rows {
+            None => h_flex()
+                .justify_center()
+                .p(SPACE_4)
+                .child(Spinner::new().color(cx.theme().muted_foreground))
+                .into_any_element(),
+            Some(rows) if rows.is_empty() => div()
+                .p(SPACE_3)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(t::common::no_results())
+                .into_any_element(),
+            Some(rows) => v_flex().id(id).gap(SPACE_2).children(rows).overflow_y_scrollbar().into_any_element(),
+        }
+    }
+
+    fn world_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let entry = self.instance.read(cx);
+        let id = entry.id;
+        let name = entry.name.clone();
+        let worlds: Option<Vec<InstanceWorldSummary>> = entry.worlds.read(cx).as_ref().map(|worlds| worlds.to_vec());
+        let query = self.query(cx);
+        let rows = worlds.map(|worlds| {
+            worlds
+                .iter()
+                .filter(|world| query.is_empty() || world.title.to_lowercase().contains(&query))
+                .enumerate()
+                .map(|(index, world)| self.world_row(index, id, name.clone(), world, cx))
+                .collect()
+        });
+        Self::row_list(rows, "quick-play-worlds", cx)
+    }
+
+    fn world_row(&self, index: usize, id: InstanceID, name: SharedString, world: &InstanceWorldSummary, cx: &mut Context<Self>) -> AnyElement {
+        let icon = match world.png_icon.as_ref() {
+            Some(png_icon) => png_render_cache::render(png_icon.clone(), cx),
+            None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into()))),
+        };
+        let data = self.data.clone();
+        let target = world.level_path.file_name().map(|name| name.to_owned()).unwrap_or_default();
+        let play = quick_action(("play-world", index), t::aurora::play_world(), cx).on_click(move |_, window, cx| {
+            root::start_instance(id, name.clone(), Some(QuickPlayLaunch::Singleplayer(target.clone())), &data, window, cx);
+        });
+        let detail = div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .truncate()
+            .child(SharedString::from(world.subtitle.clone()));
+        quick_row(icon, SharedString::from(world.title.clone()), detail.into_any_element(), vec![play.into_any_element()], cx)
+            .into_any_element()
+    }
+
+    fn server_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let entry = self.instance.read(cx);
+        let id = entry.id;
+        let name = entry.name.clone();
+        let servers: Option<Vec<InstanceServerSummary>> = entry.servers.read(cx).as_ref().map(|servers| servers.to_vec());
+        let query = self.query(cx);
+        // Servers can be reordered only while the whole list is shown.
+        let can_reorder = query.is_empty();
+        let rows = servers.map(|servers| {
+            let count = servers.len();
+            servers
+                .iter()
+                .enumerate()
+                .filter(|(_, server)| query.is_empty() || server.name.to_lowercase().contains(&query))
+                .map(|(index, server)| self.server_row(index, count, can_reorder, id, name.clone(), server, cx))
+                .collect()
+        });
+        Self::row_list(rows, "quick-play-servers", cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn server_row(
+        &self,
+        index: usize,
+        count: usize,
+        can_reorder: bool,
+        id: InstanceID,
+        name: SharedString,
+        server: &InstanceServerSummary,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hide_server_addresses = InterfaceConfig::get(cx).hide_server_addresses;
+        let icon = match server.png_icon.as_ref() {
+            Some(png_icon) => png_render_cache::render(png_icon.clone(), cx),
+            None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into()))),
+        };
+
+        // Address, players and ping on one line; the MOTD stays out of the compact row.
+        let theme = cx.theme();
+        let mut facts: Vec<AnyElement> = Vec::new();
+        if !hide_server_addresses {
+            facts.push(div().truncate().child(SharedString::from(server.ip.to_string())).into_any_element());
+        }
+        if let Some(players) = server.status.as_ref().and_then(|status| status.players.as_ref()) {
+            facts.push(h_flex()
+                .flex_none()
+                .gap(SPACE_1)
+                .child(div().size(SPACE_2).bg(theme.success))
+                .child(t::aurora::online(&players.online.to_string()))
+                .into_any_element());
+        }
+        if let Some(ping) = server.ping.as_ref() {
+            let millis = ping.as_millis();
+            let color = if millis < 25 {
+                theme.success
+            } else if millis < 175 {
+                theme.warning.mix_oklab(theme.success, (millis-25) as f32 / 150.0)
+            } else if millis < 575 {
+                theme.danger.mix_oklab(theme.warning, (millis-175) as f32 / 400.0)
+            } else {
+                theme.danger
+            };
+            facts.push(div().flex_none().text_color(color).child(format!("{millis} ms")).into_any_element());
+        }
+        if server.status.is_none() {
+            facts.push(if server.pinging {
+                div().flex_none().child(t::instance::quickplay::pinging()).into_any_element()
+            } else {
+                div().flex_none().text_color(theme.danger).child(t::instance::quickplay::unable_to_get_status()).into_any_element()
+            });
+        }
+        let mut detail = h_flex().min_w_0().gap(SPACE_1).text_sm().text_color(theme.muted_foreground);
+        for (position, fact) in facts.into_iter().enumerate() {
+            if position > 0 {
+                detail = detail.child(div().flex_none().child("\u{b7}"));
+            }
+            detail = detail.child(fact);
+        }
+
+        let reorder = |button: Button, to: Option<usize>| {
+            let backend_handle = self.backend_handle.clone();
+            button
+                .ghost()
+                .compact()
+                .small()
+                .disabled(!can_reorder || to.is_none())
+                .on_click(move |_, _, _| {
+                    if let Some(to_index) = to {
+                        backend_handle.send(MessageToBackend::ReorderServers { id, from_index: index, to_index });
+                    }
+                })
+        };
+        let move_up = reorder(Button::new(("server-up", index)).icon(PandoraIcon::ArrowUp), index.checked_sub(1));
+        let move_down = reorder(
+            Button::new(("server-down", index)).icon(PandoraIcon::ArrowDown),
+            (index + 1 < count).then_some(index + 1),
+        );
+
+        let data = self.data.clone();
+        let target = OsString::from(server.ip.to_string());
+        let join = quick_action(("join-server", index), t::aurora::join(), cx).on_click(move |_, window, cx| {
+            root::start_instance(id, name.clone(), Some(QuickPlayLaunch::Multiplayer(target.clone())), &data, window, cx);
+        });
+
+        quick_row(
+            icon,
+            SharedString::from(server.name.clone()),
+            detail.into_any_element(),
+            vec![move_up.into_any_element(), move_down.into_any_element(), join.into_any_element()],
+            cx,
+        )
+        .into_any_element()
     }
 }
 
@@ -230,22 +361,26 @@ fn playtime_chart(days: &[u64; 7], cx: &App) -> impl IntoElement {
     components::well(cx).flex().flex_row().items_end().gap(SPACE_1).p(SPACE_1).h(CHART_HEIGHT).children(bars)
 }
 
-/// One Quick play row: icon, name over a detail line, then the row's actions, above a groove.
-fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<AnyElement>) -> Div {
-    h_flex()
+/// One Quick play row: a raised tile, darker than its card like the mockup's rows, with the icon, the name over a
+/// detail line, then the row's actions.
+fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<AnyElement>, cx: &App) -> Div {
+    div()
         .relative()
+        .flex()
+        .flex_none()
+        .items_center()
         .w_full()
-        .gap(SPACE_2)
-        .px(SPACE_2)
-        .py(SPACE_2)
-        .child(components::raised(icon.size(ICON_ROW).flex_none()))
+        .gap(SPACE_3)
+        .p(SPACE_2)
+        .bg(cx.theme().sidebar)
+        .child(components::icon_frame(icon.size(components::icon_art_size(ICON_ROW)), ICON_ROW, cx))
         .child(v_flex()
             .flex_1()
             .min_w_0()
             .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
             .child(detail))
         .children(actions)
-        .child(components::groove().absolute().bottom_0().left_0())
+        .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM))
 }
 
 /// The theme-color Play or Join button of a Quick play row.
@@ -278,287 +413,5 @@ fn format_playtime(total_secs: u64) -> SharedString {
         format!("{minutes}{} {seconds}{}", t::time::m(), t::time::s()).into()
     } else {
         format!("{seconds}{}", t::time::s()).into()
-    }
-}
-
-pub struct WorldsListDelegate {
-    id: InstanceID,
-    name: SharedString,
-    data: DataEntities,
-    loaded: bool,
-    worlds: Vec<InstanceWorldSummary>,
-    searched: Vec<InstanceWorldSummary>,
-}
-
-impl ListDelegate for WorldsListDelegate {
-    type Item = ListItem;
-
-    fn items_count(&self, _section: usize, _cx: &App) -> usize {
-        self.searched.len()
-    }
-
-    fn loading(&self, _cx: &App) -> bool {
-        !self.loaded
-    }
-
-    fn render_loading(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .h_1_2()
-            .items_center()
-            .justify_center()
-            .child(Spinner::new().color(cx.theme().muted_foreground).with_size(px(36.0)))
-    }
-
-    fn render_item(
-        &mut self,
-        ix: IndexPath,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Option<Self::Item> {
-        let summary = self.searched.get(ix.row)?;
-
-        let icon = if let Some(png_icon) = summary.png_icon.as_ref() {
-            png_render_cache::render(png_icon.clone(), cx)
-        } else {
-            gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into())))
-        };
-
-        let id = self.id;
-        let name = self.name.clone();
-        let data = self.data.clone();
-        let target = summary.level_path.file_name().unwrap().to_owned();
-        let play = quick_action(("play-world", ix.row), t::aurora::play_world(), cx)
-            .on_click(move |_, window, cx| {
-                root::start_instance(
-                    id,
-                    name.clone(),
-                    Some(QuickPlayLaunch::Singleplayer(target.clone())),
-                    &data,
-                    window,
-                    cx,
-                );
-            });
-        let detail = div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .truncate()
-            .child(SharedString::from(summary.subtitle.clone()));
-        let item = ListItem::new(ix).p_0().child(quick_row(
-            icon,
-            SharedString::from(summary.title.clone()),
-            detail.into_any_element(),
-            vec![play.into_any_element()],
-        ));
-
-        Some(item)
-    }
-
-    fn set_selected_index(&mut self, _ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>) {
-    }
-
-    fn perform_search(&mut self, query: &str, _window: &mut Window, _cx: &mut Context<ListState<Self>>) -> Task<()> {
-        self.searched = self.worlds.iter().filter(|w| w.title.contains(query)).cloned().collect();
-
-        Task::ready(())
-    }
-}
-
-pub struct ServersListDelegate {
-    id: InstanceID,
-    name: SharedString,
-    data: DataEntities,
-    loaded: bool,
-    servers: Vec<InstanceServerSummary>,
-    searched: Vec<InstanceServerSummary>,
-    search_query: String,
-}
-
-impl ListDelegate for ServersListDelegate {
-    type Item = ListItem;
-
-    fn items_count(&self, _section: usize, _cx: &App) -> usize {
-        self.searched.len()
-    }
-
-    fn loading(&self, _cx: &App) -> bool {
-        !self.loaded
-    }
-
-    fn render_loading(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .h_1_2()
-            .items_center()
-            .justify_center()
-            .child(Spinner::new().color(cx.theme().muted_foreground).with_size(px(36.0)))
-    }
-
-    fn render_item(
-        &mut self,
-        ix: IndexPath,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Option<Self::Item> {
-        let interface_config = InterfaceConfig::get(cx);
-
-        let hide_server_addresses = interface_config.hide_server_addresses;
-
-        let summary = self.searched.get(ix.row)?;
-        let can_reorder = self.can_reorder();
-
-        let icon = if let Some(png_icon) = summary.png_icon.as_ref() {
-            png_render_cache::render(png_icon.clone(), cx)
-        } else {
-            gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into())))
-        };
-
-        // Address, players and ping on one line; the MOTD stays out of the compact row.
-        let theme = cx.theme();
-        let mut facts: Vec<AnyElement> = Vec::new();
-        if !hide_server_addresses {
-            facts.push(div().truncate().child(SharedString::from(summary.ip.to_string())).into_any_element());
-        }
-        if let Some(players) = summary.status.as_ref().and_then(|status| status.players.as_ref()) {
-            facts.push(h_flex()
-                .flex_none()
-                .gap(SPACE_1)
-                .child(div().size(SPACE_2).bg(theme.success))
-                .child(t::aurora::online(&players.online.to_string()))
-                .into_any_element());
-        }
-        if let Some(ping) = summary.ping.as_ref() {
-            let millis = ping.as_millis();
-            let color = if millis < 25 {
-                theme.success
-            } else if millis < 175 {
-                theme.warning.mix_oklab(theme.success, (millis-25) as f32 / 150.0)
-            } else if millis < 575 {
-                theme.danger.mix_oklab(theme.warning, (millis-175) as f32 / 400.0)
-            } else {
-                theme.danger
-            };
-            facts.push(div().flex_none().text_color(color).child(format!("{millis} ms")).into_any_element());
-        }
-        if summary.status.is_none() {
-            facts.push(if summary.pinging {
-                div().flex_none().child(t::instance::quickplay::pinging()).into_any_element()
-            } else {
-                div().flex_none().text_color(theme.danger).child(t::instance::quickplay::unable_to_get_status()).into_any_element()
-            });
-        }
-        let mut detail = h_flex().min_w_0().gap(SPACE_1).text_sm().text_color(theme.muted_foreground);
-        for (index, fact) in facts.into_iter().enumerate() {
-            if index > 0 {
-                detail = detail.child(div().flex_none().child("\u{b7}"));
-            }
-            detail = detail.child(fact);
-        }
-
-        let id = self.id;
-        let name = self.name.clone();
-        let data = self.data.clone();
-        let target = OsString::from(summary.ip.to_string());
-        let row_index = ix.row;
-
-        let move_up = Button::new(("server-up", row_index))
-            .ghost()
-            .compact()
-            .small()
-            .icon(PandoraIcon::ArrowUp)
-            .disabled(!can_reorder || row_index == 0)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let delegate = this.delegate_mut();
-                if !delegate.can_reorder() || row_index == 0 {
-                    return;
-                }
-                delegate.reorder_servers(row_index, row_index.saturating_sub(1), cx);
-            }));
-
-        let move_down = Button::new(("server-down", row_index))
-            .ghost()
-            .compact()
-            .small()
-            .icon(PandoraIcon::ArrowDown)
-            .disabled(!can_reorder || row_index + 1 >= self.searched.len())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let delegate = this.delegate_mut();
-                if !delegate.can_reorder() || row_index + 1 >= delegate.searched.len() {
-                    return;
-                }
-                delegate.reorder_servers(row_index, row_index + 1, cx);
-            }));
-
-        let join = quick_action(("join-server", row_index), t::aurora::join(), cx)
-            .on_click(move |_, window, cx| {
-                root::start_instance(
-                    id,
-                    name.clone(),
-                    Some(QuickPlayLaunch::Multiplayer(target.clone())),
-                    &data,
-                    window,
-                    cx,
-                );
-            });
-
-        let item = ListItem::new(ix).p_0().child(quick_row(
-            icon,
-            SharedString::from(summary.name.clone()),
-            detail.into_any_element(),
-            vec![move_up.into_any_element(), move_down.into_any_element(), join.into_any_element()],
-        ));
-
-        Some(item)
-    }
-
-    fn set_selected_index(&mut self, _ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>) {
-    }
-
-    fn perform_search(&mut self, query: &str, _window: &mut Window, _cx: &mut Context<ListState<Self>>) -> Task<()> {
-        self.search_query = query.to_string();
-        self.searched = self.apply_search(query);
-
-        Task::ready(())
-    }
-}
-
-impl ServersListDelegate {
-    fn can_reorder(&self) -> bool {
-        self.search_query.is_empty()
-    }
-
-    fn set_servers(&mut self, servers: Option<Vec<InstanceServerSummary>>) {
-        self.loaded = servers.is_some();
-        self.servers = servers.unwrap_or_default();
-        self.searched = self.apply_search(&self.search_query);
-    }
-
-    fn apply_search(&self, query: &str) -> Vec<InstanceServerSummary> {
-        if query.is_empty() {
-            self.servers.clone()
-        } else {
-            self.servers.iter().filter(|w| w.name.contains(query)).cloned().collect()
-        }
-    }
-
-    fn reorder_servers(&mut self, from_index: usize, to_index: usize, cx: &mut Context<ListState<Self>>) {
-        if !self.can_reorder() {
-            return;
-        }
-
-        self.data.backend_handle.send(MessageToBackend::ReorderServers {
-            id: self.id,
-            from_index,
-            to_index,
-        });
-        cx.notify();
     }
 }

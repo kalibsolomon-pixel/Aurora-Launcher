@@ -10,7 +10,7 @@ use gpui_component::{ActiveTheme, h_flex};
 use super::{
     bevel::{self, Bevel},
     theme::lifted,
-    tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, CONTROL_MD, GROOVE, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
+    tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, CONTROL_MD, GROOVE, ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
 };
 
 /// The soft shadow raised cards and primary buttons cast down and to the right (shared with gpui-component).
@@ -155,6 +155,30 @@ pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: b
         .text_sm()
         .cursor_pointer()
         .child(label.into())
+}
+
+/// A square, raised frame for artwork (mod, pack, world and instance icons) `size` wide. The art sits inside the
+/// bevel band, so it never runs under or past the border.
+pub fn icon_frame(art: impl IntoElement, size: Pixels, cx: &App) -> AnyElement {
+    let band = if size >= ICON_HERO { BEVEL_MD } else { BEVEL_SM };
+    raised_face(cx)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(size)
+        .p(band)
+        .overflow_hidden()
+        .child(art)
+        .child(bevel::overlay(Bevel::Raised, band))
+        .into_any_element()
+}
+
+/// The inner size of an `icon_frame` of `size`: what the art should be sized to.
+pub fn icon_art_size(size: Pixels) -> Pixels {
+    let band = if size >= ICON_HERO { BEVEL_MD } else { BEVEL_SM };
+    size - band * 2.0
 }
 
 /// Gives any control (for example a gpui-component `Button`) Aurora's raised edge.
