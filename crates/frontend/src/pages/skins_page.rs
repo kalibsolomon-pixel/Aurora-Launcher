@@ -222,7 +222,7 @@ impl Render for SkinsPage {
                     .child(Button::new("apply-changes")
                         .flex_1()
                         .label(t::common::apply_changes())
-                        .success()
+                        .primary()
                         .icon(Spinner::new())
                         .loading(true))
                     .into_any_element();
@@ -263,7 +263,7 @@ impl Render for SkinsPage {
                             .child(Button::new("apply-changes")
                                 .flex_1()
                                 .label(t::common::apply_changes())
-                                .success()
+                                .primary()
                                 .disabled(!can_apply_changes)
                                 .on_click({
                                     let skin = skin.clone();
@@ -291,7 +291,7 @@ impl Render for SkinsPage {
                     Some(AccountSkinResult::NeedsLogin) => {
                         controls = Button::new("login")
                             .label(t::skins::login_to_view_edit(&username))
-                            .success()
+                            .primary()
                             .on_click(cx.listener(move |page, _, window, cx| {
                                 let modal_action = ModalAction::default();
                                 page.pending_login = Some(modal_action.clone());
@@ -436,7 +436,7 @@ impl Render for SkinsPage {
                 .child(Button::new("add-file")
                     .label(t::skins::add_from_file())
                     .icon(PandoraIcon::File)
-                    .success()
+                    .primary()
                     .small()
                     .compact()
                     .on_click({
@@ -478,7 +478,7 @@ impl Render for SkinsPage {
                         })
                     }))
                 .child(Popover::new("copy-skin-popover")
-                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::Download).success().small().compact())
+                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::Download).primary().small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()
@@ -497,7 +497,7 @@ impl Render for SkinsPage {
                     })
                     .child(Button::new("copy-skin-confirm")
                         .label(t::skins::copy())
-                        .success()
+                        .primary()
                         .on_click({
                             cx.listener(move |page, _, _, cx| {
                                 let value = page.copy_skin_input.read(cx).value();
@@ -512,7 +512,7 @@ impl Render for SkinsPage {
                             })
                         })))
                 .child(Popover::new("add-url-popover")
-                    .trigger(Button::new("add-url").label(t::skins::add_from_url()).icon(PandoraIcon::Link).success().small().compact())
+                    .trigger(Button::new("add-url").label(t::skins::add_from_url()).icon(PandoraIcon::Link).primary().small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()
@@ -531,7 +531,7 @@ impl Render for SkinsPage {
                     })
                     .child(Button::new("download-skin")
                         .label(t::skins::download())
-                        .success()
+                        .primary()
                         .on_click({
                             cx.listener(move |page, _, _, cx| {
                                 let value = page.skin_download_input.read(cx).value();
@@ -546,7 +546,7 @@ impl Render for SkinsPage {
                 .child(Button::new("open-folder")
                     .label(t::skins::open_folder())
                     .icon(PandoraIcon::FolderOpen)
-                    .info()
+                    
                     .small()
                     .compact()
                     .when_some(skin_library.as_ref(), |this, skin_library| {

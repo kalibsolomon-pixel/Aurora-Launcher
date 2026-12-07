@@ -91,7 +91,7 @@ impl Render for QuickplayPage {
                     .justify_start()
                     .child(div().child(version_dropdown))
                     .child(show_snapshots_button))
-                .child(Button::new("play").h_full().px_20().child(div().text_lg().child("Play")).success().large()
+                .child(Button::new("play").h_full().px_20().child(div().text_lg().child("Play")).primary().large()
                     .on_click(cx.listener(|this, _, window, cx| {
                         let Some(minecraft_version) = this.minecraft_version_dropdown.read(cx).selected_value() else {
                             return;

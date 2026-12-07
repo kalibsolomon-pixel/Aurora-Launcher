@@ -3,14 +3,15 @@ use std::sync::Arc;
 use bridge::{instance::InstanceStatus, message::MessageToBackend};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Sizable, StyledExt, button::{Button, ButtonVariants}, h_flex, menu::{DropdownMenu, PopupMenuItem}, separator::Separator, table::{Column, ColumnSort, TableDelegate, TableState}, v_flex
+    ActiveTheme, Sizable, StyledExt, button::{Button, ButtonVariants}, h_flex, menu::{DropdownMenu, PopupMenuItem}, separator::Separator, table::{Column, ColumnSort, TableDelegate, TableState}, v_flex
 };
 use indexmap::IndexMap;
 
 use crate::{
+    aurora_ui::{components, tokens::{ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_6}},
     component::{clipped_element::AnimatedClippedElement, reorderable::{Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview}, responsive_grid::ResponsiveGrid}, entity::{
         DataEntities, instance::{InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceRemovedEvent}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, png_render_cache, root, ui
+    }, icon::PandoraIcon, interface_config::InterfaceConfig, root, ui
 };
 
 pub struct InstanceList {
@@ -101,7 +102,7 @@ impl InstanceList {
             gpui::AvailableSpace::MinContent
         );
         if by_group.len() == 1 {
-            ResponsiveGrid::new(size).size_full().gap_4().children(by_group.into_iter().next().unwrap().1).into_any_element()
+            ResponsiveGrid::new(size).size_full().gap(SPACE_3).children(by_group.into_iter().next().unwrap().1).into_any_element()
         } else {
             let size_without_no_group = if by_group.contains_key(&None) {
                 by_group.len() - 1
@@ -222,7 +223,7 @@ impl InstanceList {
                 (group_name, 0x23B40E17).into(),
                 open,
                 move |amount| {
-                    ResponsiveGrid::new(size).size_full().gap_4().children(children).opacity(amount).into_any_element()
+                    ResponsiveGrid::new(size).size_full().gap(SPACE_3).children(children).opacity(amount).into_any_element()
                 }
             ))
             .into_any_element()
@@ -236,16 +237,7 @@ impl InstanceList {
             item.configuration.minecraft_version.as_str(),
         );
 
-        let icon = if let Some(icon) = item.icon.clone() {
-            let transform = png_render_cache::ImageTransformation::Resize { width: 64, height: 64 };
-            png_render_cache::render_with_transform(icon, transform, cx)
-                .rounded(cx.theme().radius).size_16().min_w_16().min_h_16().into_any_element()
-        } else {
-            let icon_path = item.configuration.instance_fallback_icon
-                .map(|s| s.as_str())
-                .unwrap_or("icons/box.svg");
-            Icon::default().path(icon_path).size_16().min_w_16().min_h_16().into_any_element()
-        };
+        let icon = crate::ui::instance_icon(item, ICON_HERO, cx);
 
         let play_button = render_play_button(item, index, self.data.clone());
 
@@ -271,32 +263,32 @@ impl InstanceList {
                 }
             });
 
-        let theme = cx.theme();
-        v_flex()
+        // An Aurora card: the menu sits on the card's padding edge, and every gap comes from the tokens.
+        let muted = cx.theme().muted_foreground;
+        components::card(cx)
+            .flex()
+            .flex_col()
             .flex_1()
-            .p_2()
-            .gap_2()
+            .gap(SPACE_3)
             .w_full()
             .min_w_64()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius_lg)
-            .child(div().absolute().right_2().top_2().child(menu))
+            .child(div().absolute().right(SPACE_3).top(SPACE_3).child(menu))
             .child(h_flex()
                 .w_full()
-                .gap_2()
+                .gap(SPACE_3)
                 .child(icon)
                 .child(v_flex()
                     .truncate()
                     .w_full()
-                    .child(item.name.clone())
-                    .child(loader_and_version)
-                    .pr_6()
+                    .gap(SPACE_1)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(item.name.clone()))
+                    .child(div().text_sm().text_color(muted).child(loader_and_version))
+                    .pr(SPACE_6)
                 )
             ).child(h_flex()
-                .gap_2()
+                .gap(SPACE_2)
                 .child(play_button.flex_1().small())
-                .child(Button::new(("view", index)).flex_1().small().info().label(t::instance::view()).on_click({
+                .child(Button::new(("view", index)).flex_1().small().label(t::instance::view()).on_click({
                     let name = item.name.clone();
                     move |_, window, cx| {
                         root::switch_page(ui::PageType::InstancePage { name: name.clone() },
@@ -356,7 +348,7 @@ impl TableDelegate for InstanceList {
                         .gap_2()
                         .border_r_4()
                         .child(play_button.w_1_2().small())
-                        .child(Button::new("view").w_1_2().small().info().label(t::instance::view()).on_click({
+                        .child(Button::new("view").w_1_2().small().label(t::instance::view()).on_click({
                             let name = item.name.clone();
                             move |_, window, cx| {
                                 root::switch_page(ui::PageType::InstancePage { name: name.clone() },
@@ -380,7 +372,7 @@ fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) ->
     match item.status {
         InstanceStatus::NotRunning => {
             Button::new(("start_instance", index))
-                .success()
+                .primary()
                 .label(t::instance::start::label())
                 .on_click(
                 move |_, window, cx| {

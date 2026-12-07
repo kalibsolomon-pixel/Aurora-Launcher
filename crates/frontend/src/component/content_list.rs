@@ -256,7 +256,7 @@ impl ContentListDelegate {
                 let updating = self.updating.clone();
                 let backend_handle = self.backend_handle.clone();
                 Some(
-                    Button::new(("update", element_id)).success().icon(PandoraIcon::Download)
+                    Button::new(("update", element_id)).primary().icon(PandoraIcon::Download)
                         .loading(is_loading)
                         .tooltip(t::aurora::update_available())
                         .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
@@ -270,7 +270,7 @@ impl ContentListDelegate {
                 let updating = self.updating.clone();
                 let backend_handle = self.backend_handle.clone();
                 Some(
-                    Button::new(("update", element_id)).success().icon(PandoraIcon::Download)
+                    Button::new(("update", element_id)).primary().icon(PandoraIcon::Download)
                         .loading(is_loading)
                         .tooltip(t::instance::content::change_version::update_available(source_name))
                         .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
@@ -362,7 +362,7 @@ impl ContentListDelegate {
                 PandoraIcon::ArrowRight
             };
 
-            let expand_control = Button::new(("expand", element_id)).icon(expand_icon).compact().small().info().on_click({
+            let expand_control = Button::new(("expand", element_id)).icon(expand_icon).compact().small().on_click({
                 let expanded = self.expanded.clone();
                 move |_, _, _| {
                     let value = expanded.load(Ordering::Relaxed);
@@ -553,7 +553,7 @@ impl ContentListDelegate {
         if child.disabled_third_party_downloads {
             item_content = item_content.child(ErrorAlert::new(t::instance::content::blocked().into(), t::instance::content::install::no_third_party_downloads().into()).w(Length::Auto));
         } else if child.is_missing {
-            item_content = item_content.child(Button::new("download").label(t::instance::content::download()).success().on_click({
+            item_content = item_content.child(Button::new("download").label(t::instance::content::download()).primary().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let id = self.id;
                 let content_id = child.parent;

@@ -624,7 +624,7 @@ impl ChangeVersionDialog {
             .label(label)
             .disabled(selected.is_none() || same_version)
             .when(is_downgrade, |button| button.warning())
-            .when(!is_downgrade, |button| button.success())
+            .when(!is_downgrade, |button| button.primary())
             .when_some(selected.clone(), |button, selected| button.on_click({
                 let instance_id = self.instance_id;
                 let installed_path = self.installed_path.clone();

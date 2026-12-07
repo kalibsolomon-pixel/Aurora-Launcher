@@ -284,7 +284,7 @@ impl ListDelegate for WorldsListDelegate {
                 .gap_1()
                 .child(
                     div()
-                        .child(Button::new(ix).success().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
+                        .child(Button::new(ix).primary().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
                             root::start_instance(
                                 id,
                                 name.clone(),
@@ -472,7 +472,7 @@ impl ListDelegate for ServersListDelegate {
                     .gap_1()
                     .child(
                         div()
-                            .child(Button::new(ix).success().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
+                            .child(Button::new(ix).primary().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
                                 root::start_instance(
                                     id,
                                     name.clone(),

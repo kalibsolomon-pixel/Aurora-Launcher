@@ -174,7 +174,7 @@ impl ManualCurseforgeDownloadsDialog {
                         .child(Button::new("skip").flex_1().warning().label(t::common::skip()).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                         }))
-                        .child(Button::new("start").flex_1().success().label(t::common::cont()).disabled(!self.download_path_valid).on_click(start_watching))
+                        .child(Button::new("start").flex_1().primary().label(t::common::cont()).disabled(!self.download_path_valid).on_click(start_watching))
                     )
                 );
         }
@@ -198,7 +198,7 @@ impl ManualCurseforgeDownloadsDialog {
                         let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                             cx.open_url(&url);
                         };
-                        Button::new(SharedString::new(format!("open-{}", file.file_id))).flex_shrink_0().info()
+                        Button::new(SharedString::new(format!("open-{}", file.file_id))).flex_shrink_0()
                             .label(t::instance::content::manual_curseforge_downloads::open()).on_click(open).into_any_element()
                     };
                     h_flex().w_full().gap_2().px_2().items_center()
@@ -227,6 +227,6 @@ impl ManualCurseforgeDownloadsDialog {
                 .child(Button::new("skip").flex_1().warning().label(t::common::skip()).on_click(move |_, window, cx| {
                     window.close_dialog(cx);
                 }))
-                .child(Button::new("open-all").flex_1().info().icon(PandoraIcon::ExternalLink).label(t::instance::content::manual_curseforge_downloads::open_all()).on_click(open_all)))
+                .child(Button::new("open-all").flex_1().icon(PandoraIcon::ExternalLink).label(t::instance::content::manual_curseforge_downloads::open_all()).on_click(open_all)))
     }
 }

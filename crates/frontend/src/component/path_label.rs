@@ -28,14 +28,14 @@ impl PathLabel {
         } else {
             PandoraIcon::File
         };
-        Button::new(id).success().icon(icon).child(self.clone()).overflow_x_hidden().tooltip(state.lossy_path_name.clone())
+        Button::new(id).primary().icon(icon).child(self.clone()).overflow_x_hidden().tooltip(state.lossy_path_name.clone())
     }
 
     pub fn button_opt(label: &Option<Self>, id: impl Into<ElementId>) -> Button {
         if let Some(label) = label {
             label.button(id)
         } else {
-            Button::new(id).success().icon(PandoraIcon::File).overflow_x_hidden().label(t::common::unset())
+            Button::new(id).primary().icon(PandoraIcon::File).overflow_x_hidden().label(t::common::unset())
         }
     }
 }

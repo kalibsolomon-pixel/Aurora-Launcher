@@ -266,13 +266,13 @@ impl Render for Accounts {
         v_flex()
             .gap(px(ACCOUNT_GAP))
             .h_full()
-            .child(Button::new("add-account").h_10().success().icon(PandoraIcon::Plus).label(t::account::add::label()).on_click({
+            .child(Button::new("add-account").h_10().primary().icon(PandoraIcon::Plus).label(t::account::add::label()).on_click({
                 let backend_handle = self.backend_handle.clone();
                 move |_, window, cx| {
                     crate::root::start_new_account_login(&backend_handle, window, cx);
                 }
             }))
-            .child(Button::new("add-offline").h_10().success().icon(PandoraIcon::Plus).label(t::account::add::offline()).on_click({
+            .child(Button::new("add-offline").h_10().primary().icon(PandoraIcon::Plus).label(t::account::add::offline()).on_click({
                 let backend_handle = self.backend_handle.clone();
                 move |_, window, cx| {
                     let name_input = cx.new(|cx| {
@@ -310,7 +310,7 @@ impl Render for Accounts {
                         });
 
                         if valid {
-                            add_button = add_button.success();
+                            add_button = add_button.primary();
                         }
 
                         dialog.title(t::account::add::offline())

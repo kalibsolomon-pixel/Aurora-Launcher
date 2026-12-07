@@ -289,7 +289,7 @@ impl Render for ModrinthProjectPage {
                 Button::new("modrinth_web")
                     .label(t::modrinth::name())
                     .icon(PandoraIcon::ExternalLink)
-                    .info()
+                    
                     .on_click({
                         let url = format!("https://modrinth.com/{}/{}", project_type_str, slug);
                         move |_, _, cx| { cx.open_url(&url); }
@@ -302,7 +302,7 @@ impl Render for ModrinthProjectPage {
                     Button::new("source")
                         .label(t::instance::content::links::source())
                         .icon(PandoraIcon::CodeXml)
-                        .info()
+                        
                         .on_click(move |_, _, cx| { cx.open_url(&url); }),
                 );
             }
@@ -312,7 +312,7 @@ impl Render for ModrinthProjectPage {
                     Button::new("issues")
                         .label(t::instance::content::links::issues())
                         .icon(PandoraIcon::Bug)
-                        .info()
+                        
                         .on_click(move |_, _, cx| { cx.open_url(&url); }),
                 );
             }
@@ -321,7 +321,7 @@ impl Render for ModrinthProjectPage {
                 link_row = link_row.child(
                     Button::new("wiki")
                         .label(t::instance::content::links::wiki())
-                        .info()
+                        
                         .on_click(move |_, _, cx| { cx.open_url(&url); }),
                 );
             }
@@ -330,7 +330,7 @@ impl Render for ModrinthProjectPage {
                 link_row = link_row.child(
                     Button::new("discord").
                         label(t::instance::content::links::discord())
-                        .info()
+                        
                         .on_click(move |_, _, cx| { cx.open_url(&url); }),
                 );
             }

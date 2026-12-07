@@ -164,7 +164,7 @@ impl Render for SyncingPage {
         let content = v_flex().size_full().p_3().gap_3()
             .items_start()
             .child(t::instance::sync::description())
-            .child(Button::new("open").info().icon(PandoraIcon::FolderOpen).label(t::instance::sync::open_folder()).on_click(move |_, window, cx| {
+            .child(Button::new("open").icon(PandoraIcon::FolderOpen).label(t::instance::sync::open_folder()).on_click(move |_, window, cx| {
                 crate::open_folder(&sync_folder, window, cx);
             }))
             .child(div().w_full().border_b_1().border_color(cx.theme().border).text_lg().child(t::instance::sync::files()))

@@ -203,7 +203,7 @@ impl Render for ImportPage {
                     .child(path.button("select-folder").on_click(pick_folder));
             } else {
                 import_box = import_box
-                    .child(Button::new("select-folder").success().label(t::import::select_folder::label()).on_click(pick_folder));
+                    .child(Button::new("select-folder").primary().label(t::import::select_folder::label()).on_click(pick_folder));
             }
 
             if let Some(import_job) = &self.import_job {
@@ -279,7 +279,7 @@ impl Render for ImportPage {
                         false => t::import::disabled(import_from.name()),
                     })
                     .disabled(!can_import)
-                    .success()
+                    .primary()
                     .label(label.clone())
                     .on_click(cx.listener(move |page, _, window, cx| {
                         let Some(import_job) = &page.import_job else {

@@ -51,7 +51,7 @@ impl InstancesPage {
 impl Page for InstancesPage {
     fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let create_instance = Button::new("create_instance")
-            .success()
+            .primary()
             .icon(PandoraIcon::Plus)
             .label(t::instance::create())
             .on_click(cx.listener(|this, _, window, cx| {
@@ -80,7 +80,7 @@ impl Render for InstancesPage {
                 let cards = self.instance_table.update(cx, |table, cx| {
                     table.delegate().render_cards(cx)
                 });
-                div().size_full().p_4().child(cards).into_any_element()
+                div().size_full().p(crate::aurora_ui::tokens::SPACE_3).child(cards).into_any_element()
             },
             InstancesViewMode::List => {
                 DataTable::new(&self.instance_table).bordered(false).into_any_element()

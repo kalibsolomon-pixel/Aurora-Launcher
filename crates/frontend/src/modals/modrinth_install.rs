@@ -397,7 +397,7 @@ impl InstallDialog {
                     dialog.install_dependencies = *value;
                 })))
             })
-            .child(Button::new("install").success().label(t::instance::content::install::label()).on_click(cx.listener(
+            .child(Button::new("install").primary().label(t::instance::content::install::label()).on_click(cx.listener(
                 move |this, _, window, cx| {
                     let install_file = selected_mod_version
                         .files
@@ -523,7 +523,7 @@ impl InstallDialog {
                             }),
                     )
                     .when_some(selected_instance, |dialog, instance| {
-                        dialog.child(Button::new("instance").success().h_full().label(t::instance::content::install::add_to_instance()).on_click(
+                        dialog.child(Button::new("instance").primary().h_full().label(t::instance::content::install::add_to_instance()).on_click(
                             cx.listener(move |this, _, _, _| {
                                 this.target = Some(InstallTarget::Instance(instance.id));
                                 this.fixed_minecraft_version = Some(instance.configuration.minecraft_version.as_str());
@@ -535,7 +535,7 @@ impl InstallDialog {
 
                 content.child(button_and_dropdown).child(format!("— {} —", t::common::or_upper()))
             })
-            .child(Button::new("create").success().label(create_instance_label).on_click(cx.listener(
+            .child(Button::new("create").primary().label(create_instance_label).on_click(cx.listener(
                 |this, _, _, _| {
                     this.target = Some(InstallTarget::NewInstance {
                         name: None,

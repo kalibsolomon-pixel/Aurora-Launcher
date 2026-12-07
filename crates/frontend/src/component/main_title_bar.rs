@@ -24,7 +24,7 @@ impl RenderOnce for MainTitleBar {
                 vec![
                     Button::new("update")
                         .label(t::system::update::available())
-                        .success()
+                        .primary()
                         .compact()
                         .small()
                         .ml_2()

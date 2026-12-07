@@ -191,7 +191,7 @@ impl Render for InstanceLogsSubpage {
         }
 
         if let Some(clean_old_logs_text) = self.clean_old_logs_text.clone() {
-            header = header.child(Button::new("cleanold").label(clean_old_logs_text).success().compact().small().on_click({
+            header = header.child(Button::new("cleanold").label(clean_old_logs_text).primary().compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let instance = self.instance.clone();
                 cx.listener(move |this, _, window, cx| {
