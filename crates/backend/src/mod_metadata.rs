@@ -28,7 +28,9 @@ pub enum ContentUpdateAction {
     Curseforge {
         file: CurseforgeFile,
         project_id: u32,
-    }
+    },
+    /// A verified newer Aurora Client or Ephemera release from GitHub.
+    Aurora(Arc<crate::aurora_mods::AuroraUpdate>),
 }
 
 impl ContentUpdateAction {
@@ -40,6 +42,7 @@ impl ContentUpdateAction {
             ContentUpdateAction::ManualInstall => ContentUpdateStatus::ManualInstall,
             ContentUpdateAction::Modrinth { .. } => ContentUpdateStatus::Modrinth,
             ContentUpdateAction::Curseforge { .. } => ContentUpdateStatus::Curseforge,
+            ContentUpdateAction::Aurora(_) => ContentUpdateStatus::Aurora,
         }
     }
 }

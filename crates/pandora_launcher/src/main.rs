@@ -457,6 +457,7 @@ fn init_logging(level: log::LevelFilter, log_file: &Path) -> Result<(), fern::In
     let base_config = fern::Dispatch::new()
         .level_for("aurora_launcher", level)
         .level_for("auth", level)
+        .level_for("aurora", level)
         .level_for("backend", level)
         .level_for("frontend", level)
         .level_for("bridge", level)

@@ -595,6 +595,12 @@ impl BackendState {
                     content.extend_from_slice(&*summaries);
                 }
 
+                let installed_fabric_api: Option<Arc<str>> = content
+                    .iter()
+                    .find(|summary| summary.enabled && summary.content_summary.id.as_deref() == Some("fabric-api"))
+                    .map(|summary| summary.content_summary.version_str.clone());
+                let installed_fabric_api = &installed_fabric_api;
+
                 let instance_modrinth_loader = loader.as_modrinth_loader();
                 if instance_modrinth_loader == ModrinthLoader::Unknown {
                     modal_action.set_finished_with_error("Unable to update instance, unsupported loader".into());
@@ -622,7 +628,14 @@ impl BackendState {
                         let semaphore = &semaphore;
                         let meta = &meta;
                         let tracker = &tracker;
+                        let aurora_product = summary.content_summary.id.as_deref().and_then(aurora::Product::from_mod_id);
                         futures.push(async move {
+                            if let Some(product) = aurora_product {
+                                let installed = &summary.content_summary.version_str;
+                                let action = self.check_aurora_update(product, installed, version, installed_fabric_api.as_deref()).await;
+                                tracker.add_count(1);
+                                return Ok(action);
+                            }
                             match source {
                                 ContentSource::Manual => {
                                     tracker.add_count(1);
@@ -818,6 +831,12 @@ impl BackendState {
                 modal_action.set_finished();
             },
             MessageToBackend::UpdateContent { instance: id, content_id: mod_id, modal_action } => {
+                if self.try_apply_aurora_update(id, mod_id, &modal_action).await {
+                    modal_action.set_finished();
+                    self.send.send(MessageToFrontend::Refresh);
+                    return;
+                }
+
                 let content_install = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     let configuration = instance.configuration.get();
                     let (loader, minecraft_version) = (configuration.loader, configuration.minecraft_version);
@@ -887,6 +906,11 @@ impl BackendState {
                                     reason: ContentInstallReason::Update,
                                 }].into(),
                             }
+                        },
+                        ContentUpdateAction::Aurora(_) => {
+                            // Applied by try_apply_aurora_update above.
+                            modal_action.set_finished();
+                            return;
                         },
                         ContentUpdateAction::Curseforge { file, project_id } => {
                             let mut path = mod_summary.path.with_file_name(&*file.file_name);

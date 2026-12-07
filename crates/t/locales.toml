@@ -5155,3 +5155,7 @@ en = "Fabric with the newest Aurora Client and Fabric API for this Minecraft ver
 en = "Creating Aurora instance"
 [aurora.create_error]
 en = "Unable to create Aurora instance"
+[aurora.update_available]
+en = "Update to the newest verified release"
+[aurora.managed]
+en = "Managed by Aurora Launcher. Use Check for updates to find new versions"

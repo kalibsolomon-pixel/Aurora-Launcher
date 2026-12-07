@@ -84,6 +84,29 @@ New `crates/aurora`, ported from 2.x `core/src/updates/client.rs`,
 - Hook into Pandora's existing content install and deduplication paths rather
   than a parallel installer.
 
+Done on `next`:
+
+- `crates/aurora`: GitHub release parsing, a SHA-256-addressed JAR cache that
+  re-hashes on every reuse, `fabric.mod.json` and mixin inspection, the Fabric
+  predicate matcher from 2.x, and newest-compatible selection. Malformed releases
+  are skipped and logged instead of failing discovery.
+- The create-instance dialog offers Aurora first and by default. The Client is
+  verified before the instance exists; Ephemera is best-effort. Fabric API comes
+  from Modrinth, and Fabric Loader follows Pandora's latest-stable default.
+- "Check for updates" recognizes installed `aurora` and `ephemera` mods by mod id
+  (stray copies included) and offers verified GitHub releases. Applying one
+  re-verifies the JAR, raises a pinned Fabric Loader the update needs, and
+  replaces the old file only after the new one is copied, keeping its disabled
+  state. User mods and config are never touched.
+
+Not yet done:
+
+- Adding Aurora Client or Ephemera to an existing Fabric instance, including
+  2.x's Ephemera conflict handling (Sodium, Iris, VulkanMod, Nvidium) and the
+  Client's `breaks` list.
+- Pruning old JARs from the `aurora/jars` cache.
+- Limiting the Minecraft version list to versions with an Aurora release.
+
 ### 3. Migration and bridge release
 
 - Importer for 2.x instances, built on Pandora's `launcher_import` framework.

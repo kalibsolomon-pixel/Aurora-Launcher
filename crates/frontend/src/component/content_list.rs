@@ -207,7 +207,13 @@ impl ContentListDelegate {
         };
         let update_button = match status {
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
-                if summary.content_source == ContentSource::Manual {
+                if matches!(summary.content_summary.id.as_deref(), Some("aurora" | "ephemera")) {
+                    // Aurora Launcher installs these itself and finds their updates with "Check for updates".
+                    Some(
+                        Button::new(("update", element_id)).icon(PandoraIcon::RefreshCcw)
+                            .tooltip(t::aurora::managed())
+                    )
+                } else if summary.content_source == ContentSource::Manual {
                     Some(
                         Button::new(("update", element_id)).warning().icon(PandoraIcon::FileQuestionMark)
                             .tooltip(t::instance::content::change_version::installed_manually())
@@ -243,6 +249,21 @@ impl ContentListDelegate {
                         .loading(is_loading)
                         .tooltip(t::instance::content::change_version::up_to_date())
                         .on_click(open_change_version.clone())
+                )
+            },
+            bridge::instance::ContentUpdateStatus::Aurora => {
+                // Aurora mods update straight to the verified release; there is no version picker for them.
+                let updating = self.updating.clone();
+                let backend_handle = self.backend_handle.clone();
+                Some(
+                    Button::new(("update", element_id)).success().icon(PandoraIcon::Download)
+                        .loading(is_loading)
+                        .tooltip(t::aurora::update_available())
+                        .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            crate::root::update_single_mod(id, content_id, element_id, &updating, &backend_handle, window, cx);
+                            cx.notify();
+                        }))
                 )
             },
             bridge::instance::ContentUpdateStatus::Modrinth | bridge::instance::ContentUpdateStatus::Curseforge => {

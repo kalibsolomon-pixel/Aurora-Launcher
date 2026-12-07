@@ -274,7 +274,7 @@ fn calculate_update_count(loader: Loader, version: Ustr, content: &Arc<[Instance
             bridge::instance::ContentUpdateStatus::Unknown => {
                 return (true, 0);
             },
-            bridge::instance::ContentUpdateStatus::Modrinth | bridge::instance::ContentUpdateStatus::Curseforge => {
+            bridge::instance::ContentUpdateStatus::Modrinth | bridge::instance::ContentUpdateStatus::Curseforge | bridge::instance::ContentUpdateStatus::Aurora => {
                 update_count += 1;
             },
             _ => {},
