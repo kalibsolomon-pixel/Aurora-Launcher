@@ -648,6 +648,7 @@ impl ModrinthSearchPage {
                                 div()
                                     .text_decoration_0()
                                     .flex_auto()
+                                    .text_color(theme.muted_foreground)
                                     .line_height(rems(1.25))
                                     .line_clamp(2)
                                     .child(description),

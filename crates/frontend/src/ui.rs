@@ -565,14 +565,14 @@ impl Render for LauncherUI {
                 .pt(SPACE_4)
                 .pb(SPACE_2)
                 .gap(SPACE_2)
-                .text_xs()
+                .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
                 .child(div()
                     .id("instances-section")
                     .flex_1()
                     .cursor_pointer()
-                    .child(t::instance::title().to_uppercase())
+                    .child(t::aurora::sidebar_your_instances())
                     .on_click(cx.listener(|launcher, _, window, cx| {
                         launcher.switch_page(PageType::Instances, &[], window, cx);
                     })))

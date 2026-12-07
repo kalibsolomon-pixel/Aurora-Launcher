@@ -10,7 +10,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Colorize, Disableable, Selectable, Sizable,
+    ActiveTheme as _, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -675,19 +675,17 @@ pub fn server_row(
             h_flex()
                 .flex_none()
                 .gap(SPACE_1)
-                .child(div().size(SPACE_2).bg(theme.success))
+                .child(div().size(SPACE_2).bg(if players.online > 0 { theme.success } else { theme.muted_foreground }))
                 .child(t::aurora::online(&players.online.to_string()))
                 .into_any_element(),
         );
     }
     if let Some(ping) = server.ping.as_ref() {
         let millis = ping.as_millis();
-        let color = if millis < 25 {
+        let color = if millis < 80 {
             theme.success
-        } else if millis < 175 {
-            theme.warning.mix_oklab(theme.success, (millis - 25) as f32 / 150.0)
-        } else if millis < 575 {
-            theme.danger.mix_oklab(theme.warning, (millis - 175) as f32 / 400.0)
+        } else if millis < 160 {
+            theme.warning
         } else {
             theme.danger
         };

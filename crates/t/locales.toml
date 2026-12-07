@@ -4722,7 +4722,7 @@ tr = "Vekil sunucu parolası (kimlik doğrulama etkin olduğunda)"
 ru = "Пароль прокси (при включённой аутентификации)"
 hu = "Proxy jelszó (ha bevan kapcsolva a hitelesítés)"
 [settings.network.launcher_proxy.password_hidden]
-en = "Hidden"
+en = "Type a new password"
 ru = "(скрыт)"
 
 [skins.title]
@@ -5823,9 +5823,9 @@ en = "A Modrinth .mrpack becomes a new instance"
 [aurora.world_played]
 en = "Played ${when: &str}"
 [modrinth.filters.loader]
-en = "LOADER"
+en = "Loader"
 [modrinth.filters.refine]
-en = "REFINE"
+en = "Refine"
 [aurora.settings_column_instance]
 en = "Instance"
 [aurora.settings_column_game]
@@ -5902,3 +5902,5 @@ en = "Shader"
 en = "World"
 [aurora.count_server]
 en = "Server"
+[aurora.sidebar_your_instances]
+en = "Your instances"

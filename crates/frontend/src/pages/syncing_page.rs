@@ -594,7 +594,7 @@ impl SyncingPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let muted = theme.muted_foreground;
         let state = group.targets.get(&path).filter(|state| state.is_file == is_file);
         let enabled = state.is_some_and(|state| state.enabled);
         let busy_key = format!("{}/{path}", group.id);
@@ -644,14 +644,7 @@ impl SyncingPage {
                         h_flex()
                             .gap(SPACE_1)
                             .child(div().truncate().text_sm().child(label))
-                            .when(status.as_ref().is_some_and(|(_, is_warning)| *is_warning), |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(warning)
-                                        .child(gpui_component::Icon::new(PandoraIcon::Clock).size_3()),
-                                )
-                            }),
+
                     )
                     .child(div().truncate().text_xs().text_color(muted).child(SharedString::from(path.to_string())))
                     .when_some(status.filter(|(_, is_warning)| !is_warning), |this, (status, _)| {

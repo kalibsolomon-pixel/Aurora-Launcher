@@ -532,7 +532,6 @@ impl Render for SkinsPage {
                 .child(Button::new("add-file")
                     .label(t::skins::add_from_file())
                     .icon(PandoraIcon::File)
-                    .primary()
                     .small()
                     .compact()
                     .on_click({

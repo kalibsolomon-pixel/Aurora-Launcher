@@ -90,7 +90,14 @@ pub fn chip(label: impl Into<SharedString>, accent: bool, cx: &App) -> AnyElemen
 
 /// An uppercase section heading such as "INSTANCES".
 pub fn section_title(label: impl Into<SharedString>, cx: &App) -> Div {
-    div().px(SPACE_2).pt(SPACE_3).pb(SPACE_1).text_xs().text_color(cx.theme().muted_foreground).child(label.into())
+    div()
+        .px(SPACE_2)
+        .pt(SPACE_3)
+        .pb(SPACE_1)
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label.into())
 }
 
 /// A row that can be selected (sidebar items, list rows): raised when selected, a subtle hover otherwise. Callers
