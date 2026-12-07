@@ -508,10 +508,13 @@ impl SettingsRoot {
                     v_flex()
                         .size_full()
                         .px_3()
-                        .py_1p5()
+                        .pt(SPACE_3)
+                        .pb_1p5()
                         .gap(SPACE_2)
+                        // Headings lead their card: brighter and heavier than the rows inside it.
                         .child(div()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .when(selected_group == Some(group_ix), Styled::underline)
                             .child((title)()))
                         .child(items)
@@ -825,7 +828,7 @@ pub fn open_settings_window_at(main_window: &Window, data: &DataEntities, page: 
     };
     _ = cx.open_window(options, |window, cx| {
         let settings_root = cx.new(|cx| {
-            let sidebar_state = ResizePanelState::new(px(200.0), px(150.0), px(260.0));
+            let sidebar_state = ResizePanelState::new(px(240.0), px(180.0), px(300.0));
 
             let search_state = cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t::common::search())

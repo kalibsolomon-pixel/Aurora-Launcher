@@ -251,6 +251,17 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let h_val = h_slider.read(cx).value().start().round() as i32;
     let s_val = s_slider.read(cx).value().start().round() as i32;
     let v_val = v_slider.read(cx).value().start().round() as i32;
+    // Each track shows the colors it picks between, so the sliders read as a color picker.
+    let (hf, sf, vf) = (h_val as f32, s_val as f32, v_val as f32);
+    let (spectrum_s, spectrum_v) = (sf.max(50.0), vf.max(50.0));
+    let hue_track: Vec<(Hsla, Hsla)> = (0..6)
+        .map(|k| {
+            let from = k as f32 * 60.0;
+            (hsv_color(from, spectrum_s, spectrum_v), hsv_color(from + 60.0, spectrum_s, spectrum_v))
+        })
+        .collect();
+    let saturation_track = vec![(hsv_color(hf, 0.0, vf), hsv_color(hf, 100.0, vf))];
+    let brightness_track = vec![(hsv_color(hf, sf, 0.0), hsv_color(hf, sf, 100.0))];
 
     v_flex()
         .w(SLIDER_FIELD_WIDTH)
@@ -274,7 +285,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(t::aurora::hsv_hue())
                         .child(format!("{h_val}°")),
                 )
-                .child(Slider::new(&h_slider)),
+                .child(Slider::new(&h_slider).track_gradient(hue_track).text_color(gpui::white())),
         )
         .child(
             v_flex()
@@ -287,7 +298,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(t::aurora::hsv_saturation())
                         .child(format!("{s_val}%")),
                 )
-                .child(Slider::new(&s_slider)),
+                .child(Slider::new(&s_slider).track_gradient(saturation_track).text_color(gpui::white())),
         )
         .child(
             v_flex()
@@ -300,7 +311,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(t::aurora::hsv_brightness())
                         .child(format!("{v_val}%")),
                 )
-                .child(Slider::new(&v_slider)),
+                .child(Slider::new(&v_slider).track_gradient(brightness_track).text_color(gpui::white())),
         )
         .into_any_element()
 }
@@ -328,6 +339,11 @@ fn hex_to_hsv(hex: &str) -> Option<(f32, f32, f32)> {
     let s = if max <= 1e-6 { 0.0 } else { (delta / max) * 100.0 };
     let v = max * 100.0;
     Some((h.clamp(0.0, 360.0), s.clamp(0.0, 100.0), v.clamp(0.0, 100.0)))
+}
+
+/// `hsv_to_hex` as a color. Hue in degrees, saturation and value in percent.
+fn hsv_color(h: f32, s: f32, v: f32) -> Hsla {
+    gpui_component::try_parse_color(&hsv_to_hex(h, s, v)).unwrap_or_default()
 }
 
 fn hsv_to_hex(h: f32, s: f32, v: f32) -> String {
