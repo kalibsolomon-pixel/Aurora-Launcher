@@ -1451,7 +1451,7 @@ impl Render for InstanceSettingsSubpage {
                 }))
             ))
             .child(div().pt(crate::aurora_ui::tokens::SPACE_2).child(
-                Switch::new("sandbox")
+                v_flex().gap(crate::aurora_ui::tokens::SPACE_1).child(Switch::new("sandbox")
                     .label_leading()
                     .label(t::instance::security::sandbox())
                     .disabled(!self.sandbox && !self.sandbox_available)
@@ -1467,6 +1467,11 @@ impl Render for InstanceSettingsSubpage {
                         id: page.instance_id,
                         sandbox: *value
                     });
+                })))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(if self.sandbox_available {
+                    t::instance::security::sandbox::tooltip()
+                } else {
+                    t::instance::security::sandbox::not_available()
                 }))
             ));
 

@@ -646,7 +646,7 @@ impl SyncingPage {
                             .child(div().truncate().text_sm().child(label))
 
                     )
-                    .child(div().truncate().text_xs().text_color(muted).child(
+                    .child(div().truncate().text_xs().text_color(muted).font_family(cx.theme().mono_font_family.clone()).child(
                         match status.filter(|(_, is_warning)| !is_warning) {
                             Some((status, _)) => SharedString::from(format!("{path} \u{b7} {status}")),
                             None => SharedString::from(path.to_string()),

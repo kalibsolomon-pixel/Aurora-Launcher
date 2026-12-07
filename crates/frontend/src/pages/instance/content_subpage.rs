@@ -709,7 +709,16 @@ impl Render for InstanceContentSubpage {
         let header = h_flex()
             .flex_wrap()
             .gap(SPACE_2)
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
+                    .when_some(self.content.read(cx).as_ref().map(|items| items.len()), |row, count| {
+                        row.child(div().text_sm().text_color(cx.theme().muted_foreground).child(count.to_string()))
+                    }),
+            )
             .when(!self.needs_update_check && self.update_count > 0, |this| {
                 this.child(Button::new("update_all")
                     .label(match self.content_type {
