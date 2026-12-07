@@ -18,6 +18,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::aurora_ui::theme::lifted;
 use crate::{
     aurora_ui::{
         bevel,
@@ -73,15 +74,21 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
                 .child(div().flex_1())
                 .child(div().text_color(muted).child(PandoraIcon::Clock)),
         )
-        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(format_playtime(playtime.total_secs)))
+        .child(
+            div()
+                .text_3xl()
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.1))
+                .child(format_playtime(playtime.total_secs)),
+        )
         .child(div().text_sm().text_color(muted).truncate().child(summary))
         .child(
             h_flex()
                 .pt(SPACE_2)
+                .gap(SPACE_2)
                 .text_sm()
-                .text_color(muted)
-                .child(div().flex_1().child(t::aurora::last_7_days()))
-                .child(format_playtime(week_secs)),
+                .child(div().flex_1().text_color(muted).child(t::aurora::last_7_days()))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(week_secs))),
         )
         .child(playtime_chart(&playtime.last_7_days_secs, cx))
 }
@@ -101,35 +108,136 @@ pub fn combined_playtime<'a>(playtimes: impl IntoIterator<Item = &'a InstancePla
     combined
 }
 
-/// The last seven days as bars in a sunken chart, oldest on the left. A day without play has no bar, so an empty
-/// day never looks like a short session.
-fn playtime_chart(days: &[u64; 7], cx: &App) -> impl IntoElement {
+/// The last seven days in a sunken chart, oldest on the left. Played days are raised bars labelled with their time;
+/// today is in the full theme color, earlier days softer. A day without play is an empty slot on the baseline, so it
+/// never looks like a short session. Faint guides mark the busiest day and half of it.
+fn playtime_chart(days: &[u64; 7], cx: &App) -> Div {
+    let theme = cx.theme();
+    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.primary);
     let busiest = days.iter().copied().max().unwrap_or(0).max(1);
     let today = chrono::Utc::now().date_naive();
+    let last = days.len() - 1;
+
+    let guide =
+        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = days.iter().enumerate().map(|(index, secs)| {
-        let date = today - chrono::Duration::days((days.len() - 1 - index) as i64);
-        let label: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(*secs)).into();
-        let share = *secs as f32 / busiest as f32;
-        div()
+        let secs = *secs;
+        let is_today = index == last;
+        let date = today - chrono::Duration::days((last - index) as i64);
+        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(secs)).into();
+        let column = div()
             .id(("playtime-day", index))
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
             .justify_end()
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx))
-            .when(*secs > 0, |this| {
-                this.child(components::accent_face(cx).w_full().h(relative(share.max(0.04))))
-            })
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
+        if secs == 0 {
+            return column.child(div().w_full().h(px(2.0)).bg(hsla(0.0, 0.0, 1.0, 0.08)));
+        }
+        // Earlier days are the theme color a step darker; today is the color itself, lifted at the top.
+        let (top, bottom) = if is_today {
+            (lifted(color), color)
+        } else {
+            (
+                Hsla {
+                    l: color.l * 0.82,
+                    ..color
+                },
+                Hsla {
+                    l: color.l * 0.62,
+                    ..color
+                },
+            )
+        };
+        let share = (secs as f32 / busiest as f32).max(0.05);
+        let label = h_flex()
+            .absolute()
+            .top(rems(-CHART_LABEL.0))
+            .left(rems(-SPACE_6.0))
+            .right(rems(-SPACE_6.0))
+            .h(CHART_LABEL)
+            .justify_center()
+            .text_xs()
+            .whitespace_nowrap()
+            .text_color(if is_today { foreground } else { muted })
+            .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
+            .child(short_duration(secs));
+        column.child(
+            div()
+                .relative()
+                .w_full()
+                .h(relative(share))
+                .bg(linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0)))
+                .child(label)
+                .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM)),
+        )
     });
+
+    let labels = days.iter().enumerate().map(|(index, _)| {
+        let is_today = index == last;
+        let date = today - chrono::Duration::days((last - index) as i64);
+        let name: SharedString = if is_today {
+            t::aurora::today().into()
+        } else {
+            weekday(date).into()
+        };
+        div()
+            .flex_1()
+            .text_xs()
+            .text_center()
+            .whitespace_nowrap()
+            .text_color(if is_today { foreground } else { muted })
+            .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
+            .child(name)
+    });
+
     components::well(cx)
         .flex()
-        .flex_row()
-        .items_end()
-        .gap(SPACE_1)
-        .p(SPACE_1)
-        .h(CHART_HEIGHT)
-        .children(bars)
+        .flex_col()
+        .flex_1()
+        .min_h(CHART_HEIGHT)
+        .gap(SPACE_2)
+        .px(SPACE_3)
+        .pt(SPACE_3)
+        .pb(SPACE_2)
+        .child(
+            div().relative().flex_1().pt(CHART_LABEL).child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(guide(relative(0.0)))
+                    .child(guide(relative(0.5)))
+                    .child(h_flex().size_full().items_end().gap(SPACE_3).children(bars)),
+            ),
+        )
+        .child(h_flex().gap(SPACE_3).children(labels))
+}
+
+/// A day's playtime in a bar label: "2h 5m", "2h", "45m" or "<1m".
+fn short_duration(secs: u64) -> SharedString {
+    let (hours, minutes) = (secs / 3600, (secs % 3600) / 60);
+    match (hours, minutes) {
+        (0, 0) => format!("<1{}", t::time::m()).into(),
+        (0, minutes) => format!("{minutes}{}", t::time::m()).into(),
+        (hours, 0) => format!("{hours}{}", t::time::h()).into(),
+        (hours, minutes) => format!("{hours}{} {minutes}{}", t::time::h(), t::time::m()).into(),
+    }
+}
+
+/// The short weekday name of a (UTC) day.
+fn weekday(date: chrono::NaiveDate) -> &'static str {
+    use chrono::Datelike;
+    match date.weekday() {
+        chrono::Weekday::Mon => t::aurora::weekday_mon(),
+        chrono::Weekday::Tue => t::aurora::weekday_tue(),
+        chrono::Weekday::Wed => t::aurora::weekday_wed(),
+        chrono::Weekday::Thu => t::aurora::weekday_thu(),
+        chrono::Weekday::Fri => t::aurora::weekday_fri(),
+        chrono::Weekday::Sat => t::aurora::weekday_sat(),
+        chrono::Weekday::Sun => t::aurora::weekday_sun(),
+    }
 }
 
 /// The Worlds | Servers strip of a Quick play card.
@@ -350,7 +458,7 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
 fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
     action_button(id, ActionKind::Primary, CONTROL_SM, cx)
         .text_sm()
-        .child(PandoraIcon::Play)
+        .child(PandoraIcon::PlayFilled)
         .child(label)
 }
 

@@ -121,11 +121,12 @@ impl Render for HomePage {
             .p(SPACE_3)
             .gap(SPACE_3)
             .child(self.hero(&home, &instances, cx))
+            // Both cards are as tall as the taller one, as in the mockup, and the row shrinks to fit the page.
             .child(
                 h_flex()
-                    .flex_1()
+                    .flex_shrink(1.0)
                     .min_h_0()
-                    .items_start()
+                    .items_stretch()
                     .gap(SPACE_3)
                     .child(
                         quick_play::playtime_card(&playtime, Some(t::aurora::all_instances().into()), cx)
@@ -217,7 +218,7 @@ impl HomePage {
             .p(SPACE_4)
             .child(crate::ui::instance_icon(home, ICON_FEATURE, cx))
             .child(v_flex().flex_1().min_w_0().gap(SPACE_2).child(open).child(instance_chips(home, cx)))
-            .child(h_flex().gap(SPACE_1).child(status_actions(home, &self.data, cx)).child(switcher))
+            .child(h_flex().child(status_actions(home, &self.data, cx)).child(switcher))
     }
 
     /// Recent worlds or servers from every instance, each launching the instance it belongs to.

@@ -61,7 +61,7 @@ Rules:
 | `ICON_LIST` | 48 | Content icon beside two lines of text (mods, resource packs, shaders) |
 | `ICON_HERO` | 56 | Instance icon in a page header |
 | `ICON_FEATURE` | 72 | Instance art in Home's hero card |
-| `CHART_HEIGHT` | 64 | The playtime chart |
+| `CHART_HEIGHT` | 160 | Least height of the playtime chart, which fills its card |
 | `SCROLLBAR_GUTTER` | 12 | A scrollbar beside scrolling content |
 | `SIDEBAR_WIDTH` | 176 | Default sidebar width |
 
@@ -159,6 +159,18 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   controls (buttons, inputs, selects, switches) get square geometry and theme
   colors everywhere. Aurora owns gpui-component in `third_party/gpui-component`,
   so those controls can be bevelled at the source.
+
+The Playtime chart shows the last seven days: played days are raised bars in
+the theme color (today lifted and full strength, earlier days a step darker),
+each with its time above it; an unplayed day is an empty slot on the baseline;
+faint guides mark the busiest day and half of it; weekday names run along the
+bottom with "Today" last. The Playtime and Quick play cards are as tall as the
+taller of the two, and the chart grows to fill its card.
+
+Instances without their own icon or a chosen fallback icon show original
+16 by 16 pixel block art (grass, stone, sand, nether, planks, end, snow, moss),
+picked by a stable hash of the instance name and painted texel by texel so it
+stays crisp at any size. Play and Join use a filled play triangle.
 
 Playtime history is kept per UTC day (days since the Unix epoch), the same
 buckets Aurora 2.x used, so imported 2.x history and new sessions share one

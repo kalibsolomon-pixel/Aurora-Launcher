@@ -36,8 +36,10 @@ pub const FIELD_SM: Rems = rems(7.5);
 pub const ICON_ROW: Rems = rems(2.0);
 /// Content icon beside two lines of text (mods, resource packs, shaders).
 pub const ICON_LIST: Rems = rems(3.0);
-/// Height of the playtime chart.
-pub const CHART_HEIGHT: Rems = rems(4.0);
+/// Least height of the playtime chart; it grows to fill its card.
+pub const CHART_HEIGHT: Rems = rems(10.0);
+/// Room above a chart bar for its time label.
+pub const CHART_LABEL: Rems = rems(1.25);
 
 /// Instance icon in a page header.
 pub const ICON_HERO: Rems = rems(3.5);

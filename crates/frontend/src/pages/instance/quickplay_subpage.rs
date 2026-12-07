@@ -196,9 +196,11 @@ impl InstanceQuickplaySubpage {
                     .child(quick_play::row_list(rows, "quick-play-rows", cx)),
             );
 
+        // Both cards are as tall as the taller one, and the row shrinks to fit the page.
         h_flex()
-            .size_full()
-            .items_start()
+            .w_full()
+            .max_h_full()
+            .items_stretch()
             .gap(SPACE_3)
             .child(quick_play::playtime_card(&playtime, None, cx).flex_1().min_w_0())
             .child(quick_play_card)

@@ -52,7 +52,7 @@ pub fn status_actions(instance: &InstanceEntry, data: &DataEntities, cx: &App) -
 
     match instance.status {
         InstanceStatus::NotRunning => action_button("start_instance", ActionKind::Primary, CONTROL_LG, cx)
-            .child(PandoraIcon::Play)
+            .child(PandoraIcon::PlayFilled)
             .child(t::aurora::play())
             .on_click(move |_, window, cx| {
                 root::start_instance(id, name.clone(), None, &data, window, cx);

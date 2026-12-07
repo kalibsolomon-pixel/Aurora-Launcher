@@ -5243,3 +5243,17 @@ en = "Recent"
 en = "Switch instance"
 [aurora.open_instance]
 en = "Open instance"
+[aurora.weekday_mon]
+en = "Mon"
+[aurora.weekday_tue]
+en = "Tue"
+[aurora.weekday_wed]
+en = "Wed"
+[aurora.weekday_thu]
+en = "Thu"
+[aurora.weekday_fri]
+en = "Fri"
+[aurora.weekday_sat]
+en = "Sat"
+[aurora.weekday_sun]
+en = "Sun"

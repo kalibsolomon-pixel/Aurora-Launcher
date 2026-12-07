@@ -580,7 +580,7 @@ impl Render for LauncherUI {
                     .child(instance_icon(&instance, ICON_ROW, cx))
                     .child(v_flex()
                         .min_w_0()
-                        .child(div().truncate().child(name.clone()))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
                         .child(div().text_xs().text_color(muted).truncate().child(details)))
                     .on_click(cx.listener(move |launcher, _, window, cx| {
                         // The instance last opened is the one Home plays.
@@ -960,9 +960,12 @@ pub fn instance_icon(instance: &InstanceEntry, size: Rems, cx: &mut App) -> AnyE
         let pixels = size_px.round() as u32;
         let transform = png_render_cache::ImageTransformation::Resize { width: pixels, height: pixels };
         png_render_cache::render_with_transform(icon, transform, cx).size_full().into_any_element()
+    } else if let Some(icon_path) = instance.configuration.instance_fallback_icon {
+        Icon::default().path(icon_path.as_str()).size(px(size_px * 0.55)).into_any_element()
     } else {
-        let icon_path = instance.configuration.instance_fallback_icon.map(|s| s.as_str()).unwrap_or("icons/box.svg");
-        Icon::default().path(icon_path).size(px(size_px * 0.55)).into_any_element()
+        // No icon of its own: a block picked from the instance's name.
+        let block = crate::aurora_ui::block_art::Block::for_name(&instance.name);
+        crate::aurora_ui::block_art::block_art(block, cx).into_any_element()
     };
     components::icon_frame(icon, size, cx)
 }
