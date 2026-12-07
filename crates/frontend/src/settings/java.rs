@@ -250,7 +250,7 @@ fn create_jvm_flags_widget() -> SettingItemWidget {
         let mut created = false;
         let state = window.use_keyed_state("default-jvm-flags", cx, |window, cx| {
             created = true;
-            let mut state = InputState::new(window, cx);
+            let mut state = InputState::new(window, cx).placeholder("-XX:+UseZGC -XX:+ZGenerational");
             state.set_value(jvm_flags.flags.to_string(), window, cx);
             state
         });

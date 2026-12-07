@@ -605,7 +605,6 @@ pub fn world_row(
         let backend_handle = data.backend_handle.clone();
         actions.push(
             Button::new(("world-backups", key))
-                .ghost()
                 .compact()
                 .small()
                 .icon(PandoraIcon::Archive)

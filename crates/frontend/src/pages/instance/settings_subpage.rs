@@ -1440,8 +1440,7 @@ impl Render for InstanceSettingsSubpage {
                 .gap_2()
                 .child(Select::new(&self.account_items).placeholder(t::common::no_override()).search_placeholder(t::common::search()).cleanable(true))
             ))
-            .child(crate::labelled(
-                t::instance::sync::label(),
+            .child(div().pt(crate::aurora_ui::tokens::SPACE_2).child(
                 // Stated positively: on means this instance takes part in syncing.
                 Switch::new("syncing").label_leading().label(t::aurora::sync_this_instance()).checked(!self.disable_file_syncing).on_click(cx.listener(|page, value: &bool, _, _| {
                     page.disable_file_syncing = !*value;
@@ -1451,8 +1450,7 @@ impl Render for InstanceSettingsSubpage {
                     });
                 }))
             ))
-            .child(crate::labelled(
-                t::instance::security::label(),
+            .child(div().pt(crate::aurora_ui::tokens::SPACE_2).child(
                 Switch::new("sandbox")
                     .label_leading()
                     .label(t::instance::security::sandbox())

@@ -33,7 +33,6 @@ use crate::{
 const MAX_SCREENSHOTS: usize = 200;
 /// Tiles share the card's width in this many columns.
 const GALLERY_COLUMNS: u16 = 4;
-const TILE_HEIGHT: Rems = rems(10.5);
 const PREVIEW_WIDTH: Rems = rems(47.5);
 const PREVIEW_HEIGHT: Rems = rems(30.0);
 const THUMBNAIL_PIXELS: u32 = 440;
@@ -336,7 +335,7 @@ impl Render for InstanceScreenshotsSubpage {
                                 .items_center()
                                 .justify_center()
                                 .w_full()
-                                .h(TILE_HEIGHT)
+                                .aspect_ratio(16.0 / 9.0)
                                 .overflow_hidden()
                                 .when_some(thumbnail, |tile, image| {
                                     tile.child(gpui::img(image).size_full().object_fit(ObjectFit::Cover))
