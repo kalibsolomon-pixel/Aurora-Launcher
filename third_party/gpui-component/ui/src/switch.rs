@@ -230,7 +230,9 @@ impl RenderOnce for Switch {
                             })
                             .line_height(bg_height)
                             .child(label)
+                            // Aurora: a leading label sits at field-label size.
                             .map(|this| match self.size {
+                                _ if self.label_side.is_left() => this.text_sm(),
                                 Size::XSmall | Size::Small => this.text_sm(),
                                 _ => this.text_base(),
                             }),

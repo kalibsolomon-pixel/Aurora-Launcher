@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Sizable, button::{Button, ButtonVariants}, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
+use gpui_component::{Sizable, button::Button, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{aurora_ui::tokens::{SPACE_1, SPACE_2, SPACE_4}, component::player_model::{self, PlayerModel, PlayerModelState}, icon::PandoraIcon, interface_config::InterfaceConfig};
@@ -269,11 +269,11 @@ impl Render for PlayerModelWidget {
                                 state.variant = SkinVariant::Slim;
                             });
                         }))))
+                // View presets, zoom, and reset, in clusters.
                 .child(h_flex()
                     .w_full()
                     .gap(SPACE_1)
                     .pb(SPACE_2)
-                    .flex_wrap()
                     .child(Button::new("view-front")
                         .small()
                         .compact()
@@ -304,36 +304,7 @@ impl Render for PlayerModelWidget {
                             this.yaw_slider_state.update(cx, |s, cx| s.set_value(180.0, window, cx));
                             this.pitch_slider_state.update(cx, |s, cx| s.set_value(0.0, window, cx));
                         })))
-                    .child({
-                        let mut btn = Button::new("view-spin")
-                            .small()
-                            .compact()
-                            .label(t::aurora::skins_view_spin())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.animating_yaw = !this.animating_yaw;
-                                this.last_render = Instant::now();
-                                cx.notify();
-                            }));
-                        if self.animating_yaw {
-                            btn = btn.primary();
-                        }
-                        btn
-                    })
-                    .child({
-                        let mut btn = Button::new("view-walk")
-                            .small()
-                            .compact()
-                            .label(t::aurora::skins_view_walk())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.animating_animation = !this.animating_animation;
-                                this.last_render = Instant::now();
-                                cx.notify();
-                            }));
-                        if self.animating_animation {
-                            btn = btn.primary();
-                        }
-                        btn
-                    })
+                    .child(div().w(crate::aurora_ui::tokens::SPACE_3))
                     .child(Button::new("view-zoom-out")
                         .small()
                         .compact()
@@ -354,6 +325,7 @@ impl Render for PlayerModelWidget {
                             config.player_model_zoom = (config.player_model_zoom + 20).clamp(50, 400);
                             App::notify(cx, this.player_model_state.entity_id());
                         })))
+                    .child(div().flex_1())
                     .child(Button::new("view-reset")
                         .small()
                         .compact()
@@ -376,7 +348,7 @@ impl Render for PlayerModelWidget {
                 .child(v_flex()
                     .child(h_flex().w_full().justify_between().text_sm()
                         .child(t::skins::player_model::yaw(yaw as i32))
-                        .child(Button::new("play-yaw").compact().small()
+                        .child(Button::new("play-yaw").compact().small().tooltip(t::aurora::skins_view_spin())
                             .icon(PandoraIcon::pause_play(self.animating_yaw))
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_yaw = !widget.animating_yaw;
@@ -387,7 +359,7 @@ impl Render for PlayerModelWidget {
                 .child(v_flex()
                     .child(h_flex().w_full().justify_between().text_sm()
                         .child(t::skins::player_model::pitch(pitch as i32))
-                        .child(Button::new("play-pitch").compact().small()
+                        .child(Button::new("play-pitch").compact().small().tooltip(t::aurora::skins_view_tilt())
                             .icon(PandoraIcon::pause_play(self.animating_pitch))
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_pitch = !widget.animating_pitch;
@@ -398,7 +370,7 @@ impl Render for PlayerModelWidget {
                 .child(v_flex()
                     .child(h_flex().w_full().justify_between().text_sm()
                         .child(t::skins::player_model::animation())
-                        .child(Button::new("play-anim").compact().small()
+                        .child(Button::new("play-anim").compact().small().tooltip(t::aurora::skins_view_walk())
                             .icon(PandoraIcon::pause_play(self.animating_animation))
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_animation = !widget.animating_animation;

@@ -5880,3 +5880,11 @@ en = "Maximum"
 en = "Waiting for ${count: &str}"
 [aurora.sync_waiting_banner]
 en = "Waiting to link: ${names: &str}. Folders link when each instance is next closed or started."
+[aurora.skins_view_tilt]
+en = "Tilt"
+[aurora.not_played_yet]
+en = "Not played yet"
+[aurora.content_heading]
+en = "Content"
+[aurora.content_enabled_count]
+en = "${count: &str} on"

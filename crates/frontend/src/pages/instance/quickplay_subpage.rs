@@ -1,6 +1,6 @@
 use bridge::{
     handle::BackendHandle,
-    instance::{InstanceServerSummary, InstanceWorldSummary},
+    instance::{ContentFolder, InstanceServerSummary, InstanceWorldSummary},
     message::{BridgeDataLoadState, MessageToBackend},
     serial::AtomicOptionSerial,
 };
@@ -64,6 +64,7 @@ impl InstanceQuickplaySubpage {
         let servers_state = entry.servers_state.clone();
         let worlds = entry.worlds.clone();
         let servers = entry.servers.clone();
+        let content: Vec<_> = entry.content.values().cloned().collect();
 
         let world_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
         let server_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
@@ -72,13 +73,17 @@ impl InstanceQuickplaySubpage {
                 cx.notify();
             }
         };
-        let _subscriptions = vec![
+        let mut _subscriptions = vec![
             cx.observe(instance, |_, _, cx| cx.notify()),
             cx.observe(&worlds, |_, _, cx| cx.notify()),
             cx.observe(&servers, |_, _, cx| cx.notify()),
             cx.subscribe(&world_search, on_search),
             cx.subscribe(&server_search, on_search),
         ];
+        // The Overview's Content card counts each folder.
+        for folder in &content {
+            _subscriptions.push(cx.observe(folder, |_, _, cx| cx.notify()));
+        }
 
         Self {
             instance: instance.clone(),
@@ -217,14 +222,109 @@ impl InstanceQuickplaySubpage {
                     .child(quick_play::row_list(rows, "quick-play-rows", cx)),
             );
 
-        // Both cards are as tall as the taller one, and the row shrinks to fit the page.
-        h_flex()
+        // Both cards are as tall as the taller one, and the row shrinks to fit the page; what the instance holds
+        // sits underneath, each count a way into its tab.
+        v_flex()
             .w_full()
             .max_h_full()
-            .items_stretch()
             .gap(SPACE_3)
-            .child(quick_play::playtime_card(&playtime, None, cx).flex_1().min_w_0())
-            .child(quick_play_card)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_h_0()
+                    .flex_shrink(1.0)
+                    .items_stretch()
+                    .gap(SPACE_3)
+                    .child(quick_play::playtime_card(&playtime, None, cx).flex_1().min_w_0())
+                    .child(quick_play_card),
+            )
+            .child(self.content_card(cx))
+            .into_any_element()
+    }
+
+    /// Counts of the instance's mods, packs, shaders, worlds and servers; each opens its tab.
+    fn content_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let entry = self.instance.read(cx);
+        entry.content_states.observe_all();
+        let folder = |folder: ContentFolder, cx: &App| {
+            entry.content[folder]
+                .read(cx)
+                .as_ref()
+                .map(|items| (items.len(), items.iter().filter(|item| item.enabled).count()))
+        };
+        let (mods, packs, shaders) = (
+            folder(ContentFolder::Mods, cx),
+            folder(ContentFolder::ResourcePacks, cx),
+            folder(ContentFolder::Shaders, cx),
+        );
+        let worlds = entry.worlds.read(cx).as_ref().map(|worlds| worlds.len());
+        let servers = entry.servers.read(cx).as_ref().map(|servers| servers.len());
+
+        let with_enabled = |counts: Option<(usize, usize)>| match counts {
+            Some((total, enabled)) if total > 0 && enabled < total => {
+                (Some(total), Some(t::aurora::content_enabled_count(&enabled.to_string()).to_string()))
+            },
+            Some((total, _)) => (Some(total), None),
+            None => (None, None),
+        };
+        let tiles = [
+            ("content-mods", PandoraIcon::Puzzle, t::instance::content::mods(), with_enabled(mods), InstanceSubpageType::Mods),
+            (
+                "content-packs",
+                PandoraIcon::Layers,
+                t::aurora::resource_packs(),
+                with_enabled(packs),
+                InstanceSubpageType::ResourcePacks,
+            ),
+            ("content-shaders", PandoraIcon::Sun, t::instance::content::shaders(), with_enabled(shaders), InstanceSubpageType::Shaders),
+            ("content-worlds", PandoraIcon::Mountain, t::instance::worlds(), (worlds, None), InstanceSubpageType::Worlds),
+            ("content-servers", PandoraIcon::Server, t::instance::servers(), (servers, None), InstanceSubpageType::Worlds),
+        ];
+
+        let theme = cx.theme();
+        let (muted, hover, primary) = (theme.muted_foreground, theme.secondary, theme.primary);
+        let tiles = tiles.into_iter().map(|(id, icon, label, (count, detail), subpage)| {
+            components::raised_face(cx)
+                .child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, BEVEL_SM))
+                .hover(move |style| style.bg(hover))
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(SPACE_3)
+                .p(SPACE_3)
+                .min_w_0()
+                .cursor_pointer()
+                .child(div().flex_none().text_color(primary).child(icon))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .gap(SPACE_2)
+                                .items_baseline()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(count.map_or_else(|| "\u{2013}".to_string(), |count| count.to_string())),
+                                )
+                                .when_some(detail, |row, detail| {
+                                    row.child(div().text_xs().text_color(muted).truncate().child(detail))
+                                }),
+                        )
+                        .child(div().text_sm().text_color(muted).truncate().child(label)),
+                )
+                .on_click(move |_, _, cx| InterfaceConfig::get_mut(cx).instance_subpage = subpage)
+        });
+
+        components::card(cx)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(SPACE_2)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::content_heading()))
+            .child(div().grid().grid_cols(5).gap(SPACE_2).children(tiles))
             .into_any_element()
     }
 
@@ -277,7 +377,7 @@ impl InstanceQuickplaySubpage {
 
         h_flex()
             .size_full()
-            .items_start()
+            .items_stretch()
             .gap(SPACE_3)
             .child(list_card(worlds_header, &self.world_search, worlds, cx))
             .child(list_card(servers_header, &self.server_search, servers, cx))

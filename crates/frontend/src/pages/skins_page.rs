@@ -334,6 +334,7 @@ impl Render for SkinsPage {
                         };
                         controls = h_flex()
                             .gap_2()
+                            .when(!can_apply_changes, |row| row.invisible())
                             .child(Button::new("reset-changes")
                                 .label(t::aurora::skins_discard())
                                 .disabled(!can_apply_changes)
@@ -517,11 +518,13 @@ impl Render for SkinsPage {
 
         library = library
             .child(h_flex()
+                .w_full()
                 .flex_wrap()
-                .gap_x_3()
+                .items_center()
+                .gap_x_2()
                 .gap_y_2()
                 .mb_2()
-                .child(h_flex().max_h_6().font_weight(FontWeight::SEMIBOLD).child(t::skins::title()))
+                .child(h_flex().max_h_6().mr(SPACE_1).font_weight(FontWeight::SEMIBOLD).child(t::skins::title()))
                 .child(Button::new("add-file")
                     .label(t::skins::add_from_file())
                     .icon(PandoraIcon::File)
@@ -632,43 +635,14 @@ impl Render for SkinsPage {
                                 cx.notify();
                             })
                         })))
-                .child(Button::new("open-folder")
-                    .label(t::skins::open_folder())
-                    .icon(PandoraIcon::FolderOpen)
-                    
-                    .small()
-                    .compact()
-                    .when_some(skin_library.as_ref(), |this, skin_library| {
-                        let folder = skin_library.folder.clone();
-                        this.on_click(move |_, window, cx| {
-                            crate::open_folder(&folder, window, cx);
-                        })
-                    }))
-                .child(Button::new("toggle-sort")
-                    .icon(if InterfaceConfig::get(cx).skin_list_sort_desc { PandoraIcon::SortDescending } else { PandoraIcon::SortAscending })
-                    .label(if InterfaceConfig::get(cx).skin_list_sort_desc { t::skins::sort::newest_first() } else { t::skins::sort::oldest_first() })
-                    .small()
-                    .compact()
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        InterfaceConfig::get_mut(cx).skin_list_sort_desc ^= true;
-                        page.skin_order = None;
-                        cx.notify();
-                    })))
-                .child(Button::new("toggle-3d")
-                    .icon(if InterfaceConfig::get(cx).skin_list_show_3d { PandoraIcon::Image } else { PandoraIcon::Box })
-                    .label(if InterfaceConfig::get(cx).skin_list_show_3d { t::skins::switch_view::texture() } else { t::skins::switch_view::model() })
-                    .small()
-                    .compact()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        InterfaceConfig::get_mut(cx).skin_list_show_3d ^= true;
-                        cx.notify();
-                    })))
+                .child(div().flex_1())
                 .child({
                     let mut btn = Button::new("toggle-skin-favourites")
                         .icon(PandoraIcon::Star)
-                        .label(t::aurora::skins_favourites_only())
+                        .tooltip(t::aurora::skins_favourites_only())
                         .small()
                         .compact()
+                        .selected(self.favourites_only)
                         .on_click(cx.listener(|page, _, _, cx| {
                             page.favourites_only = !page.favourites_only;
                             page.skin_order = None;
@@ -678,7 +652,37 @@ impl Render for SkinsPage {
                         btn = btn.primary();
                     }
                     btn
-                }))
+                })
+                .child(Button::new("toggle-sort")
+                    .icon(if InterfaceConfig::get(cx).skin_list_sort_desc { PandoraIcon::SortDescending } else { PandoraIcon::SortAscending })
+                    .tooltip(if InterfaceConfig::get(cx).skin_list_sort_desc { t::skins::sort::newest_first() } else { t::skins::sort::oldest_first() })
+                    .small()
+                    .compact()
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        InterfaceConfig::get_mut(cx).skin_list_sort_desc ^= true;
+                        page.skin_order = None;
+                        cx.notify();
+                    })))
+                .child(Button::new("toggle-3d")
+                    .icon(if InterfaceConfig::get(cx).skin_list_show_3d { PandoraIcon::Image } else { PandoraIcon::Box })
+                    .tooltip(if InterfaceConfig::get(cx).skin_list_show_3d { t::skins::switch_view::texture() } else { t::skins::switch_view::model() })
+                    .small()
+                    .compact()
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        InterfaceConfig::get_mut(cx).skin_list_show_3d ^= true;
+                        cx.notify();
+                    })))
+                .child(Button::new("open-folder")
+                    .tooltip(t::skins::open_folder())
+                    .icon(PandoraIcon::FolderOpen)
+                    .small()
+                    .compact()
+                    .when_some(skin_library.as_ref(), |this, skin_library| {
+                        let folder = skin_library.folder.clone();
+                        this.on_click(move |_, window, cx| {
+                            crate::open_folder(&folder, window, cx);
+                        })
+                    })))
             .child(h_flex().w_full().gap(SPACE_2).flex_wrap().children(self.skin_order.as_ref().unwrap().iter().copied().map(|i| {
                 let SkinListEntry { active, skin, variant, key } = &self.skin_entries[i];
                 let (active, variant) = (*active, *variant);
@@ -848,8 +852,8 @@ impl Render for SkinsPage {
                 .gap(SPACE_3)
                 .h_full()
                 .min_h_0()
-                .child(controls)
-                .child(self.player_model_widget.clone()))
+                .child(self.player_model_widget.clone())
+                .child(controls))
             .child(crate::aurora_ui::components::card(cx)
                 .flex_1()
                 .min_w_0()

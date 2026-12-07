@@ -374,6 +374,15 @@ impl InstanceList {
         );
 
         let icon = crate::ui::instance_icon(item, ICON_HERO, cx);
+        let played_line: SharedString = match item.playtime.last_played_unix_ms {
+            Some(last) if item.playtime.total_secs > 0 => format!(
+                "{} \u{b7} {}",
+                t::aurora::world_played(&crate::component::quick_play::format_last_played(last).to_lowercase()),
+                crate::component::quick_play::format_hours_minutes(item.playtime.total_secs),
+            )
+            .into(),
+            _ => t::aurora::not_played_yet().into(),
+        };
 
         let play_button = render_play_button(item, index, self.data.clone());
 
@@ -409,6 +418,7 @@ impl InstanceList {
                     .gap(SPACE_1)
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(item.name.clone()))
                     .child(div().text_sm().text_color(muted).child(loader_and_version))
+                    .child(div().text_sm().text_color(muted).truncate().child(played_line))
                     .when(!tags.is_empty(), |this| {
                         this.child(
                             h_flex()

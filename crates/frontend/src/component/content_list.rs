@@ -161,7 +161,7 @@ impl ContentListDelegate {
         } else {
             let confirming_delete = self.confirming_delete.clone();
             let backend_handle = self.backend_handle.clone();
-            Button::new(("delete", element_id)).ghost().icon(PandoraIcon::Trash2).tooltip(t::aurora::delete_file()).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+            Button::new(("delete", element_id)).ghost().text_color(cx.theme().muted_foreground).icon(PandoraIcon::Trash2).tooltip(t::aurora::delete_file()).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 let delegate = this.delegate();
 

@@ -106,12 +106,15 @@ const SOURCES: [OtherLauncher; 6] = [
     OtherLauncher::ATLauncher,
 ];
 
+/// Stands in for a Material Symbol: Aurora's own sources show the Aurora mark.
+const AURORA_MARK: &str = "aurora";
+
 /// A source's Material Symbol, its name and what importing from it brings in.
 fn source_details(launcher: OtherLauncher) -> (&'static str, &'static str, SharedString) {
     match launcher {
-        OtherLauncher::Aurora2 => ("auto_awesome", "Aurora Launcher 2.x", t::aurora::import_detail_aurora2().into()),
+        OtherLauncher::Aurora2 => (AURORA_MARK, "Aurora Launcher 2.x", t::aurora::import_detail_aurora2().into()),
         OtherLauncher::Prism => ("diamond", "Prism Launcher", t::aurora::import_detail_prism().into()),
-        OtherLauncher::Modrinth => ("explore", "Modrinth App", t::aurora::import_detail_app().into()),
+        OtherLauncher::Modrinth => ("package_2", "Modrinth App", t::aurora::import_detail_app().into()),
         OtherLauncher::CurseForge => ("local_fire_department", "CurseForge App", t::aurora::import_detail_app().into()),
         OtherLauncher::MultiMC => ("stacks", "MultiMC", t::aurora::import_detail_multimc().into()),
         OtherLauncher::ATLauncher => ("rocket_launch", "ATLauncher", t::aurora::import_detail_app().into()),
@@ -145,7 +148,17 @@ fn source_tile(
             div()
                 .flex_none()
                 .size(ICON_ROW)
-                .child(symbols::icon(Some(symbol), if selected { theme.primary } else { theme.foreground })),
+                .map(|this| {
+                    if symbol == AURORA_MARK {
+                        this.child(
+                            gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    } else {
+                        this.child(symbols::icon(Some(symbol), if selected { theme.primary } else { theme.foreground }))
+                    }
+                }),
         )
         .child(
             v_flex()

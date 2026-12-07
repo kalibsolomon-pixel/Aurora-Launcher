@@ -1171,6 +1171,7 @@ impl InstanceSettingsSubpage {
                 .child(div().text_sm().text_color(muted).child(t::aurora::window_help()))
                 .child(
                     Switch::new("window_fullscreen")
+                        .label_leading()
                         .label(t::aurora::window_fullscreen())
                         .checked(self.window_fullscreen)
                         .on_click(cx.listener(|page, value, _, cx| {
@@ -1458,6 +1459,7 @@ impl Render for InstanceSettingsSubpage {
             .child(crate::labelled(
                 t::instance::security::label(),
                 Switch::new("sandbox")
+                    .label_leading()
                     .label(t::instance::security::sandbox())
                     .disabled(!self.sandbox && !self.sandbox_available)
                     .tooltip(if self.sandbox_available {
@@ -1607,6 +1609,7 @@ impl Render for InstanceSettingsSubpage {
             .gap_1()
             .child(t::instance::linux::label())
             .child(Switch::new("use_mangohud")
+                .label_leading()
                 .label(t::instance::linux::use_mangohud())
                 .checked(self.use_mangohud && self.mangohud_available)
                 .disabled(!self.mangohud_available)
@@ -1621,6 +1624,7 @@ impl Render for InstanceSettingsSubpage {
                     }
                 })))
             .child(Switch::new("use_gamemode")
+                .label_leading()
                 .label(t::instance::linux::use_gamemode())
                 .checked(self.use_gamemode && self.gamemode_available)
                 .disabled(!self.gamemode_available)
