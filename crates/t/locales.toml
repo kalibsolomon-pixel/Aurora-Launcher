@@ -2881,7 +2881,7 @@ ru = "Сборки модов"
 fr = "Modpacks"
 it = "Modpacks"
 [instance.content.resourcepacks]
-en = "Resourcepacks"
+en = "Resource packs"
 tr = "Kaynak Paketleri"
 pl = "Paczki zasobów"
 de = "Ressourcenpakete"
@@ -5822,3 +5822,7 @@ en = "Modpack file"
 en = "A Modrinth .mrpack becomes a new instance"
 [aurora.world_played]
 en = "Played ${when: &str}"
+[modrinth.filters.loader]
+en = "LOADER"
+[modrinth.filters.refine]
+en = "REFINE"

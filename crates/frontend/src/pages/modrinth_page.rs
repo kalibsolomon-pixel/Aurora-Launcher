@@ -851,10 +851,25 @@ impl Render for ModrinthSearchPage {
                 div().w(SCROLLBAR_GUTTER).flex_none().h_full().child(Scrollbar::vertical(&scroll_handle).viewport_from_layout()),
             );
 
+        let current_type = InterfaceConfig::get(cx).modrinth_page_project_type;
+        let mut type_tabs = components::tab_strip(cx);
+        for (id, label, project_type) in [
+            ("type-mods", t::instance::content::mods(), ModrinthProjectType::Mod),
+            ("type-modpacks", t::instance::content::modpacks(), ModrinthProjectType::Modpack),
+            ("type-resourcepacks", t::instance::content::resourcepacks(), ModrinthProjectType::Resourcepack),
+            ("type-shaders", t::instance::content::shaders(), ModrinthProjectType::Shader),
+        ] {
+            type_tabs = type_tabs.child(
+                components::tab(id, label, current_type == project_type, cx)
+                    .on_click(cx.listener(move |page, _, window, cx| page.set_project_type(project_type, window, cx))),
+            );
+        }
+
         let mut top_bar = h_flex()
             .w_full()
             .gap(SPACE_3)
-            .child(Input::new(&self.search_state));
+            .child(type_tabs)
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search_state)));
 
 
         if self.can_install_latest {
@@ -873,9 +888,8 @@ impl Render for ModrinthSearchPage {
 
         let content = v_flex()
             .size_full()
+            .min_w_0()
             .gap(SPACE_3)
-            .p(SPACE_3)
-            .pl_0()
             .child(top_bar)
             .child(components::well(cx).size_full().child(list));
 
@@ -886,29 +900,6 @@ impl Render for ModrinthSearchPage {
 
         let config = InterfaceConfig::get(cx);
         let filter_project_type = config.modrinth_page_project_type;
-
-        let type_button_group = ButtonGroup::new("type")
-            .layout(Axis::Vertical)
-            .outline()
-            .child(selection_button("mods", filter_project_type == ModrinthProjectType::Mod)
-                .label(t::instance::content::mods())
-            )
-            .child(selection_button("modpacks", filter_project_type == ModrinthProjectType::Modpack)
-                .label(t::instance::content::modpacks())
-            )
-            .child(selection_button("resourcepacks", filter_project_type == ModrinthProjectType::Resourcepack)
-                .label(t::instance::content::resourcepacks())
-            )
-            .child(selection_button("shaders", filter_project_type == ModrinthProjectType::Shader)
-                .label(t::instance::content::shaders())
-            )
-            .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| match clicked[0] {
-                0 => page.set_project_type(ModrinthProjectType::Mod, window, cx),
-                1 => page.set_project_type(ModrinthProjectType::Modpack, window, cx),
-                2 => page.set_project_type(ModrinthProjectType::Resourcepack, window, cx),
-                3 => page.set_project_type(ModrinthProjectType::Shader, window, cx),
-                _ => {},
-            }));
 
         let loader_button_group = if filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack {
             Some(ButtonGroup::new("loader_group")
@@ -1016,20 +1007,35 @@ impl Render for ModrinthSearchPage {
             None
         };
 
-        let parameters = v_flex()
+        // Filters on a raised card, each group under a heading.
+        let heading = |label: &'static str| components::section_title(label, cx).px_0();
+        let parameters = components::card(cx)
             .h_full()
-            .overflow_y_scrollbar()
-            .w_auto()
-            .min_w(rems(12.5))
+            .flex_none()
+            .w(rems(13.0))
+            .child(
+                v_flex()
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .gap(SPACE_2)
+                    .when(loader_button_group.is_some() || filter_version_toggle.is_some(), |this| {
+                        this.child(heading(t::modrinth::filters::loader()))
+                    })
+                    .when_some(loader_button_group, |this, group| this.child(group))
+                    .when_some(filter_version_toggle, |this, button| this.child(button))
+                    .child(heading(t::modrinth::filters::refine()))
+                    .child(category)
+                    .child(sort),
+            );
+
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .size_full()
             .p(SPACE_3)
             .gap(SPACE_3)
-            .child(type_button_group)
-            .when_some(loader_button_group, |this, group| this.child(group))
-            .when_some(filter_version_toggle, |this, button| this.child(button))
-            .child(category)
-            .child(sort);
-
-        h_flex().flex_1().min_h_0().size_full().child(parameters).child(content)
+            .child(parameters)
+            .child(content)
     }
 }
 
