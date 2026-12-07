@@ -902,7 +902,7 @@ impl Render for ModrinthSearchPage {
         let config = InterfaceConfig::get(cx);
         let filter_project_type = config.modrinth_page_project_type;
 
-        // Loader filters toggle like tabs: a selected loader is raised and underlined in the theme color.
+        // Loader filters toggle like tabs: a selected loader is raised with bright text.
         let loader_button_group = if filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack {
             let mut loaders = v_flex().gap(SPACE_1);
             for (id, label, loader) in [

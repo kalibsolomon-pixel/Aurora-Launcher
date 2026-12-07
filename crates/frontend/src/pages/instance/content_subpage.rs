@@ -773,9 +773,9 @@ impl Render for InstanceContentSubpage {
                     crate::root::start_update_check(instance_id, &backend_handle, window, cx);
                 }
             }))
+            // Neutral: the instance's Play stays the one solid accent on the page.
             .child(DropdownButton::new("addcontent")
                 .disabled(mods_locked)
-                .primary()
                 .small()
                 .button(match source {
                     PreferredAddContentSource::Modrinth => {

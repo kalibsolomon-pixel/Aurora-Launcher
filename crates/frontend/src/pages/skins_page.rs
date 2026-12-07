@@ -463,7 +463,7 @@ impl Render for SkinsPage {
                                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                                 })
                                 .when(active, |this| {
-                                    this.child(Icon::new(PandoraIcon::Flag).absolute().right(SPACE_1).bottom(SPACE_1))
+                                    this.child(Icon::new(PandoraIcon::Check).absolute().right(SPACE_1).bottom(SPACE_1))
                                 })
                                 .child(ShrinkingText::new(cape.alias.clone().into()))
                                 .on_click({
@@ -801,7 +801,7 @@ impl Render for SkinsPage {
                         )
                     })
                     .when_else(active, |this| {
-                        this.child(Icon::new(PandoraIcon::Flag).absolute().right(SPACE_1).bottom(SPACE_1))
+                        this.child(Icon::new(PandoraIcon::Check).absolute().right(SPACE_1).bottom(SPACE_1))
                     }, |this| {
                         this.child(Button::new(("delete-skin", i))
                             .icon(PandoraIcon::Trash2)

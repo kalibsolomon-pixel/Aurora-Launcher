@@ -230,7 +230,7 @@ impl Render for InstancePage {
             (t::instance::content::mods(), InstanceSubpageType::Mods),
             (t::aurora::resource_packs(), InstanceSubpageType::ResourcePacks),
             (t::instance::content::shaders(), InstanceSubpageType::Shaders),
-            (t::instance::worlds(), InstanceSubpageType::Worlds),
+            (t::aurora::worlds_and_servers(), InstanceSubpageType::Worlds),
             (t::aurora::screenshots(), InstanceSubpageType::Screenshots),
             (t::instance::logs::title(), InstanceSubpageType::Logs),
             (t::settings::title(), InstanceSubpageType::Settings),

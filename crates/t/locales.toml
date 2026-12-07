@@ -5854,3 +5854,5 @@ en = "Show advanced options"
 en = "Sync this instance's files"
 [aurora.settings_launcher_group]
 en = "Launcher"
+[aurora.worlds_and_servers]
+en = "Worlds & servers"
