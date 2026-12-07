@@ -113,6 +113,20 @@ Not yet done:
   Copies user content; never moves or deletes 2.x data.
 - Final 2.x release on `legacy-2.x` that announces and downloads the new launcher.
 
+Done on `next`: "Import from Aurora Launcher 2.x" reads
+`<local data>/com.aurora.launcher.native-preview` (registry schemas 4 to 6),
+copies each instance root into `.minecraft` without `game/`, 2.x install state,
+locks, logs, crash reports or the In-Game Account Switcher's credential file, and
+maps version, loader, pinned loader, memory, JVM arguments, custom Java, icon and
+playtime. Accounts come across by name only. On first start the launcher opens
+the Import page with 2.x data detected, once.
+
+Bridge (owner decision, 2026-12-07): a normal signed 2.9 update through the
+existing `native-preview` updater shows an "Aurora Launcher 3 is here" screen
+and, when the user agrees, downloads, verifies and runs the new launcher's
+installer. 2.x stays installed and its data is left in place for the importer.
+Built after the UI revamp, because it must point at a published 3.0 release.
+
 ### 4. UI revamp
 
 Aurora branding and design on Pandora's GPUI frontend. Scope to be defined

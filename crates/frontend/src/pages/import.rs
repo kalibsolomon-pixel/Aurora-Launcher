@@ -41,6 +41,14 @@ impl ImportPage {
         }
     }
 
+    /// Selects `launcher` and detects its data at `path`, as clicking its button does.
+    pub fn open_import_job(&mut self, launcher: OtherLauncher, path: Arc<Path>, cx: &mut Context<Self>) {
+        self.import_from = Some(launcher);
+        self.import_from_path = Some(PathLabel::new(path.clone(), true));
+        self.import_job = None;
+        self.get_import_job(launcher, path, cx);
+    }
+
     pub fn get_import_job(&mut self, launcher: OtherLauncher, path: Arc<Path>, cx: &mut Context<Self>) {
         let (send, recv) = tokio::sync::oneshot::channel();
         self._get_import_job_task = cx.spawn(async move |page, cx| {
@@ -119,10 +127,7 @@ impl Render for ImportPage {
                                      return;
                                  };
 
-                                 let default_path = launcher.default_path(&base_dirs);
-                                 page.import_from_path = Some(PathLabel::new(default_path.clone(), true));
-                                 page.import_job = None;
-                                 page.get_import_job(launcher, default_path, cx);
+                                 page.open_import_job(launcher, launcher.default_path(&base_dirs), cx);
                              }))
                      })
                 })

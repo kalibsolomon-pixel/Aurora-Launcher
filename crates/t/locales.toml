@@ -5159,3 +5159,5 @@ en = "Unable to create Aurora instance"
 en = "Update to the newest verified release"
 [aurora.managed]
 en = "Managed by Aurora Launcher. Use Check for updates to find new versions"
+[aurora.import_2x_found]
+en = "Aurora Launcher 2.x was found. Choose what to import; your 2.x data is left unchanged."

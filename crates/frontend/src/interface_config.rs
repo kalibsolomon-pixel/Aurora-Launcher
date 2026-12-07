@@ -67,6 +67,9 @@ pub struct InterfaceConfig {
     pub instance_shaders_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub show_snapshots_in_create_instance: bool,
+    /// Whether Aurora Launcher 2.x data has already been offered for import on startup.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub offered_aurora2_import: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instances_view_mode: InstancesViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -296,6 +299,7 @@ impl Default for InterfaceConfig {
             hide_usernames: false,
             hide_skins: false,
             show_snapshots_in_create_instance: Default::default(),
+            offered_aurora2_import: false,
             instances_view_mode: Default::default(),
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
