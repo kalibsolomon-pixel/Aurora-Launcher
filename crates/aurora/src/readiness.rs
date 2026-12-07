@@ -3,7 +3,7 @@
 //! Evaluates whether an instance is ready to play before launching, explaining every blocker or quick-play advisory
 //! with a suggested one-click fix action.
 
-use crate::conflicts::ModConflict;
+use crate::conflicts::{ConflictKind, ModConflict};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadinessSeverity {
@@ -189,10 +189,16 @@ pub fn evaluate(input: &ReadinessInput) -> Vec<ReadinessIssue> {
         let names = unique_names(&input.active_ephemera_conflicts);
         issues.push(ReadinessIssue {
             code: "ephemera_renderer_conflict",
-            title: "Renderer conflict".into(),
-            message: format!(
-                "Ephemera conflicts with {names} — running two renderers crashes Minecraft. Disable one before playing."
-            ),
+            title: if input
+                .active_ephemera_conflicts
+                .iter()
+                .all(|conflict| conflict.kind == ConflictKind::RendererConflict)
+            {
+                "Renderer conflict".into()
+            } else {
+                "Ephemera conflict".into()
+            },
+            message: format!("Ephemera conflicts with {names}. Resolve the conflict before playing."),
             severity: ReadinessSeverity::Blocker,
             action: Some(ReadinessAction::OpenMods),
         });
@@ -203,7 +209,7 @@ pub fn evaluate(input: &ReadinessInput) -> Vec<ReadinessIssue> {
         issues.push(ReadinessIssue {
             code: "aurora_client_break",
             title: "Incompatible mod".into(),
-            message: format!("Aurora Client conflicts with {names}. Disable it before playing."),
+            message: format!("Aurora Client conflicts with {names}. Review the conflicting mods before playing."),
             severity: ReadinessSeverity::Blocker,
             action: Some(ReadinessAction::OpenMods),
         });
@@ -272,7 +278,6 @@ fn unique_names(conflicts: &[ModConflict]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conflicts::ConflictKind;
 
     fn ready_input() -> ReadinessInput {
         ReadinessInput {

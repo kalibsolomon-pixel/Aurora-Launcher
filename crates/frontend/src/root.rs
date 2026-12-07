@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use bridge::{
     handle::BackendHandle,
     install::ContentInstall,
-    instance::{InstanceID, InstanceContentID},
+    instance::{InstanceID, InstanceContentID, InstanceStatus},
     message::{MessageToBackend, QuickPlayLaunch},
     modal_action::ModalAction,
 };
@@ -158,6 +158,14 @@ pub fn start_new_account_login(
     modals::generic::show_modal(window, cx, title.into(), t::account::add::error().into(), modal_action);
 }
 
+pub(crate) fn instance_entry(id: InstanceID, cx: &App) -> Option<Entity<crate::entity::instance::InstanceEntry>> {
+    cx.try_global::<LauncherRootGlobal>()?.root.read(cx).data.instances.read(cx).entries.get(&id).cloned()
+}
+
+pub(crate) fn instance_is_stopped(id: InstanceID, cx: &App) -> bool {
+    instance_entry(id, cx).is_some_and(|entry| entry.read(cx).status == InstanceStatus::NotRunning)
+}
+
 pub fn start_instance(
     id: InstanceID,
     name: SharedString,
@@ -176,10 +184,12 @@ pub fn start_instance(
     let window_handle = window.window_handle();
     let data = data.clone();
     cx.spawn(async move |cx| {
-        let Ok(result) = rx.await else {
-            return;
-        };
+        let result = rx.await;
         _ = cx.update_window(window_handle, |_, window, cx| {
+            let Ok(result) = result else {
+                crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx);
+                return;
+            };
             for notice in result.notices {
                 crate::readiness::push_readiness_notice(notice, &data, window, cx);
             }
@@ -211,6 +221,9 @@ fn launch_instance_now(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !instance_is_stopped(id, cx) {
+        return;
+    }
     let modal_action = ModalAction::default();
 
     // Remove any stale live game outputs
@@ -281,7 +294,9 @@ fn launch_instance_now(
                     });
 
                     let config = InterfaceConfig::get(cx);
-                    if matches!(config.main_page, PageType::InstancePage { .. }) && config.instance_subpage != InstanceSubpageType::LiveGameOutput {
+                    if matches!(&config.main_page, PageType::InstancePage { name: page_name } if page_name == &name)
+                        && config.instance_subpage != InstanceSubpageType::LiveGameOutput
+                    {
                         InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::LiveGameOutput;
                     }
                 });

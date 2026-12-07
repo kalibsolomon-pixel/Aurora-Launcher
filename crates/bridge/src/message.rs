@@ -123,6 +123,11 @@ pub enum MessageToBackend {
         file_names: Vec<Arc<str>>,
         enabled: bool,
     },
+    /// Several enable (`true`) or disable (`false`) changes applied in order as one operation.
+    SetModsEnabled {
+        id: InstanceID,
+        changes: Vec<(Arc<str>, bool)>,
+    },
     DeleteInstance {
         id: InstanceID,
     },

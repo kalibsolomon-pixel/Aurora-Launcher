@@ -1,62 +1,89 @@
-use std::path::Path;
-use std::path::PathBuf;
+use std::{fs, io, path::{Path, PathBuf}};
 
 #[cfg(target_os = "linux")]
-pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str]) {
-    log::info!("Creating linux shortcut at {:?}", path);
+pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str]) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
 
     if !has_extension(&path, "desktop") {
         path.add_extension("desktop");
     }
+    let bin = bin.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let exec = std::iter::once(bin).chain(args.iter().copied())
+        .map(desktop_exec_arg).collect::<io::Result<Vec<_>>>()?.join(" ");
+    let name = name.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r");
+    let data = format!("[Desktop Entry]\nType=Application\nVersion=1.0\nName={name}\nExec={exec}\nCategories=Games;Minecraft;Launcher;\n");
+    write_shortcut_file(&path, |staging| {
+        fs::write(staging, data)?;
+        fs::set_permissions(staging, fs::Permissions::from_mode(0o755))
+    })
+}
 
-    let Some(bin) = bin.to_str() else {
-        return;
-    };
-    let exec = shell_words::join(std::iter::once(bin).chain(args.iter().map(|s| *s)));
-
-    _ = std::fs::write(&path, format!(r#"[Desktop Entry]
-Type=Application
-Version=1.0
-Name={name}
-Exec=sh -c "{exec}"
-Categories=Games;Minecraft;Launcher;
-"#).as_bytes());
-
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+#[cfg(target_os = "linux")]
+fn desktop_exec_arg(arg: &str) -> io::Result<String> {
+    if arg.chars().any(char::is_control) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut quoted = String::from("\"");
+    for character in arg.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '"' | '$' | '`' => {
+                quoted.push_str("\\\\");
+                quoted.push(character);
+            },
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    Ok(quoted)
 }
 
 #[cfg(target_os = "windows")]
-pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str]) {
-    log::info!("Creating windows shortcut at {:?}", path);
-
+pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str]) -> io::Result<()> {
     if !has_extension(&path, "lnk") {
         path.add_extension("lnk");
     }
-    let Ok(mut sl) = mslnk::ShellLink::new(bin) else {
-        return;
-    };
-    let args_str = crate::join_windows_shell(args);
-    sl.set_arguments(Some(args_str));
-    sl.set_name(Some(name.into()));
-    _ = sl.create_lnk(path);
+    let mut link = mslnk::ShellLink::new(bin).map_err(|err| io::Error::other(err.to_string()))?;
+    link.set_arguments(Some(crate::join_windows_shell(args)));
+    link.set_name(Some(name.into()));
+    write_shortcut_file(&path, |staging| {
+        link.create_lnk(staging).map_err(|err| io::Error::other(err.to_string()))
+    })
+}
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn write_shortcut_file(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let temporary = path.with_file_name(format!(".aurora-shortcut-{}.tmp", uuid::Uuid::new_v4()));
+    fs::File::create_new(&temporary)?;
+    let temporary = scopeguard::guard(temporary, |path| { let _ = fs::remove_file(path); });
+    write(&temporary)?;
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && (!metadata.is_file() || crate::storage::is_reparse_or_symlink(&metadata))
+    {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "The shortcut path is occupied."));
+    }
+    fs::rename(&*temporary, path)
 }
 
 #[cfg(target_os = "macos")]
-pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str]) {
-    log::info!("Creating macos shortcut at {:?}", path);
+pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str]) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
 
     if !has_extension(&path, "app") {
         path.add_extension("app");
     }
-
-    path.push("Contents");
-
-    _ = std::fs::create_dir_all(&path);
-
-    let info_plist = path.join("Info.plist");
-    _ = std::fs::write(&info_plist, format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+    let bin = bin.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let exec = shell_words::join(std::iter::once(bin).chain(args.iter().copied()));
+    let name = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let contents = path.join("Contents");
+    let macos = contents.join("MacOS");
+    // Claim the bundle root without following or replacing a pre-existing bundle.
+    fs::create_dir(&path)?;
+    let result = (|| {
+        fs::create_dir(&contents)?;
+        fs::create_dir(&macos)?;
+        fs::write(contents.join("Info.plist"), format!(r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -70,31 +97,20 @@ pub fn create_shortcut(mut path: PathBuf, name: &str, bin: &Path, args: &[&str])
     <string>{name}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
-    <key>CFBundleSignature</key>
-    <string>????</string>
-    <key>CFBundleSupportedPlatforms</key>
-    <array>
-        <string>MacOSX</string>
-    </array>
-    <key>CFBundleVersion</key>
-    <string>0</string>
 </dict>
-</plist>"#).as_bytes());
-
-    let macos = path.join("MacOS");
-    _ = std::fs::create_dir_all(&macos);
-
-    let Some(bin) = bin.to_str() else {
-        return;
-    };
-    let exec = shell_words::join(std::iter::once(bin).chain(args.iter().map(|s| *s)));
-
-    let script_path = path.join("run.sh");
-    _ = std::fs::write(&script_path, format!(r#"#!/bin/sh
-{}"#, exec).as_bytes());
-
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+</plist>"#))?;
+        let script = macos.join("run.sh");
+        fs::write(&script, format!("#!/bin/sh\nexec {exec}\n"))?;
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(macos.join("run.sh"));
+        let _ = fs::remove_file(contents.join("Info.plist"));
+        let _ = fs::remove_dir(macos);
+        let _ = fs::remove_dir(contents);
+        let _ = fs::remove_dir(path);
+    }
+    result
 }
 
 fn has_extension(path: &Path, extension: &str) -> bool {
@@ -109,7 +125,10 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 pub fn create_launcher_shortcut(location: bridge::message::LauncherShortcutLocation) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|err| format!("Could not locate the Aurora Launcher executable: {err}"))?;
     let target_dir = resolve_shortcut_dir(location)?;
-    std::fs::create_dir_all(&target_dir)
+    if !target_dir.is_absolute() {
+        return Err("The shortcut directory is not an absolute path.".into());
+    }
+    fs::create_dir_all(&target_dir)
         .map_err(|err| format!("Could not prepare shortcut directory '{}': {err}", target_dir.display()))?;
 
     #[cfg(target_os = "windows")]
@@ -119,10 +138,8 @@ pub fn create_launcher_shortcut(location: bridge::message::LauncherShortcutLocat
     #[cfg(target_os = "macos")]
     let file_path = target_dir.join("Aurora Launcher.app");
 
-    create_shortcut(file_path.clone(), "Aurora Launcher", &exe, &[]);
-    if !file_path.exists() {
-        return Err(format!("Could not create shortcut at '{}'.", file_path.display()));
-    }
+    create_shortcut(file_path.clone(), "Aurora Launcher", &exe, &[])
+        .map_err(|err| format!("Could not create shortcut at '{}': {err}", file_path.display()))?;
     Ok(file_path.to_string_lossy().into_owned())
 }
 
@@ -133,9 +150,7 @@ fn resolve_shortcut_dir(location: bridge::message::LauncherShortcutLocation) -> 
         LauncherShortcutLocation::Desktop => {
             #[cfg(target_os = "windows")]
             {
-                let profile = std::env::var_os("USERPROFILE")
-                    .ok_or_else(|| "Could not locate your Desktop folder.".to_owned())?;
-                Ok(PathBuf::from(profile).join("Desktop"))
+                known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop)
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -147,13 +162,7 @@ fn resolve_shortcut_dir(location: bridge::message::LauncherShortcutLocation) -> 
         LauncherShortcutLocation::StartMenu => {
             #[cfg(target_os = "windows")]
             {
-                let appdata = std::env::var_os("APPDATA")
-                    .ok_or_else(|| "Could not locate your Start Menu Programs folder.".to_owned())?;
-                Ok(PathBuf::from(appdata)
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs"))
+                known_folder(&windows::Win32::UI::Shell::FOLDERID_Programs)
             }
             #[cfg(target_os = "linux")]
             {
@@ -172,5 +181,21 @@ fn resolve_shortcut_dir(location: bridge::message::LauncherShortcutLocation) -> 
                 Ok(PathBuf::from(home).join("Applications"))
             }
         },
+    }
+}
+
+
+#[cfg(target_os = "windows")]
+fn known_folder(id: &windows::core::GUID) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+
+    // The shell owns the returned null-terminated buffer until CoTaskMemFree.
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)
+            .map_err(|err| format!("Could not locate the Windows shortcut folder: {err}"))?;
+        let result = PathBuf::from(std::ffi::OsString::from_wide(path.as_wide()));
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(result)
     }
 }

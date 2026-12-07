@@ -15,6 +15,8 @@ use rustc_hash::FxBuildHasher;
 
 use bridge::{game_output::GameOutputLogLevel, message::GameOutputMsg};
 
+use crate::aurora_ui::tokens::{FIELD_SM, SCROLLBAR_GUTTER, SPACE_2, SPACE_3};
+
 use crate::{CloseWindow, icon::PandoraIcon};
 
 struct CachedShapedLogLevels {
@@ -68,6 +70,45 @@ pub struct GameOutputItemState {
     cached_shaped_lines: CachedShapedLines,
     search_query: SharedString,
     severity_filter: LogSeverityFilter,
+}
+
+impl GameOutputItemState {
+    fn apply_filters(&mut self, query: SharedString, severity: LogSeverityFilter) {
+        let mut lengths = Vec::with_capacity(self.items.len());
+        self.total_line_count = 0;
+        for item in &mut self.items {
+            let original_lines = if item.skip { item.backup_total_lines_while_skipped } else { item.total_lines };
+            let (skip, highlight) = log_match(severity, item.raw_level, &query, &item.text);
+            item.total_lines = if skip { 0 } else { original_lines };
+            item.backup_total_lines_while_skipped = original_lines;
+            item.highlighted_text = highlight;
+            item.skip = skip;
+            self.total_line_count += item.total_lines;
+            lengths.push(item.total_lines);
+        }
+        self.item_sizes = FenwickTree::from_iter(lengths);
+        self.cached_shaped_lines.item_lines.clear();
+        self.search_query = query;
+        self.severity_filter = severity;
+    }
+}
+
+fn log_match(
+    severity: LogSeverityFilter,
+    level: GameOutputLogLevel,
+    query: &str,
+    lines: &[Arc<str>],
+) -> (bool, Option<(usize, Range<usize>)>) {
+    if !severity.matches(level) {
+        return (true, None);
+    }
+    if query.is_empty() {
+        return (false, None);
+    }
+    let highlight = lines.iter().enumerate().find_map(|(index, line)| {
+        line.find(query).map(|start| (index, start..start + query.len()))
+    });
+    (highlight.is_none(), highlight)
 }
 
 pub struct GameOutput {
@@ -186,51 +227,23 @@ impl GameOutput {
                 GameOutputLogLevel::Other => self.shaped_log_levels.as_ref().unwrap().other.clone(),
             };
 
-            let mut highlighted_text = None;
-            let mut skip_item = !item_state.severity_filter.matches(msg.level);
-
-            if !skip_item && !item_state.search_query.is_empty() {
-                for (line_index, line) in msg.text.iter().enumerate() {
-                    if let Some(found) = line.find(item_state.search_query.as_str()) {
-                        highlighted_text = Some((line_index, found..found + item_state.search_query.as_str().len()));
-                        break;
-                    }
-                }
-                if highlighted_text.is_none() {
-                    skip_item = true;
-                }
-            }
-
-            if skip_item {
-                let backup_total_lines_while_skipped = msg.text.len();
-                item_state.item_sizes.push(0);
-                item_state.items.push(GameOutputItem {
-                    time: TimeShapedLine::Timestamp(msg.time),
-                    raw_level: msg.level,
-                    level: shaped_level.clone(),
-                    text: msg.text.clone(),
-                    index: item_state.items.len(),
-                    backup_total_lines_while_skipped,
-                    total_lines: 0,
-                    highlighted_text: None,
-                    skip: true,
-                });
-                continue;
-            }
-
-            let total_lines = msg.text.len();
+            let (skip, highlighted_text) = log_match(
+                item_state.severity_filter, msg.level, &item_state.search_query, &msg.text,
+            );
+            let original_lines = msg.text.len();
+            let total_lines = if skip { 0 } else { original_lines };
             item_state.item_sizes.push(total_lines);
             item_state.total_line_count += total_lines;
             item_state.items.push(GameOutputItem {
                 time: TimeShapedLine::Timestamp(msg.time),
                 raw_level: msg.level,
-                level: shaped_level.clone(),
-                text: msg.text.clone(),
+                level: shaped_level,
+                text: msg.text,
                 index: item_state.items.len(),
-                backup_total_lines_while_skipped: total_lines,
+                backup_total_lines_while_skipped: original_lines,
                 total_lines,
                 highlighted_text,
-                skip: false,
+                skip,
             });
         }
     }
@@ -449,8 +462,9 @@ impl Element for GameOutputList {
                 cx,
                 |_, window, cx| {
                     let visible_bounds = bounds;
-                    let mut bounds = bounds.inset(px(12.0));
-                    bounds.size.width += px(12.0);
+                    let inset = SPACE_3.to_pixels(window.rem_size());
+                    let mut bounds = bounds.inset(inset);
+                    bounds.size.width += inset;
 
                     cx.update_entity(&self.game_output, |game_output, cx| {
                         game_output.apply_pending(window, cx);
@@ -470,10 +484,11 @@ impl Element for GameOutputList {
                         let scroll_render_info = game_output.update_scrolling(line_height, wrap_width,
                             font_size, &text_style, &mut line_wrapper, window.text_system());
 
-                        if let Some(item_state) = game_output.item_state.as_mut() && !item_state.items.is_empty() {
+                        if let Some(item_state) = game_output.item_state.as_mut() && item_state.total_line_count > 0 {
                             if scroll_render_info.reverse {
                                 paint_lines::<true>(
-                                    item_state.items[..scroll_render_info.item+1].iter_mut().rev(),
+                                    &mut item_state.items,
+                                    scroll_render_info.item,
                                     visible_bounds,
                                     bounds,
                                     scroll_render_info.offset,
@@ -493,7 +508,8 @@ impl Element for GameOutputList {
                                 );
                             } else {
                                 paint_lines::<false>(
-                                    item_state.items[scroll_render_info.item..].iter_mut(),
+                                    &mut item_state.items,
+                                    scroll_render_info.item,
                                     visible_bounds,
                                     bounds,
                                     scroll_render_info.offset,
@@ -520,7 +536,7 @@ impl Element for GameOutputList {
                         scroll_state.lines = if let Some(item_state) = &game_output.item_state {
                             item_state.total_line_count
                         } else {
-                            0
+                            scroll_state.lines
                         };
                     });
                 });
@@ -548,16 +564,14 @@ impl GameOutput {
         let mut scroll_state = self.scroll_state.borrow_mut();
 
         let Some(item_state) = self.item_state.as_mut() else {
-            scroll_state.scrolling = GameOutputScrolling::Bottom;
             return ScrollRenderInfo {
                 item: 0,
-                reverse: true,
+                reverse: false,
                 offset: Pixels::ZERO,
             };
         };
 
-        if item_state.items.is_empty() {
-            scroll_state.scrolling = GameOutputScrolling::Bottom;
+        if item_state.total_line_count == 0 {
             item_state.last_scrolled_item = 0;
             return ScrollRenderInfo {
                 item: 0,
@@ -582,11 +596,16 @@ impl GameOutput {
             },
             GameOutputScrolling::Top { offset } => {
                 let mut offset = *offset;
+                let tail_paused = scroll_state.tail_paused;
+                if tail_paused && offset < -max_offset {
+                    offset = -max_offset;
+                    scroll_state.scrolling = GameOutputScrolling::Top { offset };
+                }
 
                 for check_scrolled_items in [true, false] {
                     let mut effective_offset = offset;
 
-                    if offset <= -max_offset {
+                    if !tail_paused && offset <= -max_offset {
                         scroll_state.scrolling = GameOutputScrolling::Bottom;
                         if let Some(active_drag) = &mut scroll_state.active_drag {
                             active_drag.actual_offset = -max_offset;
@@ -680,10 +699,17 @@ impl GameOutput {
                     if scroll_state.active_drag.is_some() {
                         let mut remaining_lines = ((scroll_state.bounds.size.height - render_offset) / line_height) as usize + 1;
                         let mut changed = false;
-                        for item in item_state.items[item_index..].iter_mut() {
+                        let mut index = item_index;
+                        while let Some(item) = item_state.items.get_mut(index) {
                             if item.skip {
+                                let lines_before = item_state.item_sizes.prefix_sum(index, 0);
+                                if lines_before == item_state.total_line_count {
+                                    break;
+                                }
+                                index = item_state.item_sizes.index_of(lines_before + 1);
                                 continue;
                             }
+                            index += 1;
                             let lines = item.compute_wrapped_text(
                                 wrap_width,
                                 text_system,
@@ -729,8 +755,9 @@ impl GameOutput {
     }
 }
 
-fn paint_lines<'a, const REVERSE: bool>(
-    items: impl Iterator<Item = &'a mut GameOutputItem>,
+fn paint_lines<const REVERSE: bool>(
+    items: &mut [GameOutputItem],
+    mut index: usize,
     visible_bounds: Bounds<Pixels>,
     bounds: Bounds<Pixels>,
     offset: Pixels,
@@ -755,8 +782,13 @@ fn paint_lines<'a, const REVERSE: bool>(
     }
     text_origin.y += offset;
 
-    for item in items {
+    while let Some(item) = items.get_mut(index) {
         if item.skip {
+            let lines_before = item_sizes.prefix_sum(index, 0);
+            if REVERSE && lines_before == 0 || !REVERSE && lines_before == *total_line_count {
+                break;
+            }
+            index = item_sizes.index_of(if REVERSE { lines_before } else { lines_before + 1 });
             continue;
         }
         let has_highlighted_text = item.highlighted_text.is_some();
@@ -848,11 +880,14 @@ fn paint_lines<'a, const REVERSE: bool>(
         }
 
         if REVERSE {
+            let Some(previous) = index.checked_sub(1) else { break };
+            index = previous;
             text_origin.y -= line_count * line_height;
             if text_origin.y < visible_bounds.origin.y - line_height {
                 break;
             }
         } else {
+            index += 1;
             text_origin.y += line_count * line_height;
             if text_origin.y > visible_bounds.origin.y + visible_bounds.size.height {
                 break;
@@ -865,6 +900,7 @@ pub struct GameOutputRoot {
     scroll_handler: ScrollHandler,
     game_output: Entity<GameOutput>,
     search_state: Entity<InputState>,
+    search_query: SharedString,
     severity_filter: LogSeverityFilter,
     _search_task: Task<()>,
     _search_input_subscription: Subscription,
@@ -891,6 +927,7 @@ struct GameOutputScrollState {
     bounds: Bounds<Pixels>,
     scrolling: GameOutputScrolling,
     active_drag: Option<ActiveDrag>,
+    tail_paused: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -918,7 +955,7 @@ impl GameOutputScrollState {
         match self.scrolling {
             GameOutputScrolling::Bottom => {
                 let content_height = self.content_height_for_scrollbar();
-                -(content_height - self.bounds.size.height)
+                -(content_height - self.bounds.size.height).max(Pixels::ZERO)
             },
             GameOutputScrolling::Top { offset } => offset,
         }
@@ -927,9 +964,9 @@ impl GameOutputScrollState {
     pub fn set_offset(&mut self, new_offset: Pixels) {
         let content_height = self.content_height_for_scrollbar();
         let new_offset = new_offset.min(Pixels::ZERO);
-        let total_offset = -(content_height - self.bounds.size.height);
+        let total_offset = -(content_height - self.bounds.size.height).max(Pixels::ZERO);
 
-        if new_offset < total_offset + self.line_height / 4.0 {
+        if !self.tail_paused && new_offset < total_offset + self.line_height / 4.0 {
             self.scrolling = GameOutputScrolling::Bottom;
         } else {
             self.scrolling = GameOutputScrolling::Top { offset: new_offset };
@@ -996,6 +1033,7 @@ impl GameOutputRoot {
             scroll_handler: ScrollHandler { state: scroll_state },
             game_output,
             search_state,
+            search_query: SharedString::default(),
             severity_filter: LogSeverityFilter::All,
             _search_task: Task::ready(()),
             _search_input_subscription,
@@ -1003,81 +1041,50 @@ impl GameOutputRoot {
         }
     }
 
-    fn apply_filters(&mut self, search_pattern: SharedString, severity: LogSeverityFilter, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let item_state = self.game_output.update(cx, |game_output, _| game_output.item_state.take());
-
         let Some(mut item_state) = item_state else {
-            return; // Already filtering
+            // The in-flight job reads the latest requested filters before publishing.
+            return;
         };
-
-        let trimmed_empty = search_pattern.trim().is_empty();
-        let search_state = self.search_state.clone();
-        search_state.update(cx, |input, cx| input.set_loading(true, window, cx));
+        self.search_state.update(cx, |input, cx| input.set_loading(true, window, cx));
+        let mut query = self.search_query.clone();
+        let mut severity = self.severity_filter;
 
         self._search_task = cx.spawn_in(window, async move |this, window| {
-            let mut lengths = Vec::with_capacity(item_state.items.len());
-            item_state.total_line_count = 0;
-            for item in &mut item_state.items {
-                let original_lines = if item.skip {
-                    item.backup_total_lines_while_skipped
-                } else {
-                    item.total_lines
-                };
-                let mut matches = severity.matches(item.raw_level);
-                let mut highlight = None;
-                if matches && !trimmed_empty {
-                    for (line_index, line) in item.text.iter().enumerate() {
-                        if let Some(found) = line.find(search_pattern.as_str()) {
-                            highlight = Some((line_index, found..found + search_pattern.as_str().len()));
-                            break;
-                        }
-                    }
-                    if highlight.is_none() {
-                        matches = false;
-                    }
-                }
-                if matches {
-                    item.total_lines = original_lines;
-                    item.backup_total_lines_while_skipped = original_lines;
-                    item.highlighted_text = highlight;
-                    item.skip = false;
-                    item_state.total_line_count += original_lines;
-                    lengths.push(original_lines);
-                } else {
-                    item.backup_total_lines_while_skipped = original_lines;
-                    item.total_lines = 0;
-                    item.highlighted_text = None;
-                    item.skip = true;
-                    lengths.push(0);
-                }
-            }
-            item_state.item_sizes = FenwickTree::from_iter(lengths.into_iter());
-            item_state.cached_shaped_lines.item_lines.clear();
-            item_state.search_query = if trimmed_empty {
-                SharedString::new_static("")
-            } else {
-                search_pattern
-            };
-            item_state.severity_filter = severity;
+            loop {
+                item_state = window.background_spawn(async move {
+                    item_state.apply_filters(query, severity);
+                    item_state
+                }).await;
 
-            _ = this.update_in(window, |this, window, cx| {
-                this.game_output.update(cx, |game_output, _| {
-                    game_output.item_state = Some(item_state);
+                let mut result = Some(item_state);
+                let next = this.update_in(window, |this, window, cx| {
+                    let filtered = result.as_ref().unwrap();
+                    if this.search_query != filtered.search_query || this.severity_filter != filtered.severity_filter {
+                        return Some((this.search_query.clone(), this.severity_filter));
+                    }
+                    this.game_output.update(cx, |game_output, _| {
+                        game_output.item_state = result.take();
+                    });
+                    this.search_state.update(cx, |input, cx| input.set_loading(false, window, cx));
+                    cx.notify();
+                    None
                 });
-                this.search_state.update(cx, |input, cx| input.set_loading(false, window, cx));
-                cx.notify();
-            });
+                let Ok(Some((next_query, next_severity))) = next else { break };
+                query = next_query;
+                severity = next_severity;
+                item_state = result.take().unwrap();
+            }
         });
     }
 
     fn set_severity_filter(&mut self, severity: LogSeverityFilter, window: &mut Window, cx: &mut Context<Self>) {
-        if self.severity_filter == severity {
-            return;
+        if self.severity_filter != severity {
+            self.severity_filter = severity;
+            self.apply_filters(window, cx);
+            cx.notify();
         }
-        self.severity_filter = severity;
-        let query = self.search_state.read(cx).value();
-        self.apply_filters(query, severity, window, cx);
-        cx.notify();
     }
 
     fn on_search_input_event(
@@ -1090,8 +1097,9 @@ impl GameOutputRoot {
         let InputEvent::PressEnter { secondary: false, shift: _ } = event else {
             return;
         };
-        let search_pattern = state.read(cx).value();
-        self.apply_filters(search_pattern, self.severity_filter, window, cx);
+        let query = state.read(cx).value();
+        self.search_query = if query.trim().is_empty() { SharedString::default() } else { query };
+        self.apply_filters(window, cx);
     }
 }
 
@@ -1146,9 +1154,11 @@ impl Render for GameOutputRoot {
                 .on_click(cx.listener(|root, _, _, cx| {
                     let mut state = root.scroll_handler.state.borrow_mut();
                     if state.scrolling == GameOutputScrolling::Bottom {
+                        state.tail_paused = true;
                         let current = state.offset();
                         state.scrolling = GameOutputScrolling::Top { offset: current };
                     } else {
+                        state.tail_paused = false;
                         state.scrolling = GameOutputScrolling::Bottom;
                     }
                     cx.notify();
@@ -1164,9 +1174,10 @@ impl Render for GameOutputRoot {
             .rounded(cx.theme().radius)
             .id("controls")
             .flex_1()
-            .gap_3()
+            .gap(SPACE_2)
+            .flex_wrap()
             .items_center()
-            .child(div().flex_1().child(search))
+            .child(div().flex_1().min_w(FIELD_SM).child(search))
             .child(severity_tabs)
             .child(follow_button)
             .child(Button::new("top").small().compact().label(t::common::nav::top()).on_click(cx.listener(|root, _, _, cx| {
@@ -1176,6 +1187,7 @@ impl Render for GameOutputRoot {
             })))
             .child(Button::new("bottom").small().compact().label(t::common::nav::bottom()).on_click(cx.listener(|root, _, _, cx| {
                 let mut state = root.scroll_handler.state.borrow_mut();
+                state.tail_paused = false;
                 state.scrolling = GameOutputScrolling::Bottom;
                 cx.notify();
             })));
@@ -1197,7 +1209,7 @@ impl Render for GameOutputRoot {
                     })
                     .child(
                         div()
-                            .w_3()
+                            .w(SCROLLBAR_GUTTER)
                             .h_full()
                             .border_y_12()
                             .child(Scrollbar::vertical(&self.scroll_handler)),
@@ -1220,5 +1232,36 @@ impl Render for GameOutputRoot {
             .on_action(|_: &CloseWindow, window, _| {
                 window.remove_window();
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn paused_tail_stays_paused_at_the_bottom() {
+        let mut state = GameOutputScrollState {
+            lines: 12,
+            line_height: px(20.0),
+            bounds: Bounds::new(Point::default(), size(px(400.0), px(200.0))),
+            tail_paused: true,
+            ..Default::default()
+        };
+        state.set_offset(px(-40.0));
+        assert_eq!(state.scrolling, GameOutputScrolling::Top { offset: px(-40.0) });
+        state.tail_paused = false;
+        state.set_offset(px(-40.0));
+        assert_eq!(state.scrolling, GameOutputScrolling::Bottom);
+    }
+
+    #[::core::prelude::v1::test]
+    fn log_search_combines_severity_with_multiline_text() {
+        let lines = [Arc::from("first line"), Arc::from("a match")];
+        assert_eq!(log_match(LogSeverityFilter::Warn, GameOutputLogLevel::Info, "match", &lines), (true, None));
+        assert_eq!(
+            log_match(LogSeverityFilter::Warn, GameOutputLogLevel::Fatal, "match", &lines),
+            (false, Some((1, 2..7))),
+        );
     }
 }

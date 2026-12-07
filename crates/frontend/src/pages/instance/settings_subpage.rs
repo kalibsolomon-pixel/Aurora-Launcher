@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use bridge::{
     handle::BackendHandle,
-    instance::{ContentFolder, InstanceID},
+    instance::{ContentFolder, InstanceID, InstanceStatus},
     message::{AuroraInstanceStatus, AuroraProduct, EmbeddedOrRaw, InstanceRecoveryReport, MessageToBackend},
     meta::MetadataRequest,
 };
@@ -15,8 +15,9 @@ use strum::IntoEnumIterator;
 use uuid::Uuid;
 
 use crate::{
-	component::{horizontal_sections::HorizontalSections, named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, path_label::PathLabel},
-	entity::{DataEntities, account::{AccountEntries, AccountExt}, instance::InstanceEntry, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, TypelessFrontendMetadataResult}},
+    aurora_ui::{components, tokens::{SPACE_2, SPACE_3, SPACE_4}},
+	component::{named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, path_label::PathLabel},
+	entity::{DataEntities, account::{AccountEntries, AccountExt}, instance::{InstanceEntry, InstanceModifiedEvent}, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, TypelessFrontendMetadataResult}},
 	icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList,
 };
 
@@ -188,6 +189,9 @@ impl InstanceSettingsSubpage {
 
         cx.observe_in(instance, window, |page, instance, window, cx| {
             let entry = instance.read(cx);
+            if entry.name == page.new_name_input_state.read(cx).value() {
+                page.new_name_change_state = NewNameChangeState::NoChange;
+            }
             page.instance_root_label = PathLabel::new(entry.root_path.clone(), true);
             page.icon = if let Some(raw) = entry.icon.clone() {
                 Some(EmbeddedOrRaw::Raw(raw))
@@ -196,13 +200,16 @@ impl InstanceSettingsSubpage {
             } else {
                 None
             };
-            if page.loader_version_select_state.read(cx).selected_index(cx).is_none() {
-                let version = entry.configuration.preferred_loader_version.map(|s| s.as_str()).unwrap_or(loader_version_latest_string);
+            let version = entry.configuration.preferred_loader_version.map(|s| s.as_str()).unwrap_or(loader_version_latest_string);
+            if page.loader_version_select_state.read(cx).selected_value().copied() != Some(version) {
                 page.loader_version_select_state.update(cx, |select_state, cx| {
                     select_state.set_selected_value(&version, window, cx);
                 });
             }
+            cx.notify();
         }).detach();
+
+        cx.subscribe(&data.instances, |_, _, _: &InstanceModifiedEvent, cx| cx.notify()).detach();
 
         cx.observe_in(&mods_content, window, |page, _, window, cx| {
             page.refresh_aurora_status(window, cx);
@@ -643,6 +650,7 @@ impl InstanceSettingsSubpage {
             return;
         }
         self.recovery_busy = true;
+        self.recovery_report = None;
         cx.notify();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.backend_handle.send(MessageToBackend::InspectInstanceRecovery {
@@ -660,15 +668,19 @@ impl InstanceSettingsSubpage {
                             (NotificationType::Warning, SharedString::from(err.to_string())).into();
                         window.push_notification(note.autohide(true), cx);
                     },
-                    Err(_) => {},
+                    Err(_) => crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx),
                 }
                 cx.notify();
             });
         });
     }
 
+    fn all_instances_stopped(&self, cx: &App) -> bool {
+        self.data.instances.read(cx).entries.values().all(|entry| entry.read(cx).status == InstanceStatus::NotRunning)
+    }
+
     fn run_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recovery_busy {
+        if self.recovery_busy || !self.all_instances_stopped(cx) {
             return;
         }
         self.recovery_busy = true;
@@ -707,7 +719,10 @@ impl InstanceSettingsSubpage {
                         window.push_notification(note.autohide(true), cx);
                         cx.notify();
                     },
-                    Err(_) => cx.notify(),
+                    Err(_) => {
+                        crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx);
+                        cx.notify();
+                    },
                 }
             });
         });
@@ -719,6 +734,7 @@ impl InstanceSettingsSubpage {
         let muted = cx.theme().muted_foreground;
         let warning = cx.theme().warning;
         let busy = self.recovery_busy;
+        let stopped = self.all_instances_stopped(cx);
 
         let mut content = v_flex()
             .gap(SPACE_2)
@@ -742,7 +758,8 @@ impl InstanceSettingsSubpage {
                             .compact()
                             .primary()
                             .label(t::aurora::recovery_repair())
-                            .disabled(busy)
+                            .disabled(busy || !stopped)
+                            .when(!stopped, |button| button.tooltip("Close all Minecraft instances before repairing the shared game files."))
                             .on_click(cx.listener(|this, _, window, cx| this.run_recovery(window, cx))),
                     ),
             );
@@ -800,11 +817,17 @@ impl InstanceSettingsSubpage {
         if self.loader != Loader::Fabric {
             return None;
         }
-        let status = self.aurora_status.as_ref();
+        let Some(status) = &self.aurora_status else {
+            return Some(crate::labelled(
+                t::aurora::mods_section(),
+                div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::aurora_status_loading()),
+            ).into_any_element());
+        };
+        let mods_locked = self.instance.read(cx).status != InstanceStatus::NotRunning;
         let muted = cx.theme().muted_foreground;
         let instance_id = self.instance_id;
 
-        let client_row = match status.and_then(|s| s.client_installed.as_ref()) {
+        let client_row = match status.client_installed.as_ref() {
             Some(installed) if installed.enabled => h_flex()
                 .gap(SPACE_2)
                 .items_center()
@@ -830,6 +853,7 @@ impl InstanceSettingsSubpage {
                             .small()
                             .compact()
                             .label(t::aurora::enable())
+                            .disabled(mods_locked)
                             .on_click(move |_, _, _| {
                                 backend.send(MessageToBackend::SetModsEnabledByFilename {
                                     id: instance_id,
@@ -846,6 +870,7 @@ impl InstanceSettingsSubpage {
                     .small()
                     .icon(PandoraIcon::Plus)
                     .label(t::aurora::add_client())
+                    .disabled(mods_locked)
                     .on_click(move |_, window, cx| {
                         crate::modals::add_aurora::open_add_aurora_product(
                             instance_id,
@@ -859,7 +884,7 @@ impl InstanceSettingsSubpage {
             },
         };
 
-        let ephemera_row = match status.and_then(|s| s.ephemera_installed.as_ref()) {
+        let ephemera_row = match status.ephemera_installed.as_ref() {
             Some(installed) if installed.enabled => h_flex()
                 .gap(SPACE_2)
                 .items_center()
@@ -871,7 +896,7 @@ impl InstanceSettingsSubpage {
                 .into_any_element(),
             Some(installed) => {
                 let file_name = installed.file_name.clone();
-                let renderer_conflicts = status.map(|s| s.renderer_conflicts.clone()).unwrap_or_default();
+                let renderer_conflicts = status.renderer_conflicts.clone();
                 let backend = self.backend_handle.clone();
                 h_flex()
                     .gap(SPACE_2)
@@ -886,6 +911,7 @@ impl InstanceSettingsSubpage {
                             .small()
                             .compact()
                             .label(t::aurora::enable())
+                            .disabled(mods_locked)
                             .on_click(move |_, window, cx| {
                                 if renderer_conflicts.is_empty() {
                                     backend.send(MessageToBackend::SetModsEnabledByFilename {
@@ -914,6 +940,7 @@ impl InstanceSettingsSubpage {
                         .small()
                         .icon(PandoraIcon::Plus)
                         .label(t::aurora::add_ephemera())
+                        .disabled(mods_locked)
                         .on_click(move |_, window, cx| {
                             crate::modals::add_aurora::open_add_aurora_product(
                                 instance_id,
@@ -924,9 +951,7 @@ impl InstanceSettingsSubpage {
                             );
                         }),
                 );
-                if let Some(status) = status
-                    && !status.renderer_conflicts.is_empty()
-                {
+                if !status.renderer_conflicts.is_empty() {
                     let mut names = Vec::new();
                     for conflict in &status.renderer_conflicts {
                         if !names.iter().any(|n: &String| n == conflict.display_name.as_ref()) {
@@ -945,26 +970,24 @@ impl InstanceSettingsSubpage {
         };
 
         let mut section = v_flex().gap(SPACE_2).child(client_row).child(ephemera_row);
-        if let Some(status) = status
-            && let Some(banner) =
-                crate::modals::add_aurora::render_conflict_banners(instance_id, status, &self.backend_handle, cx)
-        {
+        if let Some(banner) = crate::modals::add_aurora::render_conflict_banners(
+            instance_id, status, &self.backend_handle, mods_locked, cx,
+        ) {
             section = section.child(banner);
         }
-        if let Some(status) = status {
-            let weak = cx.entity().downgrade();
-            let on_done: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> = Arc::new(move |window, cx| {
-                let _ = weak.update(cx, |page, cx| page.refresh_aurora_status(window, cx));
-            });
-            if let Some(rollback) = crate::modals::add_aurora::render_rollback_banners(
-                instance_id,
-                status,
-                &self.backend_handle,
-                on_done,
-                cx,
-            ) {
-                section = section.child(rollback);
-            }
+        let weak = cx.entity().downgrade();
+        let on_done: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> = Arc::new(move |window, cx| {
+            let _ = weak.update(cx, |page, cx| page.refresh_aurora_status(window, cx));
+        });
+        if let Some(rollback) = crate::modals::add_aurora::render_rollback_banners(
+            instance_id,
+            status,
+            &self.backend_handle,
+            on_done,
+            mods_locked,
+            cx,
+        ) {
+            section = section.child(rollback);
         }
 
         Some(crate::labelled(t::aurora::mods_section(), section).into_any_element())
@@ -1124,18 +1147,23 @@ impl InstanceSettingsSubpage {
         use crate::aurora_ui::tokens::{FIELD_SM, SPACE_2};
 
         let muted = cx.theme().muted_foreground;
+        let dimension = |label, input: &Entity<InputState>| {
+            v_flex()
+                .gap(crate::aurora_ui::tokens::SPACE_1)
+                .w(FIELD_SM)
+                .child(div().text_sm().child(label))
+                .child(Input::new(input).small())
+        };
         crate::labelled(
             t::aurora::window(),
             v_flex()
                 .gap(SPACE_2)
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap(SPACE_2)
-                        .text_sm()
-                        .child(t::aurora::window_width())
-                        .child(div().w(FIELD_SM).child(Input::new(&self.window_width_input_state).small()))
-                        .child(t::aurora::window_height())
-                        .child(div().w(FIELD_SM).child(Input::new(&self.window_height_input_state).small())),
+                        .child(dimension(t::aurora::window_width(), &self.window_width_input_state))
+                        .child(dimension(t::aurora::window_height(), &self.window_height_input_state)),
                 )
                 .child(div().text_sm().text_color(muted).child(t::aurora::window_help()))
                 .child(
@@ -1284,14 +1312,7 @@ impl InstanceSettingsSubpage {
 
 impl Render for InstanceSettingsSubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let theme_radius = cx.theme().radius;
-        let theme_border = cx.theme().border;
-
-        let header = h_flex()
-            .gap_3()
-            .mb_1()
-            .ml_1()
-            .child(div().text_lg().child(t::settings::title()));
+        let header = div().font_weight(FontWeight::SEMIBOLD).child(t::settings::title());
 
         let memory_override_enabled = self.memory_override_enabled;
         let wrapper_command_enabled = self.wrapper_command_enabled;
@@ -1304,14 +1325,14 @@ impl Render for InstanceSettingsSubpage {
             .map(|icon| crate::ui::icon_choice_preview(&icon, crate::aurora_ui::tokens::ICON_ROW, cx));
 
         let mut basic_content = v_flex()
-            .gap_4()
+            .gap(SPACE_4)
             .size_full()
             .overflow_y_scrollbar()
             .child(crate::labelled(
                 t::instance::instance_name(),
                 h_flex()
                     .gap_2()
-                    .child(Input::new(&self.new_name_input_state))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.new_name_input_state)))
                     .when(self.new_name_change_state != NewNameChangeState::NoChange, |this| {
                         if self.new_name_change_state == NewNameChangeState::InvalidName {
                             this.child(t::instance::invalid_name())
@@ -1450,7 +1471,7 @@ impl Render for InstanceSettingsSubpage {
             ));
 
         let runtime_content = v_flex()
-            .gap_4()
+            .gap(SPACE_4)
             .size_full()
             .overflow_y_scrollbar()
             .child(self.render_performance(cx))
@@ -1637,7 +1658,7 @@ impl Render for InstanceSettingsSubpage {
         );
 
         let actions_content = v_flex()
-            .gap_4()
+            .gap(SPACE_4)
             .size_full()
             .overflow_y_scrollbar()
             .child(crate::labelled(
@@ -1743,24 +1764,21 @@ impl Render for InstanceSettingsSubpage {
                 }
             }));
 
-        let sections = HorizontalSections::new()
-            .size_full()
-            .p_4()
-            .gap_8()
-            .child(basic_content)
-            .child(runtime_content)
-            .child(actions_content);
-
+        let column = |content, cx: &App| {
+            components::card(cx).flex_1().min_w_0().min_h_0().h_full().child(content)
+        };
         v_flex()
-            .p_4()
             .size_full()
+            .gap(SPACE_2)
             .child(header)
-            .child(div()
-                .size_full()
-                .border_1()
-                .rounded(theme_radius)
-                .border_color(theme_border)
-                .child(sections)
+            .child(h_flex()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .gap(SPACE_3)
+                .child(column(basic_content, cx))
+                .child(column(runtime_content, cx))
+                .child(column(actions_content, cx))
             )
     }
 }

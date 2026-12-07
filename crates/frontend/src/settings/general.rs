@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use bridge::{
     handle::BackendHandle,
@@ -23,8 +23,8 @@ use crate::{
 };
 
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
-    let backend_updates = data.backend_handle.clone();
     let backend_shortcuts = data.backend_handle.clone();
+    let checking_update = Rc::new(Cell::new(false));
 
     SettingPage {
         title: t::settings::general,
@@ -59,9 +59,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                     SettingItem {
                         title: t::aurora::launcher_updates,
                         description: t::aurora::launcher_updates_desc,
-                        widget: SettingItemWidget::Any(Rc::new(move |window, cx| {
-                            manual_update_check_button(&backend_updates, window, cx)
-                        })),
+                        widget: SettingItemWidget::Any(Rc::new(move |_, cx| manual_update_check_button(checking_update.clone(), cx))),
                         ..Default::default()
                     },
                     SettingItem {
@@ -277,16 +275,8 @@ fn create_live_game_output_dropdown(window: &mut Window, cx: &mut App) -> Settin
     }))
 }
 
-fn manual_update_check_button(
-    backend_handle: &BackendHandle,
-    window: &mut Window,
-    cx: &mut Context<SettingsRoot>,
-) -> AnyElement {
-    let checking_state = window.use_keyed_state("aurora-manual-update-checking", cx, |_, _| false);
-    let checking = *checking_state.read(cx);
-    let backend = backend_handle.clone();
-    let checking_entity = checking_state.clone();
-
+fn manual_update_check_button(checking_state: Rc<Cell<bool>>, cx: &mut Context<SettingsRoot>) -> AnyElement {
+    let checking = checking_state.get();
     Button::new("manual-launcher-update-check")
         .small()
         .icon(PandoraIcon::RefreshCcw)
@@ -296,54 +286,34 @@ fn manual_update_check_button(
             t::aurora::check_for_updates()
         })
         .disabled(checking)
-        .on_click(move |_, window, cx| {
-            checking_entity.update(cx, |v, cx| {
-                *v = true;
-                cx.notify();
-            });
+        .on_click(cx.listener(move |root, _, window, cx| {
+            if checking_state.replace(true) {
+                return;
+            }
+            let checking_state = checking_state.clone();
+            cx.notify();
             let (tx, rx) = tokio::sync::oneshot::channel();
+            let backend = root.backend_handle.clone();
             backend.send(MessageToBackend::CheckForLauncherUpdate { channel: tx });
-            let backend_for_prompt = backend.clone();
-            let checking_done = checking_entity.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let result = rx.await;
-                    _ = cx.update(|window, cx| {
-                        checking_done.update(cx, |v, cx| {
-                            *v = false;
-                            cx.notify();
-                        });
-                        match result {
-                            Ok(Ok(Some(update))) => {
-                                crate::modals::update_prompt::open_update_prompt(
-                                    update,
-                                    backend_for_prompt.clone(),
-                                    window,
-                                    cx,
-                                );
-                            },
-                            Ok(Ok(None)) => {
-                                let note: Notification = (
-                                    NotificationType::Info,
-                                    SharedString::from(t::aurora::launcher_up_to_date()),
-                                )
-                                    .into();
-                                window.push_notification(note.autohide(true), cx);
-                            },
-                            Ok(Err(err)) => {
-                                let note: Notification = (
-                                    NotificationType::Warning,
-                                    SharedString::from(err.to_string()),
-                                )
-                                    .into();
-                                window.push_notification(note.autohide(true), cx);
-                            },
-                            Err(_) => {},
-                        }
-                    });
-                })
-                .detach();
-        })
+            cx.spawn_in(window, async move |this, cx| {
+                let result = rx.await;
+                checking_state.set(false);
+                _ = this.update_in(cx, |_, window, cx| {
+                    cx.notify();
+                    let (kind, message): (NotificationType, SharedString) = match result {
+                        Ok(Ok(Some(update))) => {
+                            crate::modals::update_prompt::open_update_prompt(update, backend, window, cx);
+                            return;
+                        },
+                        Ok(Ok(None)) => (NotificationType::Info, t::aurora::launcher_up_to_date().into()),
+                        Ok(Err(err)) => (NotificationType::Warning, err.to_string().into()),
+                        Err(_) => (NotificationType::Warning, t::aurora::settings_request_failed().into()),
+                    };
+                    let note: Notification = (kind, message).into();
+                    window.push_notification(note.autohide(true), cx);
+                });
+            }).detach();
+        }))
         .into_any_element()
 }
 
@@ -380,7 +350,10 @@ fn launcher_shortcuts_buttons(backend_handle: &BackendHandle) -> AnyElement {
                                     .into();
                                 window.push_notification(note.autohide(true), cx);
                             },
-                            Err(_) => {},
+                            Err(_) => {
+                                let note: Notification = (NotificationType::Warning, SharedString::from(t::aurora::settings_request_failed())).into();
+                                window.push_notification(note.autohide(true), cx);
+                            },
                         });
                     })
                     .detach();
@@ -397,7 +370,7 @@ fn launcher_shortcuts_buttons(backend_handle: &BackendHandle) -> AnyElement {
         ))
         .child(make_button(
             "create-start-menu-shortcut",
-            t::aurora::shortcut_start_menu(),
+            if cfg!(windows) { t::aurora::shortcut_start_menu() } else { t::aurora::shortcut_applications() },
             LauncherShortcutLocation::StartMenu,
         ))
         .into_any_element()

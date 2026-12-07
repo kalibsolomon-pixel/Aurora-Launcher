@@ -3,11 +3,14 @@
 //! All checks here are pure and read-only: scanning `mods/` reads Fabric metadata from regular files without
 //! mutating anything.
 
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use crate::{
-    Product,
-    jar::{self, Dependency, InstalledModInfo, ModInfo},
+    Product, is_link,
+    jar::{self, Dependency, InstalledModInfo, ModInfo, NestedModInfo},
     versions,
 };
 
@@ -61,7 +64,7 @@ pub fn scan_mods_dir(mods_dir: &Path) -> Vec<InstalledModEntry> {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.is_file() || meta.file_type().is_symlink() {
+        if !meta.is_file() || is_link(&meta) {
             continue;
         }
         let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -87,212 +90,198 @@ pub fn scan_mods_dir(mods_dir: &Path) -> Vec<InstalledModEntry> {
     mods
 }
 
-/// Returns the version of an enabled `fabric-api` (or `fabric`) mod in `installed`, if present.
-pub fn installed_fabric_api_version(installed: &[InstalledModEntry]) -> Option<&str> {
-    installed
-        .iter()
-        .filter(|entry| entry.enabled && !is_server_only(&entry.info))
-        .find_map(|entry| entry.info.provides_mod("fabric-api").or_else(|| entry.info.provides_mod("fabric")))
+struct ActiveMod<'a> {
+    entry: &'a InstalledModEntry,
+    nested: Vec<&'a NestedModInfo>,
 }
 
-/// Returns all enabled renderer mods (`sodium`, `iris`, `vulkanmod`, `nvidium`) in `installed`.
-pub fn conflicting_renderer_mods(installed: &[InstalledModEntry]) -> Vec<ModConflict> {
-    let mut conflicts = Vec::new();
-    for entry in installed.iter().filter(|entry| entry.enabled && !is_server_only(&entry.info)) {
-        if let Some(renderer_id) = entry.info.all_mod_ids().find(|id| is_ephemera_conflicting_renderer(id)) {
-            let display_name = entry.info.display_name().to_owned();
-            conflicts.push(ModConflict {
-                kind: ConflictKind::RendererConflict,
-                file_name: entry.file_name.clone(),
-                mod_id: renderer_id.to_owned(),
-                display_name: display_name.clone(),
-                reason: format!("{display_name} replaces Minecraft's renderer and conflicts with Ephemera"),
-            });
-        }
-    }
-    conflicts
-}
-
-/// Finds conflicts that would occur if `ephemera` were installed/enabled alongside `installed`.
-pub fn find_ephemera_conflicts(installed: &[InstalledModEntry], ephemera: Option<&ModInfo>) -> Vec<ModConflict> {
-    let mut conflicts = conflicting_renderer_mods(installed);
-    for entry in installed.iter().filter(|entry| entry.enabled && !is_server_only(&entry.info)) {
-        if entry.info.id == Product::Ephemera.mod_id() {
-            push_unique(
-                &mut conflicts,
-                ModConflict {
-                    kind: ConflictKind::DuplicateMod,
-                    file_name: entry.file_name.clone(),
-                    mod_id: entry.info.id.clone(),
-                    display_name: entry.info.display_name().to_owned(),
-                    reason: format!("Another copy of Ephemera ({}) is already enabled", entry.file_name),
-                },
-            );
+fn active_mods(installed: &[InstalledModEntry]) -> Vec<ActiveMod<'_>> {
+    let enabled: Vec<_> = installed.iter().filter(|entry| entry.enabled && !is_server_only(&entry.info)).collect();
+    let top_level: HashSet<_> = enabled.iter().map(|entry| entry.info.id.as_str()).collect();
+    let mut newest = HashMap::<&str, &str>::new();
+    for nested in enabled.iter().flat_map(|entry| &entry.info.nested) {
+        if top_level.contains(nested.id.as_str()) {
             continue;
         }
-        if let Some(ephemera) = ephemera {
-            collect_declared_breaks(&mut conflicts, Product::Ephemera, ephemera, entry);
+        let version = newest.entry(&nested.id).or_insert(&nested.version);
+        if versions::compare(&nested.version, version).is_some_and(|order| order.is_gt()) {
+            *version = &nested.version;
         }
     }
+    enabled
+        .into_iter()
+        .map(|entry| ActiveMod {
+            entry,
+            nested: entry
+                .info
+                .nested
+                .iter()
+                .filter(|nested| {
+                    newest.get(nested.id.as_str()).is_some_and(|version| {
+                        *version == nested.version
+                            || versions::compare(&nested.version, version).is_some_and(|order| order.is_eq())
+                    })
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+impl<'a> ActiveMod<'a> {
+    fn ids(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
+        let info = &self.entry.info;
+        std::iter::once(info.id.as_str())
+            .chain(info.provides.iter().map(String::as_str))
+            .map(|id| (id, info.version.as_str()))
+            .chain(self.nested.iter().flat_map(|nested| {
+                std::iter::once(nested.id.as_str())
+                    .chain(nested.provides.iter().map(String::as_str))
+                    .map(|id| (id, nested.version.as_str()))
+            }))
+    }
+
+    fn breaks(&self) -> impl Iterator<Item = &Dependency> {
+        self.entry.info.breaks.iter().chain(self.nested.iter().flat_map(|nested| &nested.breaks))
+    }
+
+    fn conflict(&self, kind: ConflictKind, mod_id: &str, reason: String) -> ModConflict {
+        ModConflict {
+            kind,
+            file_name: self.entry.file_name.clone(),
+            mod_id: mod_id.to_owned(),
+            display_name: self.entry.info.display_name().to_owned(),
+            reason,
+        }
+    }
+}
+
+/// Returns the version of an enabled top-level or selected bundled Fabric API provider, if present.
+pub fn installed_fabric_api_version(installed: &[InstalledModEntry]) -> Option<&str> {
+    active_mods(installed)
+        .iter()
+        .flat_map(ActiveMod::ids)
+        .filter(|(id, _)| matches!(*id, "fabric-api" | "fabric"))
+        .map(|(_, version)| version)
+        .max_by(|a, b| versions::compare(a, b).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// Returns enabled renderer mods that conflict with Ephemera.
+pub fn conflicting_renderer_mods(installed: &[InstalledModEntry]) -> Vec<ModConflict> {
+    renderer_conflicts(&active_mods(installed))
+}
+
+fn renderer_conflicts(active: &[ActiveMod<'_>]) -> Vec<ModConflict> {
+    active
+        .iter()
+        .filter_map(|active| {
+            let (id, _) = active.ids().find(|(id, _)| is_ephemera_conflicting_renderer(id))?;
+            let name = active.entry.info.display_name();
+            Some(active.conflict(
+                ConflictKind::RendererConflict,
+                id,
+                format!("{name} replaces Minecraft's renderer and conflicts with Ephemera"),
+            ))
+        })
+        .collect()
+}
+
+/// Finds conflicts that would occur if Ephemera were installed or enabled.
+pub fn find_ephemera_conflicts(installed: &[InstalledModEntry], ephemera: Option<&ModInfo>) -> Vec<ModConflict> {
+    let active = active_mods(installed);
+    let mut conflicts = renderer_conflicts(&active);
+    collect_product_conflicts(&mut conflicts, &active, Product::Ephemera, ephemera, None);
     conflicts
 }
 
-/// Finds conflicts that would occur if `client` were installed/enabled alongside `installed`.
+/// Finds conflicts that would occur if Aurora Client were installed or enabled.
 pub fn find_client_conflicts(installed: &[InstalledModEntry], client: &ModInfo) -> Vec<ModConflict> {
     let mut conflicts = Vec::new();
-    for entry in installed.iter().filter(|entry| entry.enabled && !is_server_only(&entry.info)) {
-        if entry.info.id == Product::Client.mod_id() {
-            push_unique(
-                &mut conflicts,
-                ModConflict {
-                    kind: ConflictKind::DuplicateMod,
-                    file_name: entry.file_name.clone(),
-                    mod_id: entry.info.id.clone(),
-                    display_name: entry.info.display_name().to_owned(),
-                    reason: format!("Another copy of Aurora Client ({}) is already enabled", entry.file_name),
-                },
-            );
-            continue;
-        }
-        collect_declared_breaks(&mut conflicts, Product::Client, client, entry);
-    }
+    collect_product_conflicts(&mut conflicts, &active_mods(installed), Product::Client, Some(client), None);
     conflicts
 }
 
-/// Finds active Ephemera renderer conflicts and declared `breaks` conflicts already present in `installed`.
-///
-/// Only enabled mods are considered. Returns `(ephemera_conflicts, client_breaks)` where:
-/// - `ephemera_conflicts` is non-empty only when an enabled `ephemera` mod is present alongside conflicting mods.
-/// - `client_breaks` is non-empty only when an enabled `aurora` mod is present alongside a mod in its `breaks` list
-///   (or a mod that declares `breaks` on `aurora`).
+/// Finds active conflicts for Ephemera and Aurora Client, in that order.
 pub fn find_active_conflicts(installed: &[InstalledModEntry]) -> (Vec<ModConflict>, Vec<ModConflict>) {
-    let mut ephemera_conflicts = Vec::new();
-    let mut client_breaks = Vec::new();
-
-    let enabled_ephemera: Vec<_> = installed
-        .iter()
-        .filter(|entry| entry.enabled && entry.info.id == Product::Ephemera.mod_id())
-        .collect();
-    if !enabled_ephemera.is_empty() {
-        for conflict in conflicting_renderer_mods(installed) {
-            push_unique(&mut ephemera_conflicts, conflict);
-        }
-        for ephemera in &enabled_ephemera {
-            for entry in installed
-                .iter()
-                .filter(|entry| entry.enabled && !is_server_only(&entry.info) && entry.file_name != ephemera.file_name)
-            {
-                collect_installed_breaks(&mut ephemera_conflicts, Product::Ephemera, &ephemera.info, entry);
-            }
-        }
-    }
-
-    let enabled_clients: Vec<_> = installed
-        .iter()
-        .filter(|entry| entry.enabled && entry.info.id == Product::Client.mod_id())
-        .collect();
-    for client in &enabled_clients {
-        for entry in installed
-            .iter()
-            .filter(|entry| entry.enabled && !is_server_only(&entry.info) && entry.file_name != client.file_name)
-        {
-            collect_installed_breaks(&mut client_breaks, Product::Client, &client.info, entry);
-        }
-    }
-
-    (ephemera_conflicts, client_breaks)
+    let active = active_mods(installed);
+    let evaluate = |product: Product| {
+        let Some(current) = active.iter().find(|candidate| candidate.entry.info.id == product.mod_id()) else {
+            return Vec::new();
+        };
+        let mut conflicts = if product == Product::Ephemera {
+            renderer_conflicts(&active)
+        } else {
+            Vec::new()
+        };
+        collect_product_conflicts(&mut conflicts, &active, product, None, Some(current));
+        conflicts
+    };
+    (evaluate(Product::Ephemera), evaluate(Product::Client))
 }
 
-fn collect_declared_breaks(
+fn collect_product_conflicts(
     conflicts: &mut Vec<ModConflict>,
+    active: &[ActiveMod<'_>],
     product: Product,
-    candidate: &ModInfo,
-    entry: &InstalledModEntry,
+    candidate: Option<&ModInfo>,
+    current: Option<&ActiveMod<'_>>,
 ) {
-    let product_name = product.display_name();
-    check_breaks_list(
-        conflicts,
-        product_name,
-        &candidate.breaks,
-        entry,
-        |dep| entry.info.provides_mod(&dep.mod_id),
-        |dep| format!("{product_name} breaks {} ({})", entry.info.display_name(), dep.requirement),
-    );
-    check_reverse_breaks(conflicts, product, &candidate.version, entry);
-}
-
-fn collect_installed_breaks(
-    conflicts: &mut Vec<ModConflict>,
-    product: Product,
-    installed_product: &InstalledModInfo,
-    entry: &InstalledModEntry,
-) {
-    let product_name = product.display_name();
-    check_breaks_list(
-        conflicts,
-        product_name,
-        &installed_product.breaks,
-        entry,
-        |dep| entry.info.provides_mod(&dep.mod_id),
-        |dep| format!("{product_name} breaks {} ({})", entry.info.display_name(), dep.requirement),
-    );
-    check_reverse_breaks(conflicts, product, &installed_product.version, entry);
-}
-
-fn check_breaks_list<'a>(
-    conflicts: &mut Vec<ModConflict>,
-    _product_name: &str,
-    breaks: &'a [Dependency],
-    entry: &InstalledModEntry,
-    version_of: impl Fn(&Dependency) -> Option<&'a str>,
-    reason_for: impl Fn(&Dependency) -> String,
-) {
-    for dep in breaks {
-        if is_builtin(&dep.mod_id) {
+    for other in active {
+        if current.is_some_and(|current| std::ptr::eq(current.entry, other.entry)) {
             continue;
         }
-        if let Some(version) = version_of(dep)
-            && versions::satisfies(version, &dep.requirement) != Ok(false)
+        if other.entry.info.id == product.mod_id() {
+            conflicts.push(other.conflict(
+                ConflictKind::DuplicateMod,
+                product.mod_id(),
+                format!(
+                    "Another copy of {} ({}) is already enabled",
+                    product.display_name(),
+                    other.entry.file_name
+                ),
+            ));
+            continue;
+        }
+        // Actual top-level IDs determine duplicates. Aliases and bundled modules provide versioned IDs.
+        let mut outgoing = candidate
+            .into_iter()
+            .flat_map(|info| &info.breaks)
+            .chain(current.into_iter().flat_map(ActiveMod::breaks));
+        if let Some(dep) = outgoing
+            .find(|dep| !is_builtin(&dep.mod_id) && other.ids().any(|(id, version)| matches_break(dep, id, version)))
         {
-            push_unique(
-                conflicts,
-                ModConflict {
-                    kind: ConflictKind::DeclaredBreak,
-                    file_name: entry.file_name.clone(),
-                    mod_id: dep.mod_id.clone(),
-                    display_name: entry.info.display_name().to_owned(),
-                    reason: reason_for(dep),
-                },
-            );
+            conflicts.push(other.conflict(
+                ConflictKind::DeclaredBreak,
+                &dep.mod_id,
+                format!(
+                    "{} breaks {} ({})",
+                    product.display_name(),
+                    other.entry.info.display_name(),
+                    dep.requirement
+                ),
+            ));
+        } else if let Some(dep) = other.breaks().find(|dep| {
+            candidate.is_some_and(|info| {
+                std::iter::once(info.id.as_str())
+                    .chain(info.provides.iter().map(String::as_str))
+                    .any(|id| matches_break(dep, id, &info.version))
+            }) || current.is_some_and(|current| current.ids().any(|(id, version)| matches_break(dep, id, version)))
+        }) {
+            conflicts.push(other.conflict(
+                ConflictKind::DeclaredBreak,
+                &other.entry.info.id,
+                format!(
+                    "{} breaks {} ({})",
+                    other.entry.info.display_name(),
+                    product.display_name(),
+                    dep.requirement
+                ),
+            ));
         }
     }
 }
 
-fn check_reverse_breaks(
-    conflicts: &mut Vec<ModConflict>,
-    product: Product,
-    product_version: &str,
-    entry: &InstalledModEntry,
-) {
-    for dep in &entry.info.breaks {
-        if dep.mod_id == product.mod_id() && versions::satisfies(product_version, &dep.requirement) != Ok(false) {
-            push_unique(
-                conflicts,
-                ModConflict {
-                    kind: ConflictKind::DeclaredBreak,
-                    file_name: entry.file_name.clone(),
-                    mod_id: entry.info.id.clone(),
-                    display_name: entry.info.display_name().to_owned(),
-                    reason: format!(
-                        "{} breaks {} ({})",
-                        entry.info.display_name(),
-                        product.display_name(),
-                        dep.requirement
-                    ),
-                },
-            );
-        }
-    }
+fn matches_break(dep: &Dependency, id: &str, version: &str) -> bool {
+    dep.mod_id == id && versions::satisfies(version, &dep.requirement) == Ok(true)
 }
 
 fn is_builtin(mod_id: &str) -> bool {
@@ -303,19 +292,10 @@ fn is_server_only(info: &InstalledModInfo) -> bool {
     info.environment.as_deref() == Some("server")
 }
 
-fn push_unique(conflicts: &mut Vec<ModConflict>, conflict: ModConflict) {
-    if !conflicts
-        .iter()
-        .any(|existing| existing.file_name == conflict.file_name && existing.kind == conflict.kind)
-    {
-        conflicts.push(conflict);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jar::{NestedModInfo, tests::jar_bytes};
+    use crate::jar::tests::jar_bytes;
 
     fn entry(file_name: &str, enabled: bool, id: &str, version: &str, name: Option<&str>) -> InstalledModEntry {
         InstalledModEntry {
@@ -338,6 +318,7 @@ mod tests {
             id: "aurora".into(),
             version: "3.10.0".into(),
             environment: Some("client".into()),
+            provides: vec![],
             depends: vec![],
             breaks: breaks
                 .iter()
@@ -357,6 +338,7 @@ mod tests {
             id: "vulkanmod".into(),
             version: "0.5.0".into(),
             provides: vec![],
+            breaks: vec![],
         });
         let mut provided = entry("compat.jar", true, "compat", "1.0.0", Some("Compat"));
         provided.info.provides.push("nvidium".into());
@@ -401,6 +383,38 @@ mod tests {
         let files: Vec<&str> = conflicts.iter().map(|c| c.file_name.as_str()).collect();
         assert_eq!(files, vec!["betterhitreg-1.2.jar", "old-mod.jar", "custom-hud.jar"]);
         assert!(conflicts.iter().all(|c| c.kind == ConflictKind::DeclaredBreak));
+    }
+
+    #[test]
+    fn bundled_alternatives_and_provides_use_the_selected_provider_version() {
+        let mut older = entry("old-pack.jar", true, "old-pack", "1.0.0", None);
+        older.info.nested.push(NestedModInfo {
+            id: "library".into(),
+            version: "1.0.0".into(),
+            provides: vec!["library-alias".into()],
+            breaks: vec![],
+        });
+        let mut newer = entry("new-pack.jar", true, "new-pack", "1.0.0", None);
+        newer.info.nested.push(NestedModInfo {
+            id: "library".into(),
+            version: "2.0.0".into(),
+            provides: vec!["library-alias".into()],
+            breaks: vec![Dependency {
+                mod_id: "aurora-alias".into(),
+                requirement: ">=3".into(),
+            }],
+        });
+        let mut client = client_info(&[("library-alias", "<2")]);
+        let mut installed = vec![older, newer];
+        assert!(find_client_conflicts(&installed, &client).is_empty());
+
+        client.provides.push("aurora-alias".into());
+        let conflicts = find_client_conflicts(&installed, &client);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].file_name, "new-pack.jar");
+
+        installed.push(entry("library.jar", true, "library", "3.0.0", None));
+        assert!(find_client_conflicts(&installed, &client).is_empty());
     }
 
     #[test]

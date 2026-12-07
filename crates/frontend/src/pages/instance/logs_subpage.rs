@@ -3,11 +3,11 @@ use std::{path::Path, sync::Arc};
 use bridge::{
     handle::BackendHandle,
     instance::InstanceID,
-    message::{CrashDiagnosisSummary, LogFiles, MessageToBackend},
+    message::{CrashDiagnosisAction, CrashDiagnosisSummary, LogFiles, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    button::{Button, ButtonVariants}, h_flex, select::{Select, SelectEvent, SelectState}, spinner::Spinner, v_flex, ActiveTheme as _, Sizable
+    button::{Button, ButtonVariants}, h_flex, select::{Select, SelectEvent, SelectState}, spinner::Spinner, v_flex, ActiveTheme as _, Disableable, Sizable
 };
 
 use crate::{
@@ -26,7 +26,6 @@ use crate::{
 
 pub struct InstanceLogsSubpage {
     instance: InstanceID,
-    instance_name: SharedString,
     crash_reports_dir: Arc<Path>,
     data: DataEntities,
     backend_handle: BackendHandle,
@@ -54,12 +53,10 @@ impl InstanceLogsSubpage {
     ) -> Self {
         let instance = instance.read(cx);
         let instance_id = instance.id;
-        let instance_name = instance.name.clone();
         let crash_reports_dir: Arc<Path> = instance.dot_minecraft_folder.join("crash-reports").into();
 
         let mut this = Self {
             instance: instance_id,
-            instance_name,
             crash_reports_dir,
             data: data.clone(),
             backend_handle,
@@ -83,10 +80,10 @@ impl InstanceLogsSubpage {
     }
 
     fn diagnose_log(&mut self, log_path: Option<Arc<Path>>, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if explicit {
-            self.diagnosis_explicit = true;
-            self.diagnosis_dismissed = false;
-        }
+        self.diagnosis_explicit = explicit;
+        self.diagnosis_dismissed = false;
+        self.diagnosis = None;
+        cx.notify();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.backend_handle.send(MessageToBackend::DiagnoseInstanceCrash {
             id: self.instance,
@@ -94,13 +91,18 @@ impl InstanceLogsSubpage {
             channel: tx,
         });
         self._diagnose_task = cx.spawn_in(window, async move |page, cx| {
-            let Ok(diagnosis) = rx.await else {
-                return;
-            };
-            let _ = page.update_in(cx, |page, _, cx| {
-                page.diagnosis = diagnosis;
-                if page.diagnosis.as_ref().is_some_and(|d| d.is_known_cause) {
-                    page.diagnosis_dismissed = false;
+            let diagnosis = rx.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                match diagnosis {
+                    Ok(Some(diagnosis)) => page.diagnosis = Some(diagnosis),
+                    Ok(None) if explicit => {
+                        crate::readiness::push_action_error(t::instance::logs::none(), window, cx);
+                    },
+                    Ok(None) => {},
+                    Err(_) if explicit => {
+                        crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx);
+                    },
+                    Err(_) => {},
                 }
                 cx.notify();
             });
@@ -265,7 +267,6 @@ impl InstanceLogsSubpage {
         let mut actions = h_flex().gap(SPACE_2).items_center().flex_none();
         if let Some(action) = diagnosis.suggested_action {
             let id = self.instance;
-            let name = Arc::<str>::from(self.instance_name.as_str());
             let data = self.data.clone();
             actions = actions.child(
                 Button::new("crash_diagnosis_action")
@@ -273,8 +274,9 @@ impl InstanceLogsSubpage {
                     .compact()
                     .small()
                     .label(crate::readiness::crash_action_label(action))
+                    .disabled(matches!(action, CrashDiagnosisAction::StartModBisect) && !root::instance_is_stopped(id, cx))
                     .on_click(move |_, window, cx| {
-                        crate::readiness::execute_crash_action(id, name.clone(), action, &data, window, cx);
+                        crate::readiness::execute_crash_action(id, action, &data, window, cx);
                     }),
             );
         }
@@ -284,8 +286,10 @@ impl InstanceLogsSubpage {
                     .compact()
                     .small()
                     .label(t::aurora::crash_open_report())
-                    .on_click(move |_, _, _| {
-                        let _ = open::that_detached(crash_report_path.as_ref());
+                    .on_click(move |_, window, cx| {
+                        if let Err(error) = open::that_detached(crash_report_path.as_ref()) {
+                            crate::readiness::push_action_error(format!("Could not open the crash report. {error}"), window, cx);
+                        }
                     }),
             );
         }
@@ -320,25 +324,18 @@ impl InstanceLogsSubpage {
 
 impl Render for InstanceLogsSubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let theme = cx.theme();
-
         let mut header = h_flex()
-            .gap_3()
-            .mb_1()
-            .ml_1()
-            .child(div().text_lg().child(t::instance::logs::title()));
+            .flex_wrap()
+            .gap(SPACE_2)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::title()));
 
-        let mut content = div()
-            .size_full()
-            .border_1()
-            .rounded(theme.radius)
-            .border_color(theme.border);
+        let mut content = components::well(cx).size_full().overflow_hidden();
 
         if self.no_available_logs {
             content = content.child(h_flex().justify_center().size_full().text_lg().child(t::instance::logs::none()));
         } else {
             if let Some(available_logs) = self.available_logs.as_ref() {
-                header = header.child(Select::new(&available_logs).small().mt_0p5().placeholder(t::instance::logs::select_file()));
+                header = header.child(Select::new(available_logs).small().placeholder(t::instance::logs::select_file()));
             } else {
                 content = content.child(h_flex().justify_center().size_full().text_lg().gap_3().child(t::instance::logs::loading()).child(Spinner::new()));
             }
@@ -390,8 +387,10 @@ impl Render for InstanceLogsSubpage {
 
         let diagnosis_card = self.render_diagnosis_card(cx);
 
-        v_flex()
-            .p_4()
+        components::card(cx)
+            .flex()
+            .flex_col()
+            .gap(SPACE_3)
             .size_full()
             .child(header)
             .when_some(diagnosis_card, |this, card| this.child(card))

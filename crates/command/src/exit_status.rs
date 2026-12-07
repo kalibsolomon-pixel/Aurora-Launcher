@@ -19,7 +19,7 @@ impl PandoraExitStatus {
 impl Display for PandoraExitStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.0 & 0x80000000 != 0 {
-            f.write_fmt(format_args!("exitcode=0x{:#x}", self.0))
+            f.write_fmt(format_args!("exitcode={:#x}", self.0))
         } else {
             f.write_fmt(format_args!("exitcode={}", self.0))
         }
@@ -53,7 +53,7 @@ impl Display for PandoraExitStatus {
         } else if libc::WIFSIGNALED(self.0) {
             f.write_fmt(format_args!("signal={}", libc::WTERMSIG(self.0)))
         } else {
-            f.write_fmt(format_args!("unknownwait=0x{:#x}", self.0))
+            f.write_fmt(format_args!("unknownwait={:#x}", self.0))
         }
     }
 }
@@ -70,5 +70,17 @@ impl Debug for PandoraExitStatus {
             debug.field("signal", &libc::WTERMSIG(self.0));
         }
         debug.finish()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_windows_native_exit_codes() {
+        let status = PandoraExitStatus(0xc0000005);
+        assert!(!status.success());
+        assert_eq!(status.to_string(), "exitcode=0xc0000005");
     }
 }

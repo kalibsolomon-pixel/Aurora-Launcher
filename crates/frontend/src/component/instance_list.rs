@@ -3,7 +3,7 @@ use std::sync::Arc;
 use bridge::{instance::InstanceStatus, message::MessageToBackend};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable, StyledExt, WindowExt,
+    ActiveTheme, Selectable, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputState},
@@ -15,7 +15,7 @@ use gpui_component::{
 use indexmap::IndexMap;
 
 use crate::{
-    aurora_ui::{components, tokens::{ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_6}},
+    aurora_ui::{components, tokens::{CONTROL_SM, ICON_HERO, SPACE_1, SPACE_2, SPACE_3}},
     component::{clipped_element::AnimatedClippedElement, reorderable::{Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview}, responsive_grid::ResponsiveGrid}, entity::{
         DataEntities, instance::{InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceRemovedEvent}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, root, ui
@@ -33,6 +33,8 @@ pub struct InstanceList {
     columns: Vec<Column>,
     items: Vec<InstanceEntry>,
     filtered_indices: Vec<usize>,
+    all_tags: Vec<String>,
+    has_pinned: bool,
     search_query: String,
     tag_filter: InstanceTagFilter,
     reorderable_state: Entity<ReorderableState>,
@@ -59,21 +61,33 @@ impl InstanceList {
                     return;
                 }
                 table.delegate_mut().items.insert(0, event.instance.clone());
-                table.delegate_mut().rebuild_filtered(cx);
+                table.delegate_mut().refresh_metadata(cx);
                 cx.notify();
             });
             let _instance_removed_subscription = cx.subscribe::<_, InstanceRemovedEvent>(&instances, |table, _, event, cx| {
                 table.delegate_mut().items.retain(|instance| {
                     instance.id != event.id
                 });
-                table.delegate_mut().rebuild_filtered(cx);
+                table.delegate_mut().refresh_metadata(cx);
                 cx.notify();
             });
             let _instance_modified_subscription = cx.subscribe::<_, InstanceModifiedEvent>(&instances, |table, _, event, cx| {
                 if let Some(entry) = table.delegate_mut().items.iter_mut().find(|entry| entry.id == event.instance.id) {
+                    let renamed = entry.name != event.instance.name;
                     *entry = event.instance.clone();
-                    table.delegate_mut().rebuild_filtered(cx);
-                    cx.notify();
+                    if renamed {
+                        // The shell transfers saved metadata in its handler for the same event.
+                        let table = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = table.update(cx, |table, cx| {
+                                table.delegate_mut().refresh_metadata(cx);
+                                cx.notify();
+                            });
+                        });
+                    } else {
+                        table.delegate_mut().rebuild_filtered(cx);
+                        cx.notify();
+                    }
                 }
             });
             let mut instance_list = Self {
@@ -100,6 +114,8 @@ impl InstanceList {
                 ],
                 items,
                 filtered_indices: Vec::new(),
+                all_tags: Vec::new(),
+                has_pinned: false,
                 search_query: String::new(),
                 tag_filter: InstanceTagFilter::All,
                 reorderable_state: ReorderableState::new(window, cx),
@@ -108,7 +124,7 @@ impl InstanceList {
                 _instance_removed_subscription,
                 _instance_modified_subscription,
             };
-            instance_list.rebuild_filtered(cx);
+            instance_list.refresh_metadata(cx);
             TableState::new(instance_list, window, cx)
         })
     }
@@ -119,29 +135,32 @@ impl InstanceList {
         self.rebuild_filtered(cx);
     }
 
-    pub fn all_tags(&self, cx: &App) -> Vec<String> {
+    pub fn all_tags(&self) -> &[String] {
+        &self.all_tags
+    }
+
+    pub fn has_pinned(&self) -> bool {
+        self.has_pinned
+    }
+
+    fn refresh_metadata(&mut self, cx: &App) {
         let config = InterfaceConfig::get(cx);
-        let mut tags = Vec::new();
+        let mut tags = std::collections::BTreeMap::new();
+        self.has_pinned = false;
         for item in &self.items {
+            self.has_pinned |= config.is_instance_pinned(&item.name);
             for tag in config.tags_for_instance(&item.name) {
-                if !tags.iter().any(|existing: &String| existing.eq_ignore_ascii_case(tag)) {
-                    tags.push(tag.clone());
-                }
+                tags.entry(tag.to_ascii_lowercase()).or_insert(tag);
             }
         }
-        tags.sort_by_key(|t| t.to_ascii_lowercase());
-        tags
+        self.all_tags = tags.into_values().cloned().collect();
+        self.rebuild_filtered(cx);
     }
 
-    pub fn has_pinned(&self, cx: &App) -> bool {
-        let config = InterfaceConfig::get(cx);
-        self.items.iter().any(|item| config.is_instance_pinned(&item.name))
-    }
-
-    pub fn rebuild_filtered(&mut self, cx: &App) {
+    fn rebuild_filtered(&mut self, cx: &App) {
         let config = InterfaceConfig::get(cx);
         let query = self.search_query.trim().to_ascii_lowercase();
-        let mut indices: Vec<usize> = self
+        let indices = self
             .items
             .iter()
             .enumerate()
@@ -169,15 +188,15 @@ impl InstanceList {
                         .is_some_and(|g| g.to_ascii_lowercase().contains(&query))
                     || tags.iter().any(|t| t.to_ascii_lowercase().contains(&query))
             })
-            .map(|(idx, _)| idx)
-            .collect();
+            .map(|(idx, _)| idx);
         // Float pinned instances first while preserving existing order inside each group.
-        indices.sort_by_key(|&idx| !config.is_instance_pinned(&self.items[idx].name));
-        self.filtered_indices = indices;
+        let (mut pinned, unpinned): (Vec<_>, Vec<_>) =
+            indices.partition(|&idx| config.is_instance_pinned(&self.items[idx].name));
+        pinned.extend(unpinned);
+        self.filtered_indices = pinned;
     }
 
-    pub fn render_cards(&mut self, cx: &mut App) -> AnyElement {
-        self.rebuild_filtered(cx);
+    pub fn render_cards(&self, cx: &mut Context<TableState<Self>>) -> AnyElement {
         if self.filtered_indices.is_empty() {
             return div()
                 .p(SPACE_3)
@@ -186,19 +205,35 @@ impl InstanceList {
                 .child(t::common::no_results())
                 .into_any_element();
         }
+        let mut pinned = Vec::new();
         let mut by_group = IndexMap::<Option<Arc<str>>, Vec<Div>>::default();
-
         for &idx in &self.filtered_indices {
             let item = &self.items[idx];
-            let group = item.configuration.group.clone();
             let rendered = self.render_card(item, cx);
-            by_group.entry(group).or_default().push(rendered);
+            if InterfaceConfig::get(cx).is_instance_pinned(&item.name) {
+                pinned.push(rendered);
+            } else {
+                by_group.entry(item.configuration.group.clone()).or_default().push(rendered);
+            }
         }
+        let size = Size::new(gpui::AvailableSpace::MinContent, gpui::AvailableSpace::MinContent);
+        let pinned_grid = (!pinned.is_empty()).then(|| ResponsiveGrid::new(size).w_full().gap(SPACE_3).children(pinned));
+        let has_groups = !by_group.is_empty();
+        v_flex().w_full().gap(SPACE_3)
+            .when_some(pinned_grid, |page, grid| {
+                page.when(has_groups, |page| page.child(components::section_title(t::aurora::instances_filter_pinned(), cx)))
+                    .child(grid)
+            })
+            .when(has_groups, |page| page.child(self.render_card_groups(by_group, size, cx)))
+            .into_any_element()
+    }
 
-        let size = Size::new(
-            gpui::AvailableSpace::MinContent,
-            gpui::AvailableSpace::MinContent
-        );
+    fn render_card_groups(
+        &self,
+        mut by_group: IndexMap<Option<Arc<str>>, Vec<Div>>,
+        size: Size<AvailableSpace>,
+        cx: &mut App,
+    ) -> AnyElement {
         if by_group.len() == 1 {
             ResponsiveGrid::new(size).size_full().gap(SPACE_3).children(by_group.into_iter().next().unwrap().1).into_any_element()
         } else {
@@ -216,7 +251,7 @@ impl InstanceList {
                 std::usize::MAX
             });
 
-            if size_without_no_group == 1 {
+            if size_without_no_group == 1 || !self.search_query.trim().is_empty() || self.tag_filter != InstanceTagFilter::All {
                 v_flex()
                     .w_full()
                     .gap_2()
@@ -240,16 +275,17 @@ impl InstanceList {
 
                         // Update ordering
                         let order = &mut InterfaceConfig::get_mut(cx).instance_group_order;
-                        order.clear();
-                        for (key, _) in &by_group {
-                            if let Some(key) = key {
-                                order.push(key.clone());
+                        let mut visible = by_group.keys().flatten().cloned();
+                        for key in order.iter_mut() {
+                            if by_group.contains_key(&Some(key.clone())) && let Some(next) = visible.next() {
+                                *key = next;
                             }
                         }
+                        order.extend(visible);
                     });
                 }
 
-                let no_group_children = by_group.swap_remove(&None);
+                let no_group_children = by_group.shift_remove(&None);
 
                 let reorderable = Reorderable::new(&self.reorderable_state, by_group.len(), cx, move |render_index, info, _, cx| {
                     let Some((group_name, children)) = by_group.get_index_mut(render_index) else {
@@ -313,6 +349,7 @@ impl InstanceList {
                                 } else {
                                     InterfaceConfig::get_mut(cx).instance_groups_closed.remove(&group_name);
                                 }
+                                cx.refresh_windows();
                             }
                         })))
             )
@@ -327,7 +364,7 @@ impl InstanceList {
             .into_any_element()
     }
 
-    fn render_card(&self, item: &InstanceEntry, cx: &mut App) -> Div {
+    fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>) -> Div {
         let index = item.id.index;
         let loader_and_version = format!(
             "{} {}",
@@ -341,69 +378,16 @@ impl InstanceList {
 
         let is_pinned = InterfaceConfig::get(cx).is_instance_pinned(&item.name);
         let tags: Vec<String> = InterfaceConfig::get(cx).tags_for_instance(&item.name).to_vec();
-        let warning_color = cx.theme().warning;
         let muted = cx.theme().muted_foreground;
-
-        let pin_button = div()
-            .text_color(if is_pinned { warning_color } else { muted })
-            .child(
-                Button::new(("pin-instance", index))
-                    .ghost()
-                    .small()
-                    .icon(PandoraIcon::Star)
-                    .tooltip(if is_pinned {
-                        t::aurora::instance_unpin()
-                    } else {
-                        t::aurora::instance_pin()
-                    })
-                    .on_click({
-                        let name = item.name.to_string();
-                        move |_, _, cx| {
-                            InterfaceConfig::get_mut(cx).toggle_instance_pinned(&name);
-                            cx.refresh_windows();
-                        }
-                    }),
-            );
-
-        let menu = Button::new(("menu", index))
+        let name = item.name.clone();
+        let pin_button = Button::new(("pin-instance", index))
             .ghost()
             .small()
-            .icon(PandoraIcon::Menu)
-            .dropdown_menu_with_anchor(Anchor::TopRight, {
-                let instance = item.clone();
-                let data = self.data.clone();
-                move |this, _window, cx| {
-                    let currently_pinned = InterfaceConfig::get(cx).is_instance_pinned(&instance.name);
-                    this
-                        .item(PopupMenuItem::new(if currently_pinned {
-                            t::aurora::instance_unpin()
-                        } else {
-                            t::aurora::instance_pin()
-                        }).on_click({
-                            let name = instance.name.to_string();
-                            move |_, _, cx| {
-                                InterfaceConfig::get_mut(cx).toggle_instance_pinned(&name);
-                                cx.refresh_windows();
-                            }
-                        }))
-                        .item(PopupMenuItem::new(t::aurora::instance_edit_tags()).on_click({
-                            let name = instance.name.clone();
-                            move |_, window, cx| {
-                                open_edit_tags_dialog(name.clone(), window, cx);
-                            }
-                        }))
-                        .item(PopupMenuItem::new("Move to Group").on_click({
-                            let instance_id = instance.id;
-                            let instance_name = instance.name.clone();
-                            let instances = data.instances.clone();
-                            let backend_handle = data.backend_handle.clone();
-                            move |_, window, cx| {
-                                crate::modals::move_instance_to_group::open_move_instance_to_group_modal(instance_id,
-                                    instance_name.clone(), instances.clone(), backend_handle.clone(), window, cx);
-                            }
-                        }))
-                }
-            });
+            .selected(is_pinned)
+            .icon(PandoraIcon::Star)
+            .tooltip(pin_label(is_pinned))
+            .on_click(cx.listener(move |table, _, _, cx| toggle_pin(table, &name, cx)));
+        let menu = self.instance_menu(item, cx);
 
         // An Aurora card: the menu sits on the card's padding edge, and every gap comes from the tokens.
         components::card(cx)
@@ -432,7 +416,7 @@ impl InstanceList {
                                 .children(tags.iter().map(|tag| components::chip(tag.clone(), false, cx))),
                         )
                     })
-                    .pr(SPACE_6)
+                    .pr(CONTROL_SM * 2.0 + SPACE_2)
                 )
             ).child(h_flex()
                 .gap(SPACE_2)
@@ -446,6 +430,50 @@ impl InstanceList {
                 })))
 
     }
+
+    fn instance_menu(&self, item: &InstanceEntry, cx: &Context<TableState<Self>>) -> impl IntoElement {
+        let table = cx.weak_entity();
+        let instance = item.clone();
+        let data = self.data.clone();
+        Button::new(("instance-menu", item.id.index))
+            .ghost()
+            .small()
+            .compact()
+            .icon(PandoraIcon::Menu)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let pinned = InterfaceConfig::get(cx).is_instance_pinned(&instance.name);
+                let pin_name = instance.name.clone();
+                let tag_name = instance.name.clone();
+                let pin_table = table.clone();
+                let tags_table = table.clone();
+                let id = instance.id;
+                let name = instance.name.clone();
+                let instances = data.instances.clone();
+                let backend = data.backend_handle.clone();
+                menu
+                    .item(PopupMenuItem::new(pin_label(pinned)).on_click(move |_, _, cx| {
+                        let _ = pin_table.update(cx, |table, cx| toggle_pin(table, &pin_name, cx));
+                    }))
+                    .item(PopupMenuItem::new(t::aurora::instance_edit_tags()).on_click(move |_, window, cx| {
+                        open_edit_tags_dialog(tag_name.clone(), tags_table.clone(), window, cx);
+                    }))
+                    .item(PopupMenuItem::new("Move to Group").on_click(move |_, window, cx| {
+                        crate::modals::move_instance_to_group::open_move_instance_to_group_modal(
+                            id, name.clone(), instances.clone(), backend.clone(), window, cx,
+                        );
+                    }))
+            })
+    }
+}
+
+fn pin_label(pinned: bool) -> &'static str {
+    if pinned { t::aurora::instance_unpin() } else { t::aurora::instance_pin() }
+}
+
+fn toggle_pin(table: &mut TableState<InstanceList>, name: &str, cx: &mut Context<TableState<InstanceList>>) {
+    InterfaceConfig::get_mut(cx).toggle_instance_pinned(name);
+    table.delegate_mut().refresh_metadata(cx);
+    cx.notify();
 }
 
 impl TableDelegate for InstanceList {
@@ -510,14 +538,15 @@ impl TableDelegate for InstanceList {
                         .size_full()
                         .gap_2()
                         .border_r_4()
-                        .child(play_button.w_1_2().small())
-                        .child(Button::new("view").w_1_2().small().label(t::instance::view()).on_click({
+                        .child(play_button.flex_1().min_w_0().small())
+                        .child(Button::new("view").flex_1().min_w_0().small().label(t::instance::view()).on_click({
                             let name = item.name.clone();
                             move |_, window, cx| {
                                 root::switch_page(ui::PageType::InstancePage { name: name.clone() },
                                     &[ui::PageType::Instances], window, cx);
                             }
                         }))
+                        .child(self.instance_menu(item, cx))
                         .into_any_element()
                 },
                 "loader" => item.configuration.loader.pretty_name().into_any_element(),
@@ -567,7 +596,9 @@ fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) ->
     }
 }
 
-fn open_edit_tags_dialog(instance_name: SharedString, window: &mut Window, cx: &mut App) {
+fn open_edit_tags_dialog(
+    instance_name: SharedString, table: WeakEntity<TableState<InstanceList>>, window: &mut Window, cx: &mut App,
+) {
     let existing = InterfaceConfig::get(cx).tags_for_instance(&instance_name).join(", ");
     let input_state = cx.new(|cx| {
         let mut state = InputState::new(window, cx)
@@ -581,6 +612,7 @@ fn open_edit_tags_dialog(instance_name: SharedString, window: &mut Window, cx: &
         let input_state = input_state.clone();
         let save_name = instance_name.to_string();
         let save_input = input_state.clone();
+        let table = table.clone();
         let muted = cx.theme().muted_foreground;
         dialog
             .overlay_closable(true)
@@ -609,7 +641,10 @@ fn open_edit_tags_dialog(instance_name: SharedString, window: &mut Window, cx: &
                                 let raw = save_input.read(cx).value().to_string();
                                 let tags: Vec<String> = raw.split(',').map(|s| s.trim().to_owned()).collect();
                                 InterfaceConfig::get_mut(cx).set_instance_tags(&save_name, tags);
-                                cx.refresh_windows();
+                                let _ = table.update(cx, |table, cx| {
+                                    table.delegate_mut().refresh_metadata(cx);
+                                    cx.notify();
+                                });
                                 window.close_dialog(cx);
                             }),
                     ),

@@ -65,6 +65,18 @@ impl<T: Serialize + for <'de> Deserialize<'de>> Persistent<T> {
         }
     }
 
+    pub(crate) fn try_modify(&mut self, func: impl FnOnce(&mut T)) -> Result<(), IoOrSerializationError>
+    where
+        T: Clone,
+    {
+        let mut data = self.get().clone();
+        func(&mut data);
+        crate::fs::write_safe(&self.path, &serde_json::to_vec(&data)?)?;
+        self.data = data;
+        self.dirty = false;
+        Ok(())
+    }
+
     pub fn get(&mut self) -> &T {
         if self.dirty {
             self.load_from_disk();

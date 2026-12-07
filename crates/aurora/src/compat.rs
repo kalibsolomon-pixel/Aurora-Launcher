@@ -93,6 +93,7 @@ mod tests {
             id: "aurora".into(),
             version: "3.10.0".into(),
             environment: Some("client".into()),
+            provides: vec![],
             depends: depends
                 .iter()
                 .map(|(id, req)| Dependency {

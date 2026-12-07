@@ -18,6 +18,26 @@ use crate::{
     ui::PageType,
 };
 
+pub(crate) fn push_action_error(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let note: Notification = (NotificationType::Warning, message.into()).into();
+    window.push_notification(note.autohide(true), cx);
+}
+
+pub(crate) fn confirm_mod_bisect(
+    on_confirm: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    crate::modals::add_aurora::confirm_action(
+        t::aurora::bisect_title(),
+        "The launcher will temporarily disable some mods so you can test which ones cause the crash. You can restore the original settings at any time.",
+        "Start testing",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
 struct PlayReadinessNoticeId;
 struct CrashDiagnosisNoticeId;
 
@@ -46,13 +66,12 @@ pub fn push_crash_notification(
         .message(message)
         .action(move |_, _, cx| {
             let data = data.clone();
-            let instance_name = instance_name.clone();
             Button::new("crash_fix")
                 .primary()
                 .label(label)
                 .on_click(cx.listener(move |note, _, window, cx| {
                     note.dismiss(window, cx);
-                    execute_crash_action(id, instance_name.clone(), action, &data, window, cx);
+                    execute_crash_action(id, action, &data, window, cx);
                 }))
         })
         .autohide(true);
@@ -72,12 +91,15 @@ pub fn crash_action_label(action: CrashDiagnosisAction) -> &'static str {
 
 pub fn execute_crash_action(
     id: InstanceID,
-    instance_name: std::sync::Arc<str>,
     action: CrashDiagnosisAction,
     data: &DataEntities,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Some(instance) = root::instance_entry(id, cx) else {
+        return;
+    };
+    let instance_name = std::sync::Arc::from(instance.read(cx).name.as_str());
     match action {
         CrashDiagnosisAction::OpenMods => {
             open_instance_tab(instance_name, InstanceSubpageType::Mods, window, cx);
@@ -100,26 +122,39 @@ pub fn execute_crash_action(
             }
         },
         CrashDiagnosisAction::StartModBisect => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            data.backend_handle.send(MessageToBackend::StartModBisect {
-                id,
-                channel: tx,
-            });
-            window
-                .spawn(cx, async move |cx| {
-                    let result = rx.await;
-                    _ = cx.update(|window, cx| {
-                        if let Ok(Err(err)) = result {
-                            if !err.contains("already in progress") {
-                                let note: Notification =
-                                    (NotificationType::Warning, SharedString::from(err.to_string())).into();
-                                window.push_notification(note.autohide(true), cx);
-                            }
-                        }
-                        open_instance_tab(instance_name, InstanceSubpageType::Mods, window, cx);
-                    });
-                })
-                .detach();
+            if !root::instance_is_stopped(id, cx) {
+                push_action_error(t::aurora::close_minecraft_first(), window, cx);
+                return;
+            }
+            let backend = data.backend_handle.clone();
+            confirm_mod_bisect(
+                move |window, cx| {
+                    if !root::instance_is_stopped(id, cx) {
+                        push_action_error(t::aurora::close_minecraft_first(), window, cx);
+                        return;
+                    }
+                    let instance_name = instance_name.clone();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    backend.send(MessageToBackend::StartModBisect { id, channel: tx });
+                    window
+                        .spawn(cx, async move |cx| {
+                            let result = rx.await;
+                            _ = cx.update(|window, cx| {
+                                match result {
+                                    Ok(Ok(_)) => open_instance_tab(instance_name, InstanceSubpageType::Mods, window, cx),
+                                    Ok(Err(err)) if err.contains("already in progress") => {
+                                        open_instance_tab(instance_name, InstanceSubpageType::Mods, window, cx);
+                                    },
+                                    Ok(Err(err)) => push_action_error(err.to_string(), window, cx),
+                                    Err(_) => push_action_error(t::aurora::launcher_no_response(), window, cx),
+                                }
+                            });
+                        })
+                        .detach();
+                },
+                window,
+                cx,
+            );
         },
     }
 }
@@ -135,11 +170,23 @@ pub fn push_readiness_notice(notice: PlayReadinessNotice, data: &DataEntities, w
     let title = SharedString::from(notice.title.to_string());
     let message = SharedString::from(notice.message.to_string());
 
+    let key = match &notice.action {
+        Some(PlayReadinessAction::OpenMods { instance_name }
+            | PlayReadinessAction::OpenSettings { instance_name }
+            | PlayReadinessAction::OpenWorlds { instance_name }) => {
+            SharedString::from(format!("{title}\n{instance_name}"))
+        },
+        Some(PlayReadinessAction::PlayOffline { id, .. }) => {
+            SharedString::from(format!("{title}\n{}:{}", id.index, id.generation))
+        },
+        _ => SharedString::from(format!("{title}\n{message}")),
+    };
     let mut notification = Notification::new()
-        .id1::<PlayReadinessNoticeId>(title.clone())
+        .id1::<PlayReadinessNoticeId>(key)
         .with_type(notification_type)
         .title(title)
-        .message(message);
+        .message(message)
+        .autohide(true);
 
     if let Some(action) = notice.action {
         let label = action_label(&action);

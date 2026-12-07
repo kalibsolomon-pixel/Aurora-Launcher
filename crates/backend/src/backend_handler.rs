@@ -167,9 +167,18 @@ impl BackendState {
                 });
             },
             MessageToBackend::SetModsEnabledByFilename { id, file_names, enabled } => {
-                self.set_mods_enabled_by_filename(id, &file_names, enabled);
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || this.set_mods_enabled_by_filename(id, &file_names, enabled));
+            },
+            MessageToBackend::SetModsEnabled { id, changes } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || this.set_mods_enabled(id, &changes));
             },
             MessageToBackend::DeleteInstance { id } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     let result = std::fs::remove_dir_all(&instance.root_path);
                     if let Err(err) = result {
@@ -193,6 +202,10 @@ impl BackendState {
                 self.rename_instance(id, &name).await;
             },
             MessageToBackend::SetInstanceMinecraftVersion { id, version } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.minecraft_version = version;
@@ -200,6 +213,10 @@ impl BackendState {
                 }
             },
             MessageToBackend::SetInstanceLoader { id, loader } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.loader = loader;
@@ -215,6 +232,10 @@ impl BackendState {
                  }
             }
             MessageToBackend::SetInstancePreferredLoaderVersion { id, loader_version } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.preferred_loader_version = loader_version.map(Ustr::from);
@@ -417,7 +438,11 @@ impl BackendState {
                 if let Some(id) = id {
                     let this = self.clone();
                     tokio::spawn(async move {
-                        let readiness = this.check_play_readiness(id, quick_play.clone());
+                        let state = this.clone();
+                        let target = quick_play.clone();
+                        let Ok(readiness) = tokio::task::spawn_blocking(move || state.check_play_readiness(id, target)).await else {
+                            return;
+                        };
                         for notice in readiness.notices {
                             this.send.send(MessageToFrontend::PlayReadinessNotice(notice));
                         }
@@ -455,6 +480,10 @@ impl BackendState {
                 });
             },
             MessageToBackend::SetContentEnabled { id, content_ids: mod_ids, enabled } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 let (mods_dir, newly_enabled_mods, cannot_modify_while_running) = {
                     let mut instance_state = self.instance_state.write();
                     let Some(instance) = instance_state.instances.get_mut(id) else {
@@ -471,8 +500,21 @@ impl BackendState {
                                 continue;
                             }
 
-                            if folder == ContentFolder::Mods && !instance.processes.is_empty() {
-                                cannot_modify_while_running = true;
+                            if folder == ContentFolder::Mods {
+                                if instance.is_running_or_launching() {
+                                    cannot_modify_while_running = true;
+                                    continue;
+                                }
+                                let Some(file_name) = instance_mod.path.file_name().and_then(|name| name.to_str()) else {
+                                    continue;
+                                };
+                                match crate::aurora_mods::set_mod_enabled_in_dir(&mods_dir, file_name, enabled) {
+                                    Ok(true) if enabled => {
+                                        newly_enabled_mods.push(file_name.trim_end_matches(".disabled").to_owned());
+                                    },
+                                    Ok(_) => {},
+                                    Err(err) => self.send.send_warning(err),
+                                }
                                 continue;
                             }
 
@@ -483,12 +525,8 @@ impl BackendState {
                                 new_path.set_extension("");
                             };
 
-                            if std::fs::rename(&instance_mod.path, &new_path).is_ok()
-                                && folder == ContentFolder::Mods
-                                && enabled
-                                && let Some(name) = new_path.file_name().and_then(|name| name.to_str())
-                            {
-                                newly_enabled_mods.push(name.to_owned());
+                            if let Err(err) = std::fs::rename(&instance_mod.path, &new_path) {
+                                self.send.send_warning(format!("Could not change content status: {err}"));
                             }
                         }
                     }
@@ -500,7 +538,10 @@ impl BackendState {
                     self.send.send_warning("Cannot modify mods folder while instance is running");
                 }
                 if !newly_enabled_mods.is_empty() {
-                    self.warn_post_enable_aurora_conflicts(&mods_dir, &newly_enabled_mods);
+                    let this = self.clone();
+                    tokio::task::spawn_blocking(move || {
+                        this.warn_post_enable_aurora_conflicts(&mods_dir, &newly_enabled_mods);
+                    });
                 }
             },
             MessageToBackend::SetContentChildEnabled { id, content_id: mod_id, child_id, child_name, child_filename, disabled_default, enabled } => {
@@ -668,6 +709,10 @@ impl BackendState {
                 });
             },
             MessageToBackend::DeleteContent { id, content_ids: mod_ids } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 let mut instance_state = self.instance_state.write();
                 let Some(instance) = instance_state.instances.get_mut(id) else {
                     self.send.send_error("Unable to find instance, unknown id");
@@ -953,9 +998,8 @@ impl BackendState {
                 modal_action.set_finished();
             },
             MessageToBackend::UpdateContent { instance: id, content_id: mod_id, modal_action } => {
-                if self.try_apply_aurora_update(id, mod_id, &modal_action).await {
-                    modal_action.set_finished();
-                    self.send.send(MessageToFrontend::Refresh);
+                if self.has_aurora_update(id, mod_id) {
+                    modal_action.set_finished_with_error("Review the Aurora update before applying it.".into());
                     return;
                 }
 
@@ -1030,7 +1074,7 @@ impl BackendState {
                             }
                         },
                         ContentUpdateAction::Aurora(_) => {
-                            // Applied by try_apply_aurora_update above.
+                            // Aurora content uses ApplyAuroraUpdate after review.
                             modal_action.set_finished();
                             return;
                         },
@@ -1247,67 +1291,45 @@ impl BackendState {
                 });
             },
             MessageToBackend::GetLogFiles { instance: id, channel } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let logs = instance.dot_minecraft_path.join("logs");
-                    let crash_reports = instance.dot_minecraft_path.join("crash-reports");
+                let Some(dot_mc) = self.instance_state.read().instances.get(id).map(|instance| instance.dot_minecraft_path.clone()) else {
+                    return;
+                };
+                tokio::task::spawn_blocking(move || {
                     let mut paths_with_time = Vec::new();
                     let mut total_gzipped_size = 0u64;
-
-                    if let Ok(read_dir) = std::fs::read_dir(logs) {
-                        for file in read_dir {
-                            let Ok(entry) = file else {
+                    for (folder, crash_reports) in [("logs", false), ("crash-reports", true)] {
+                        let Ok(read_dir) = std::fs::read_dir(dot_mc.join(folder)) else {
+                            continue;
+                        };
+                        for entry in read_dir.flatten() {
+                            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
                                 continue;
                             };
-                            let Ok(metadata) = entry.metadata() else {
+                            if !metadata.is_file() || crate::storage::is_reparse_or_symlink(&metadata) {
                                 continue;
-                            };
+                            }
                             let filename = entry.file_name();
                             let Some(filename) = filename.to_str() else {
                                 continue;
                             };
-
-                            if filename.ends_with(".log.gz") {
-                                total_gzipped_size += metadata.len();
+                            if crash_reports {
+                                if !filename.starts_with("crash-") || !filename.ends_with(".txt") {
+                                    continue;
+                                }
+                            } else if filename.ends_with(".log.gz") {
+                                total_gzipped_size = total_gzipped_size.saturating_add(metadata.len());
                             } else if !filename.ends_with(".log") {
                                 continue;
                             }
-
-                            let created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
-                            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-
-                            paths_with_time.push((Arc::from(entry.path()), created.max(modified)));
-                        }
-                    }
-
-                    if let Ok(read_dir) = std::fs::read_dir(crash_reports) {
-                        for file in read_dir {
-                            let Ok(entry) = file else {
-                                continue;
-                            };
-                            let Ok(metadata) = entry.metadata() else {
-                                continue;
-                            };
-                            if !metadata.is_file() {
-                                continue;
-                            }
-                            let filename = entry.file_name();
-                            let Some(filename) = filename.to_str() else {
-                                continue;
-                            };
-                            if !filename.starts_with("crash-") || !filename.ends_with(".txt") {
-                                continue;
-                            }
                             let created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
                             let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                             paths_with_time.push((Arc::from(entry.path()), created.max(modified)));
                         }
                     }
-
                     paths_with_time.sort_by_key(|(_, t)| *t);
                     let paths = paths_with_time.into_iter().map(|(p, _)| p).rev().collect();
-
                     let _ = channel.send(LogFiles { paths, total_gzipped_size: total_gzipped_size.min(usize::MAX as u64) as usize });
-                }
+                });
             },
             MessageToBackend::DiagnoseInstanceCrash { id, log_path, channel } => {
                 let this = self.clone();
@@ -1657,7 +1679,7 @@ impl BackendState {
             MessageToBackend::AddNewAccount { modal_action } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    this.login_flow(&modal_action, None).await;
+                    this.login_flow(&modal_action, None, true).await;
                     modal_action.set_finished();
                 });
             },
@@ -1708,10 +1730,17 @@ impl BackendState {
                 self.cached_minecraft_profiles.write().remove(&uuid);
                 let this = self.clone();
                 tokio::spawn(async move {
-                    if let Some(secret_storage) = this.get_secret_storage(None).await {
-                        if let Err(error) = secret_storage.delete_credentials(uuid).await {
-                            log::warn!("Unable to remove stored credentials for {uuid}: {error}");
-                        }
+                    // Serialized with sign-in, so a sign-in finishing meanwhile can't leave credentials behind or have
+                    // its freshly saved ones deleted.
+                    let _permit = this.login_semaphore.acquire().await;
+                    if this.account_info.write().get().accounts.contains_key(&uuid) {
+                        return;
+                    }
+                    if let Some(secret_storage) = this.get_secret_storage(None).await
+                        && let Err(error) = secret_storage.delete_credentials(uuid).await
+                    {
+                        log::warn!("Unable to remove stored credentials for {uuid}: {error}");
+                        this.send.send_warning("Unable to remove the account's saved sign-in from Windows Credential Manager");
                     }
                 });
             },
@@ -1765,19 +1794,24 @@ impl BackendState {
                 self.update_http_clients().await;
             },
             MessageToBackend::CreateInstanceShortcut { id, path } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let Ok(current_exe) = std::env::current_exe() else {
-                        return;
-                    };
-
-                    let args = &[
-                        "--run-instance",
-                        instance.name.as_str()
-                    ];
-                    crate::shortcut::create_shortcut(path, &format!("Launch {}", instance.name), &current_exe, args);
-                }
+                let Some(name) = self.instance_state.read().instances.get(id).map(|instance| instance.name) else {
+                    return;
+                };
+                let send = self.send.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = std::env::current_exe().and_then(|exe| crate::shortcut::create_shortcut(
+                        path, &format!("Launch {name}"), &exe, &["--run-instance", name.as_str()],
+                    ));
+                    if let Err(err) = result {
+                        send.send_error(format!("Could not create the instance shortcut: {err}"));
+                    }
+                });
             },
             MessageToBackend::RelocateInstance { id, path } => {
+                let Ok(_maintenance) = self.maintenance.try_acquire() else {
+                    self.send.send_warning("Another maintenance operation is active.");
+                    return;
+                };
                 if let Err(err) = std::fs::remove_dir(&path) && err.kind() != std::io::ErrorKind::NotFound {
                     self.send.send_warning(format!("Cannot relocate instance: {err}"));
                     return;
@@ -2288,12 +2322,11 @@ impl BackendState {
             MessageToBackend::Login { account, modal_action } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    this.login_flow(&modal_action, Some(account)).await;
+                    this.login_flow(&modal_action, Some(account), true).await;
                     modal_action.set_finished();
                 });
             },
             MessageToBackend::Quit => {
-                self.discord_rpc.shutdown();
                 self.should_quit.store(true, Ordering::Relaxed);
             },
             MessageToBackend::MoveInstanceToGroup { instance_id, group } => {
@@ -2318,6 +2351,10 @@ impl BackendState {
         live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
         modal_action: ModalAction
     ) {
+        let Ok(maintenance) = self.maintenance.try_acquire() else {
+            modal_action.set_finished_with_error("Wait for the active maintenance operation before launching Minecraft.".into());
+            return;
+        };
         let keepalive = KeepAlive::new();
 
         let (instance_name, dot_minecraft, mut configuration) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
@@ -2340,6 +2377,7 @@ impl BackendState {
             return;
         };
 
+        drop(maintenance);
         crate::launch::apply_global_launch_defaults(&mut configuration, self.config.lock().get());
 
         scopeguard::defer! {
@@ -2609,7 +2647,7 @@ impl BackendState {
 
     pub async fn noninteractive_login_flow_inner(&self, account: Uuid, mut credentials: AccountCredentials) -> Option<(MinecraftProfileResponse, MinecraftAccessToken)> {
         log::info!("Doing non-interactive login flow for {account}");
-        let login_result = self.login(&mut credentials, None, None).await;
+        let login_result = self.login(&mut credentials, Some(account), None, None).await;
 
         if let Err(LoginError::NeedsUserInteraction) | Err(LoginError::CancelledByUser) = login_result {
             return None;
@@ -2628,11 +2666,13 @@ impl BackendState {
             },
         };
 
-        self.cached_minecraft_profiles.write().insert(profile.id, CachedMinecraftProfile::new(profile.clone()));
-
+        // Credentials stored for one account never become another's.
         if profile.id != account {
-            let _ = secret_storage.delete_credentials(account).await;
+            log::warn!("Stored credentials for {account} signed in as a different account; ignoring them");
+            return None;
         }
+
+        self.cached_minecraft_profiles.write().insert(profile.id, CachedMinecraftProfile::new(profile.clone()));
 
         self.update_account_info_with_profile(&profile, false);
 
@@ -2641,6 +2681,17 @@ impl BackendState {
         }
 
         Some((profile, access_token))
+    }
+
+    /// Saves credentials right after Microsoft rotated the refresh credential, so it survives a later failure.
+    pub async fn persist_rotated_credentials(&self, account: Uuid, credentials: &AccountCredentials) {
+        let Some(secret_storage) = self.get_secret_storage(None).await else {
+            return;
+        };
+        if let Err(error) = secret_storage.write_credentials(account, credentials).await {
+            log::warn!("Unable to save the renewed sign-in: {error}");
+            self.send.send_warning("Unable to save the renewed sign-in. You might need to sign in again next time");
+        }
     }
 
     pub async fn get_secret_storage(&self, modal_action: Option<&ModalAction>) -> Option<&PlatformSecretStorage> {
@@ -2656,10 +2707,19 @@ impl BackendState {
         }
     }
 
-    pub async fn login_flow(&self, modal_action: &ModalAction, selected_account: Option<Uuid>) -> Option<(MinecraftProfileResponse, MinecraftAccessToken)> {
+    /// Signs in to `selected_account`, or adds a new account when it is `None`. With `browser` set (the user asked to
+    /// sign in) stored credentials are skipped and Microsoft sign-in always opens in the browser.
+    pub async fn login_flow(
+        &self,
+        modal_action: &ModalAction,
+        selected_account: Option<Uuid>,
+        browser: bool,
+    ) -> Option<(MinecraftProfileResponse, MinecraftAccessToken)> {
         let _permit = self.login_semaphore.acquire().await;
 
-        let mut credentials = if let Some(selected_account) = selected_account {
+        let mut credentials = if let Some(selected_account) = selected_account
+            && !browser
+        {
             let secret_storage = self.get_secret_storage(Some(modal_action)).await?;
 
             match secret_storage.read_credentials(selected_account).await {
@@ -2688,7 +2748,8 @@ impl BackendState {
 
         let login_tracker = modal_action.push_tracker("Logging in".into());
 
-        let login_result = self.login(&mut credentials, Some(&login_tracker), Some(&modal_action)).await;
+        let stored_account = selected_account.filter(|_| !browser);
+        let login_result = self.login(&mut credentials, stored_account, Some(&login_tracker), Some(&modal_action)).await;
 
         if matches!(login_result, Err(LoginError::CancelledByUser)) {
             modal_action.set_finished();
@@ -2717,13 +2778,29 @@ impl BackendState {
             },
         };
 
-        self.cached_minecraft_profiles.write().insert(profile.id, CachedMinecraftProfile::new(profile.clone()));
-
+        // Signing in as someone else never replaces the selected account or changes who launches the game.
         if let Some(selected_account) = selected_account
             && profile.id != selected_account
         {
-            let _ = secret_storage.delete_credentials(selected_account).await;
+            let selected_name = self
+                .account_info
+                .write()
+                .get()
+                .accounts
+                .get(&selected_account)
+                .map(|account| account.username.clone());
+            let message = match selected_name {
+                Some(selected_name) => format!(
+                    "You signed in as {}, but the selected account is {selected_name}. Sign in with {selected_name}, or add {} as a new account.",
+                    profile.name, profile.name
+                ),
+                None => format!("You signed in as {}, which isn't the selected account.", profile.name),
+            };
+            modal_action.set_finished_with_error(message.into());
+            return None;
         }
+
+        self.cached_minecraft_profiles.write().insert(profile.id, CachedMinecraftProfile::new(profile.clone()));
 
         self.update_account_info_with_profile(&profile, true);
 

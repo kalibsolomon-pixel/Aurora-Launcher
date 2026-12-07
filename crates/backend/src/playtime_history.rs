@@ -35,7 +35,8 @@ pub fn add(buckets: &mut BTreeMap<u64, u64>, start_unix_secs: u64, duration_secs
         if take == 0 {
             break;
         }
-        *buckets.entry(day).or_default() += take;
+        let played = buckets.entry(day).or_default();
+        *played = played.saturating_add(take);
         time += take;
         left -= take;
     }

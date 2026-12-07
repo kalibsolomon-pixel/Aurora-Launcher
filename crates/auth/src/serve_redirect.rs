@@ -1,10 +1,9 @@
-use std::{error::Error, time::Duration};
+use std::{io::ErrorKind, net::Ipv6Addr, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
-use url::Url;
 
 use crate::models::{FinishedAuthorization, PendingAuthorization};
 
@@ -14,25 +13,20 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(thiserror::Error, Debug)]
 pub enum ProcessAuthorizationError {
-    #[error("Unable to start local sign-in listener: {0}")]
-    StartServer(Box<dyn Error + Send + Sync + 'static>),
     #[error("An I/O error occurred: {0}")]
     IoError(#[from] std::io::Error),
-    #[error("Microsoft sign-in failed: {0}")]
-    ServersideError(String),
-    #[error("Unable to parse HTTP request: {0}")]
-    HttpParseError(#[from] httparse::Error),
+    #[error("Microsoft sign-in did not complete. Please try again.")]
+    ProviderRejected,
     #[error("The response did not include an authorization code")]
     MissingCode,
     #[error("Microsoft sign-in timed out. Please try again.")]
     TimedOut,
-    #[error("Cancelled by user")]
-    CancelledByUser,
 }
 
 /// Ephemeral loopback OAuth redirect receiver (`http://localhost:<port>/`).
 pub struct CallbackServer {
     listener: TcpListener,
+    ipv6_listener: Option<TcpListener>,
     port: u16,
 }
 
@@ -40,8 +34,18 @@ impl CallbackServer {
     pub async fn bind() -> Result<Self, ProcessAuthorizationError> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
-        log::info!("Started local auth redirect listener on 127.0.0.1:{port}");
-        Ok(Self { listener, port })
+        // Keep the registered localhost URI and accept browsers that resolve it to ::1 first.
+        let ipv6_listener = match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+            Ok(listener) => Some(listener),
+            Err(error) if error.kind() == ErrorKind::AddrInUse => return Err(error.into()),
+            Err(_) => None,
+        };
+        log::info!("Started local auth redirect listener on port {port}");
+        Ok(Self {
+            listener,
+            ipv6_listener,
+            port,
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -49,7 +53,7 @@ impl CallbackServer {
     }
 
     pub fn redirect_uri(&self) -> String {
-        format!("http://localhost:{}/", self.port)
+        format!("http://localhost:{}/", self.port())
     }
 
     pub async fn wait_for_authorization(
@@ -65,9 +69,15 @@ impl CallbackServer {
         self,
         pending: PendingAuthorization,
     ) -> Result<FinishedAuthorization, ProcessAuthorizationError> {
-        let base_url = format!("http://localhost:{}", self.port);
         loop {
-            let (mut stream, _addr) = self.listener.accept().await?;
+            let (mut stream, _addr) = if let Some(ipv6) = &self.ipv6_listener {
+                tokio::select! {
+                    result = self.listener.accept() => result?,
+                    result = ipv6.accept() => result?,
+                }
+            } else {
+                self.listener.accept().await?
+            };
 
             let Some(request_bytes) = read_request_head(&mut stream).await else {
                 continue;
@@ -84,62 +94,26 @@ impl CallbackServer {
                 continue;
             }
 
-            let Some(path) = req.path else {
-                let _ =
-                    write_raw(&mut stream, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
-                continue;
-            };
-            if req.method != Some("GET") {
-                let _ =
-                    write_raw(&mut stream, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
-                continue;
-            }
-
-            let Ok(url) = Url::parse(&format!("{base_url}{path}")) else {
-                let _ = write_raw(
-                    &mut stream,
-                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await;
-                continue;
-            };
-
-            if url.path() != "/" {
+            let target = req.path.unwrap_or_default();
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if req.method != Some("GET") || path != "/" {
                 let _ =
                     write_raw(&mut stream, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                         .await;
                 continue;
             }
 
-            let mut error = None;
-            let mut error_description = None;
+            let mut rejected = false;
             let mut code = None;
             let mut state = None;
 
-            for (key, value) in url.query_pairs() {
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
                 match &*key {
-                    "error" if !value.is_empty() && error.is_none() => error = Some(value.into_owned()),
-                    "error_description" if !value.is_empty() && error_description.is_none() => {
-                        error_description = Some(value.into_owned())
-                    },
+                    "error" if !value.is_empty() => rejected = true,
                     "code" if !value.is_empty() && code.is_none() => code = Some(value.into_owned()),
                     "state" if !value.is_empty() && state.is_none() => state = Some(value.into_owned()),
                     _ => {},
                 }
-            }
-
-            if let Some(error) = error {
-                let detail = error_description.as_deref().unwrap_or("");
-                let response = create_response("Sign-in did not complete", detail, true);
-                let _ = write_raw(&mut stream, response.as_bytes()).await;
-                let full_error = if detail.is_empty() {
-                    error
-                } else {
-                    format!("{error}: {detail}")
-                };
-                return Err(ProcessAuthorizationError::ServersideError(full_error));
             }
 
             // Require an exact state match; ignore stale tabs or stray probes instead of aborting the active sign-in.
@@ -152,6 +126,13 @@ impl CallbackServer {
                 );
                 let _ = write_raw(&mut stream, response.as_bytes()).await;
                 continue;
+            }
+
+            if rejected {
+                let response =
+                    create_response("Sign-in did not complete", "Return to Aurora Launcher and try again.", true);
+                let _ = write_raw(&mut stream, response.as_bytes()).await;
+                return Err(ProcessAuthorizationError::ProviderRejected);
             }
 
             let Some(code) = code else {
@@ -173,7 +154,7 @@ impl CallbackServer {
     }
 }
 
-async fn read_request_head(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+async fn read_request_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 512];
     let result = tokio::time::timeout(CONNECTION_READ_TIMEOUT, async {
@@ -183,11 +164,11 @@ async fn read_request_head(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>
                 return None;
             }
             buf.extend_from_slice(&chunk[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                return Some(buf);
-            }
             if buf.len() > MAX_REQUEST_HEAD_BYTES {
                 return None;
+            }
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Some(buf);
             }
         }
     })
@@ -195,32 +176,17 @@ async fn read_request_head(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>
     result.ok().flatten()
 }
 
-async fn write_raw(stream: &mut tokio::net::TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+async fn write_raw(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
     stream.write_all(bytes).await?;
     stream.flush().await
 }
 
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars().take(300) {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn create_response(main: &str, secondary: &str, error: bool) -> String {
+fn create_response(main: &'static str, secondary: &'static str, error: bool) -> String {
     let status = if error { "400 Bad Request" } else { "200 OK" };
 
-    let body = format!(include_str!("auth_page.html"), escape_html(main), escape_html(secondary));
+    let body = format!(include_str!("auth_page.html"), main, secondary);
     format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=UTF-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
 }
@@ -230,8 +196,8 @@ mod tests {
     use super::*;
     use crate::authenticator::Authenticator;
 
-    async fn send_raw(port: u16, raw: &str) -> String {
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    async fn send_raw(host: &str, port: u16, raw: &str) -> String {
+        let mut stream = TcpStream::connect((host, port)).await.unwrap();
         stream.write_all(raw.as_bytes()).await.unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
@@ -242,6 +208,11 @@ mod tests {
     async fn ignores_stale_or_missing_state_and_returns_200_on_success() {
         let server = CallbackServer::bind().await.unwrap();
         let port = server.port();
+        let host = if server.ipv6_listener.is_some() {
+            "::1"
+        } else {
+            "127.0.0.1"
+        };
         let redirect_uri = server.redirect_uri();
         assert_eq!(redirect_uri, format!("http://localhost:{port}/"));
 
@@ -252,17 +223,19 @@ mod tests {
         let waiter = tokio::spawn(async move { server.wait_for_authorization(pending).await });
 
         // Favicon returns 404 and does not abort sign-in.
-        let favicon = send_raw(port, "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        let favicon = send_raw("127.0.0.1", port, "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
         assert!(favicon.starts_with("HTTP/1.1 404"));
 
         // Missing or wrong state returns 400 and does not abort sign-in.
-        let no_state = send_raw(port, "GET /?code=abc HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        let no_state = send_raw(host, port, "GET /?code=abc HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
         assert!(no_state.starts_with("HTTP/1.1 400"));
-        let wrong_state = send_raw(port, "GET /?code=abc&state=wrong HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        let wrong_state =
+            send_raw(host, port, "GET /?error=access_denied&state=wrong HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
         assert!(wrong_state.starts_with("HTTP/1.1 400"));
 
         // Matching state returns 200 OK and delivers the authorization code.
         let ok = send_raw(
+            host,
             port,
             &format!("GET /?code=GOOD_CODE&state={expected_state} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
         )
@@ -274,11 +247,24 @@ mod tests {
         assert_eq!(finished.code, "GOOD_CODE");
     }
 
-    #[test]
-    fn escapes_html_in_error_responses() {
-        let response = create_response("Err", "<script>alert(1)</script>", true);
+    #[tokio::test]
+    async fn matching_provider_error_does_not_expose_callback_details() {
+        let server = CallbackServer::bind().await.unwrap();
+        let port = server.port();
+        let mut auth = Authenticator::new(reqwest::Client::new());
+        let pending = auth.create_authorization(&server.redirect_uri());
+        let expected_state = pending.csrf_token.secret().clone();
+        let waiter = tokio::spawn(server.wait_for_authorization(pending));
+
+        let response = send_raw(
+            "localhost",
+            port,
+            &format!("GET /?error=private-code&error_description=private-description&state={expected_state} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        ).await;
         assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(!response.contains("<script>"));
-        assert!(response.contains("&lt;script&gt;"));
+        assert!(!response.contains("private-"));
+        let error = waiter.await.unwrap().unwrap_err();
+        assert!(matches!(error, ProcessAuthorizationError::ProviderRejected));
+        assert!(!error.to_string().contains("private-"));
     }
 }

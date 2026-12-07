@@ -186,6 +186,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
         config: Arc::new(Mutex::new(config)),
         secret_storage,
         login_semaphore: Arc::new(Semaphore::new(1)),
+        maintenance: Semaphore::new(1),
         cached_minecraft_profiles: Default::default(),
         skin_manager: Default::default(),
         server_list_pinger: Arc::new(ServerListPinger::new()),
@@ -201,8 +202,8 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
     runtime.block_on(async {
         state.send.send(state.account_info.write().get().create_update_message());
         state.load_all_instances().await;
+        state.sync_discord_presence();
     });
-    state.sync_discord_presence();
 
     runtime.spawn(state.start(recv, watcher_rx));
 
@@ -250,6 +251,8 @@ pub struct BackendState {
     pub config: Arc<Mutex<Persistent<BackendConfig>>>,
     pub secret_storage: Arc<OnceCell<Result<PlatformSecretStorage, SecretStorageError>>>,
     pub login_semaphore: Arc<Semaphore>,
+    // Reserves filesystem changes against launch startup without holding instance state during disk I/O.
+    pub(crate) maintenance: Semaphore,
     pub cached_minecraft_profiles: Arc<RwLock<FxHashMap<Uuid, CachedMinecraftProfile>>>,
     pub skin_manager: Arc<RwLock<SkinManager>>,
     pub server_list_pinger: Arc<ServerListPinger>,
@@ -501,6 +504,7 @@ impl BackendState {
             }
         }
 
+        self.discord_rpc.shutdown().await;
         self.send.send(MessageToFrontend::Quit);
     }
 
@@ -598,7 +602,7 @@ impl BackendState {
             let send = self.send.clone();
             tokio::task::spawn_blocking(move || {
                 if let Some(diagnosis) =
-                    crate::crash_bisect::diagnose_from_paths(&dot_minecraft_path, None, exit_code)
+                    crate::crash_bisect::diagnose_from_paths(&dot_minecraft_path, None, Some(exit_code))
                 {
                     send.send(MessageToFrontend::InstanceCrashed {
                         id,
@@ -611,7 +615,9 @@ impl BackendState {
         }
 
         self.quit_coordinator.set_can_quit(!any_process_alive);
-        self.sync_discord_presence();
+        if !self.should_quit.load(Ordering::Relaxed) {
+            self.sync_discord_presence();
+        }
     }
 
     pub fn sync_discord_presence(&self) {
@@ -682,9 +688,13 @@ impl BackendState {
         self.meta.clear();
     }
 
+    /// Signs in from whatever `credentials` hold. `account` names the stored account they were read from: a rotated
+    /// refresh credential is saved for it at once, and one Microsoft revoked is deleted, so neither depends on the
+    /// later Xbox and Minecraft steps succeeding.
     pub async fn login(
         &self,
         credentials: &mut AccountCredentials,
+        account: Option<Uuid>,
         login_tracker: Option<&ProgressTracker>,
         modal_action: Option<&ModalAction>,
     ) -> Result<(MinecraftProfileResponse, MinecraftAccessToken), LoginError> {
@@ -770,10 +780,14 @@ impl BackendState {
                     match authenticator.refresh_msa(&refresh, &credentials.msa_refresh_force_client_id).await {
                         Ok(Some(msa_tokens)) => {
                             credentials.msa_access = Some(msa_tokens.access);
+                            let rotated = msa_tokens.refresh.is_some();
                             if let Some(new_refresh) = msa_tokens.refresh {
                                 credentials.msa_refresh = Some(new_refresh);
                             }
                             credentials.msa_refresh_force_client_id = None;
+                            if rotated && let Some(account) = account {
+                                self.persist_rotated_credentials(account, credentials).await;
+                            }
                         },
                         Ok(None) => {
                             if !allow_backwards {
@@ -783,11 +797,16 @@ impl BackendState {
                             credentials.msa_refresh_force_client_id = None;
                         },
                         Err(error) => {
-                            if !allow_backwards || error.is_connection_error() {
+                            // Only an explicit revocation means signing in again; any other failure is reported as is
+                            // and the stored credential is kept for the next attempt.
+                            if !allow_backwards || !error.is_invalid_grant() {
                                 return Err(error.into());
                             }
-                            if !matches!(error, MsaAuthorizationError::InvalidGrant) {
-                                log::warn!("Error using msa refresh to get msa access: {:?}", error);
+                            if let Some(account) = account
+                                && let Some(secret_storage) = self.get_secret_storage(None).await
+                                && let Err(error) = secret_storage.delete_credentials(account).await
+                            {
+                                log::warn!("Unable to remove a revoked credential: {error}");
                             }
                             credentials.msa_refresh = None;
                             credentials.msa_refresh_force_client_id = None;
@@ -1533,7 +1552,7 @@ impl BackendState {
             return LoginOutcome::NoAccount { has_any_accounts };
         };
 
-        let Some((profile, access_token)) = self.login_flow(modal_action, Some(selected_uuid)).await else {
+        let Some((profile, access_token)) = self.login_flow(modal_action, Some(selected_uuid), false).await else {
             if modal_action.has_requested_cancel() {
                 return LoginOutcome::Cancelled;
             }

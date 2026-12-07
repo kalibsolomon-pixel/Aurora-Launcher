@@ -24,8 +24,8 @@ use crate::{
     settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage},
 };
 
-pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
-    let view = cx.new(|cx| StorageManagerView::new(data.backend_handle.clone(), window, cx));
+pub(super) fn create_page(data: &DataEntities, cx: &mut App) -> SettingPage {
+    let view = cx.new(|_| StorageManagerView::new(data.backend_handle.clone()));
 
     SettingPage {
         title: t::aurora::storage_title,
@@ -34,7 +34,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
             items: vec![SettingItem {
                 title: t::aurora::storage_overview,
                 description: t::aurora::storage_overview_desc,
-                widget: SettingItemWidget::Any(Rc::new(move |_, _| view.clone().into_any_element())),
+                widget: SettingItemWidget::FullWidth(Rc::new(move |_, _| view.clone().into_any_element())),
                 ..Default::default()
             }]
             .into(),
@@ -49,31 +49,34 @@ struct StorageManagerView {
     backend_handle: BackendHandle,
     overview: Option<StorageOverview>,
     busy: bool,
+    load_failed: bool,
     _task: Task<()>,
 }
 
 impl StorageManagerView {
-    fn new(backend_handle: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+    fn new(backend_handle: BackendHandle) -> Self {
+        Self {
             backend_handle,
             overview: None,
             busy: false,
+            load_failed: false,
             _task: Task::ready(()),
-        };
-        this.refresh(window, cx);
-        this
+        }
     }
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         self.busy = true;
+        cx.notify();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.backend_handle.send(MessageToBackend::GetStorageOverview { channel: tx });
         self._task = cx.spawn_in(window, async move |this, cx| {
-            let Ok(overview) = rx.await else {
-                return;
-            };
+            let result = rx.await;
             let _ = this.update_in(cx, |this, _, cx| {
-                this.overview = Some(overview);
+                this.overview = result.ok();
+                this.load_failed = this.overview.is_none();
                 this.busy = false;
                 cx.notify();
             });
@@ -102,32 +105,50 @@ impl StorageManagerView {
                             };
                         let note: Notification = (NotificationType::Success, SharedString::from(msg)).into();
                         window.push_notification(note.autohide(true), cx);
-                        this.refresh(window, cx);
                     },
                     Ok(Err(err)) => {
                         let note: Notification =
                             (NotificationType::Warning, SharedString::from(err.to_string())).into();
                         window.push_notification(note.autohide(true), cx);
-                        cx.notify();
                     },
-                    Err(_) => cx.notify(),
+                    Err(_) => {
+                        let note: Notification =
+                            (NotificationType::Warning, SharedString::from(t::aurora::settings_request_failed()))
+                                .into();
+                        window.push_notification(note.autohide(true), cx);
+                    },
                 }
+                // A cleanup can remove some files before it reports an error.
+                this.refresh(window, cx);
             });
         });
     }
 }
 
 impl Render for StorageManagerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.overview.is_none() && !self.busy && !self.load_failed {
+            self.refresh(window, cx);
+        }
         let muted = cx.theme().muted_foreground;
         let busy = self.busy;
 
+        let refresh = Button::new("storage-refresh")
+            .small()
+            .compact()
+            .icon(PandoraIcon::RefreshCcw)
+            .tooltip(t::aurora::storage_refresh())
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         let Some(overview) = &self.overview else {
             return h_flex()
                 .gap(SPACE_2)
-                .items_center()
                 .py(SPACE_2)
-                .child(Spinner::new().small())
+                .when_else(
+                    busy,
+                    |row| row.child(Spinner::new().small()),
+                    |row| row.child(t::aurora::settings_request_failed()).child(refresh),
+                )
                 .into_any_element();
         };
 
@@ -141,14 +162,8 @@ impl Render for StorageManagerView {
                     .child(div().text_xs().text_color(muted).child(t::aurora::storage_total()))
                     .child(div().text_xl().font_weight(FontWeight::BOLD).child(format_size(overview.total_bytes))),
             )
-            .child(
-                Button::new("storage-refresh")
-                    .small()
-                    .compact()
-                    .icon(PandoraIcon::RefreshCcw)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
-            );
+            .when(busy, |row| row.child(Spinner::new().small()))
+            .child(refresh);
 
         let cache_rows = components::well(cx)
             .flex()
@@ -271,7 +286,7 @@ impl Render for StorageManagerView {
             }
         }
 
-        let mut root = v_flex().w(px(520.0)).max_w_full().gap(SPACE_3).child(header).child(cache_rows).child(
+        let mut root = v_flex().w_full().gap(SPACE_3).child(header).child(cache_rows).child(
             v_flex()
                 .gap(SPACE_1)
                 .child(

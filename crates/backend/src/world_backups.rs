@@ -25,10 +25,23 @@ impl BackendState {
         let Some(instance) = state.instances.get(id) else {
             return Err(Arc::from("Instance not found."));
         };
-        if require_stopped && (!instance.processes.is_empty() || !instance.closing_processes.is_empty()) {
+        if require_stopped && instance.is_running_or_launching() {
             return Err(Arc::from(busy_message));
         }
-        Ok((instance.root_path.clone(), instance.saves_path.clone()))
+        let saves = &instance.saves_path;
+        if **saves != *instance.root_path.join(".minecraft").join("saves") {
+            return Err(Arc::from("The saves folder is outside the instance's folder."));
+        }
+        // A sync group shares saves through a link to the synced store; back up and restore the store itself.
+        let is_link = std::fs::symlink_metadata(saves).is_ok_and(|meta| crate::storage::is_reparse_or_symlink(&meta));
+        let saves = if is_link {
+            let store = crate::syncing::synced_store(saves, &self.directories.synced_dir)
+                .ok_or_else(|| Arc::<str>::from("The saves folder links somewhere Aurora doesn't manage."))?;
+            Arc::from(store.as_path())
+        } else {
+            saves.clone()
+        };
+        Ok((instance.root_path.clone(), saves))
     }
 
     pub fn list_world_backups(&self, id: InstanceID, world_dir: &str) -> Result<Vec<WorldBackupSummary>, Arc<str>> {
@@ -44,6 +57,10 @@ impl BackendState {
         world_dir: &str,
         label: Option<&str>,
     ) -> Result<WorldBackupSummary, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, saves_path) =
             self.world_backup_paths(id, true, "Close Minecraft before creating a world backup.")?;
         let summary = aurora::world_backups::create_backup(&root_path, &saves_path, world_dir, label)
@@ -57,6 +74,10 @@ impl BackendState {
         world_dir: &str,
         backup_id: &str,
     ) -> Result<Option<WorldBackupSummary>, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, saves_path) =
             self.world_backup_paths(id, true, "Close Minecraft before restoring a world backup.")?;
         let pre_restore = aurora::world_backups::restore_backup(&root_path, &saves_path, world_dir, backup_id)
@@ -68,6 +89,10 @@ impl BackendState {
     }
 
     pub fn delete_world_backup(&self, id: InstanceID, world_dir: &str, backup_id: &str) -> Result<(), Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, _) = self.world_backup_paths(id, false, "")?;
         aurora::world_backups::delete_backup(&root_path, world_dir, backup_id)
             .map_err(|err| Arc::<str>::from(err.to_string()))

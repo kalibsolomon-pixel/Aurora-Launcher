@@ -5755,3 +5755,52 @@ en = "Display the mod loader (for example, Fabric or NeoForge) in Discord."
 en = "Show elapsed play time"
 [aurora.discord_show_elapsed_desc]
 en = "Display how long the current game session has been running in Discord."
+
+[aurora.screenshots_refresh]
+en = "Refresh screenshots"
+[aurora.screenshots_scan_error]
+en = "Could not load screenshots. ${error: &str}"
+[aurora.screenshots_open_error]
+en = "Could not open the screenshot. ${error: &str}"
+[aurora.screenshots_delete_error]
+en = "Could not delete the screenshot. ${error: &str}"
+[aurora.screenshots_invalid_location]
+en = "The screenshot folder is outside this instance."
+[aurora.screenshots_changed]
+en = "The screenshot changed. Refresh the gallery and try again."
+[aurora.launcher_no_response]
+en = "The launcher did not respond. Try again."
+[aurora.close_minecraft_first]
+en = "Close Minecraft before continuing."
+[aurora.disable_mods_confirm_title]
+en = "Disable mods?"
+[aurora.disable_mods_confirm_body]
+en = "These mods will be disabled: ${mods: &str}. You can turn them back on in Mods."
+[aurora.rollback_discard_confirm]
+en = "Delete the saved ${product: &str} backup? You will lose the option to roll back to ${version: &str}."
+[aurora.rollback_discard_done]
+en = "Rollback backup deleted."
+[aurora.aurora_status_loading]
+en = "Checking installed mods…"
+[aurora.rollback_discard_title]
+en = "Delete rollback backup?"
+[aurora.screenshots_preview_unavailable]
+en = "Preview unavailable"
+[aurora.screenshots_delete]
+en = "Delete screenshot"
+[aurora.world_backups_running]
+en = "Close Minecraft to create or restore a backup."
+
+[aurora.settings_request_failed]
+en = "Could not complete the request. Try again."
+[aurora.storage_refresh]
+en = "Refresh storage usage"
+[aurora.shortcut_applications]
+en = "Applications shortcut"
+[aurora.skins_zoom_in]
+en = "Zoom in"
+[aurora.skins_zoom_out]
+en = "Zoom out"
+
+[aurora.account_remove]
+en = "Remove account"

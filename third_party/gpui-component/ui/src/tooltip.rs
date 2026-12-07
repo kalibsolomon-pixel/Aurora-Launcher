@@ -151,7 +151,7 @@ impl Render for Tooltip {
                 .when(bevel, |this| {
                     this.child(crate::bevel::overlay(
                         crate::bevel::Bevel::Raised,
-                        crate::bevel::BAND_SM,
+                        crate::bevel::BAND_MD,
                     ))
                 }),
         )

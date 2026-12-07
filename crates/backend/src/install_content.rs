@@ -183,6 +183,22 @@ impl BackendState {
             }
         }
 
+        let state = self.clone();
+        if let Err(err) = tokio::task::spawn_blocking(move || state.commit_content_install(content, modal_action, files)).await {
+            log::error!("Content installation worker did not complete: {err}");
+        }
+    }
+
+    fn commit_content_install(
+        self: &Arc<Self>,
+        content: ContentInstall,
+        modal_action: ModalAction,
+        files: Vec<InstallFromContentLibrary>,
+    ) {
+        let Ok(_maintenance) = self.maintenance.try_acquire() else {
+            modal_action.set_finished_with_error("Another maintenance operation is active.".into());
+            return;
+        };
         let mut dot_minecraft_dir = None;
         let mut instance_running = false;
 
@@ -206,7 +222,7 @@ impl BackendState {
         if let bridge::install::InstallTarget::Instance(instance_id) = content.target {
             let mut instance_state = self.instance_state.write();
             if let Some(instance) = instance_state.instances.get_mut(instance_id) {
-                instance_running = !instance.processes.is_empty();
+                instance_running = instance.is_running_or_launching();
 
                 if instance.configuration.get().loader == Loader::Vanilla {
                     instance.configuration.modify(|config| {
@@ -221,6 +237,7 @@ impl BackendState {
             instance_lock_guard = Some(self.instance_state.write());
         }
 
+        drop(instance_lock_guard);
         let mut post_install_mods: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> = None;
 
         if let Some(dot_minecraft_dir) = dot_minecraft_dir {
@@ -274,11 +291,34 @@ impl BackendState {
             }
         }
 
-        drop(instance_lock_guard);
-
         if let Some((mods_dir, installed_mod_paths)) = post_install_mods {
             self.handle_post_install_aurora_conflicts(&mods_dir, &installed_mod_paths);
         }
+    }
+
+    pub(crate) async fn prepare_mod_dependency(
+        &self,
+        instance: bridge::instance::InstanceID,
+        minecraft: Ustr,
+        file: ContentInstallFile,
+        modal_action: &ModalAction,
+    ) -> Result<(Arc<Path>, std::path::PathBuf, [u8; 20]), String> {
+        let content = ContentInstall {
+            target: InstallTarget::Instance(instance),
+            loader: Loader::Fabric,
+            minecraft_version: minecraft,
+            files: Arc::new([]),
+        };
+        let install = self.install_into_content_library(&content, modal_action, &file, None, false)
+            .await
+            .map_err(|err| err.to_string())?;
+        let path = install.install_path
+            .as_deref()
+            .and_then(|path| path.strip_prefix("mods").ok())
+            .filter(|path| path.components().count() == 1)
+            .and_then(Path::file_name)
+            .ok_or("The Fabric API install path is invalid.")?;
+        Ok((install.from, path.into(), install.mod_summary.hash))
     }
 
     async fn install_into_content_library(
@@ -738,8 +778,13 @@ impl BackendState {
                     dependencies: Default::default(),
                 }
             },
-            ContentDownload::File { path: ref copy_path } => {
-                let title = format!("Copying {}", copy_path.file_name().unwrap().to_string_lossy());
+            ContentDownload::File { path: ref copy_path } | ContentDownload::VerifiedFile { path: ref copy_path, .. } => {
+                let expected_sha256 = match content_file.download {
+                    ContentDownload::VerifiedFile { sha256, .. } => Some(sha256),
+                    _ => None,
+                };
+                let filename = copy_path.file_name().ok_or(ContentInstallError::NoFilename)?;
+                let title = format!("Copying {}", filename.to_string_lossy());
                 let tracker = modal_action.push_tracker(title.into());
 
                 tracker.set_total(3);
@@ -748,16 +793,6 @@ impl BackendState {
 
                 tracker.set_count(1);
 
-                let mut hasher = Sha1::new();
-                hasher.update(&data);
-                let hash: [u8; 20] = hasher.finalize().into();
-
-                let hash_as_str = hex::encode(hash);
-
-                let hash_folder = self.directories.content_library_dir.join(&hash_as_str[..2]);
-                let _ = tokio::fs::create_dir_all(&hash_folder).await;
-                let mut path = hash_folder.join(hash_as_str);
-
                 let extension = match &content_file.path {
                     ContentInstallPath::Raw(path) => path.extension(),
                     ContentInstallPath::Safe(safe_path) => safe_path.extension().map(OsStr::new),
@@ -765,29 +800,28 @@ impl BackendState {
                     ContentInstallPath::Automatic => copy_path.extension(),
                 };
 
-                if let Some(extension) = extension {
-                    path.set_extension(extension);
-                }
+                let content_library = self.directories.content_library_dir.clone();
+                let mod_metadata_manager = self.mod_metadata_manager.clone();
+                let progress = tracker.clone();
+                let extension = extension.map(OsString::from);
+                let (path, mod_summary) = tokio::task::spawn_blocking(move || {
+                    if expected_sha256.is_some_and(|expected| <[u8; 32]>::from(sha2::Sha256::digest(&data)) != expected) {
+                        return Err(ContentInstallError::WrongHash);
+                    }
+                    let hash: [u8; 20] = Sha1::digest(&data).into();
+                    let hash_as_str = hex::encode(hash);
+                    let mut path = content_library.join(&hash_as_str[..2]).join(hash_as_str);
+                    if let Some(extension) = &extension {
+                        path.set_extension(extension);
+                    }
+                    progress.set_count(2);
 
-                let path: Arc<Path> = path.into();
+                    if !crate::fs::check_sha1_hash(&path, hash).unwrap_or(false) {
+                        crate::fs::write_safe(&path, &data)?;
+                    }
 
-                let mod_summary = {
-                    let path = path.clone();
-                    let mod_metadata_manager = self.mod_metadata_manager.clone();
-                    let tracker = tracker.clone();
-                    let extension = extension.map(OsString::from);
-                    tokio::task::spawn_blocking(move || {
-                        let valid_hash_on_disk = crate::fs::check_sha1_hash(&path, hash).unwrap_or(false);
-
-                        tracker.set_count(2);
-
-                        if !valid_hash_on_disk {
-                            std::fs::write(&path, &data)?;
-                        }
-
-                        std::io::Result::Ok(mod_metadata_manager.get_bytes(&data, extension.as_deref()))
-                    }).await.unwrap()?
-                };
+                    Ok::<_, ContentInstallError>((Arc::<Path>::from(path), mod_metadata_manager.get_bytes(&data, extension.as_deref())))
+                }).await.map_err(std::io::Error::other)??;
 
                 tracker.set_count(3);
 

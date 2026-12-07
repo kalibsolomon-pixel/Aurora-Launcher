@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::{checked_directory, checked_metadata, is_link};
+
 const MAX_SCAN_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,8 +86,15 @@ pub struct CrashDiagnosis {
     pub suggested_action: Option<CrashSuggestedAction>,
 }
 
-fn bounded(value: &str) -> String {
-    value.chars().filter(|c| !c.is_control()).take(160).collect()
+fn diagnostic_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.starts_with("WARN ")
+            && !line.starts_with("INFO ")
+            && !line
+                .split_once("]: ")
+                .is_some_and(|(prefix, _)| prefix.ends_with("/WARN") || prefix.ends_with("/INFO"))
+    })
 }
 
 fn tail_slice(output: &str) -> &str {
@@ -103,7 +112,7 @@ fn tail_slice(output: &str) -> &str {
 /// Classifies high-confidence fatal crash causes from one log or crash-report text.
 pub fn classify(output: &str, java_major: Option<u32>) -> CrashDiagnosis {
     let output = tail_slice(output);
-    for line in output.lines() {
+    for line in diagnostic_lines(output) {
         if let Some((_, rest)) = line.split_once("Multiple overrides for option '") {
             if !line.contains("Exception") && !line.contains("ERROR") {
                 continue;
@@ -119,8 +128,14 @@ pub fn classify(output: &str, java_major: Option<u32>) -> CrashDiagnosis {
                     .take(8)
                     .map(str::to_owned)
                     .collect();
-                if ids.len() >= 2 {
-                    let option_clean = bounded(option);
+                if ids.len() >= 2
+                    && !option.is_empty()
+                    && option.len() <= 160
+                    && option
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'))
+                {
+                    let option_clean = option.to_owned();
                     return CrashDiagnosis {
                         category: CrashCategory::ModConfigurationConflict,
                         title: CrashCategory::ModConfigurationConflict.title().into(),
@@ -167,11 +182,7 @@ pub fn classify(output: &str, java_major: Option<u32>) -> CrashDiagnosis {
                 suggested_action: Some(CrashSuggestedAction::OpenMods),
             };
         }
-        if line.contains("Missing or unsupported mandatory dependencies:")
-            || line.contains("net.minecraftforge.fml.ModLoadingException")
-            || line.contains("net.neoforged.fml.ModLoadingException")
-            || line.contains("Mod File Failure")
-        {
+        if line.contains("Missing or unsupported mandatory dependencies:") {
             return CrashDiagnosis {
                 category: CrashCategory::ForgeDependencyResolution,
                 title: CrashCategory::ForgeDependencyResolution.title().into(),
@@ -210,10 +221,11 @@ pub fn classify(output: &str, java_major: Option<u32>) -> CrashDiagnosis {
         }
     }
 
-    if output.contains("MixinApplyError:")
-        || output.contains("MixinInitialisationError:")
-        || output.contains("MixinTransformerError:")
-    {
+    if diagnostic_lines(output).any(|line| {
+        line.contains("MixinApplyError:")
+            || line.contains("MixinInitialisationError:")
+            || line.contains("MixinTransformerError:")
+    }) {
         return CrashDiagnosis {
             category: CrashCategory::MixinInitialization,
             title: CrashCategory::MixinInitialization.title().into(),
@@ -238,7 +250,7 @@ pub fn classify(output: &str, java_major: Option<u32>) -> CrashDiagnosis {
 
 /// Diagnoses a crash from the latest log and newest crash report (if any).
 pub fn diagnose(output: &str, crash_report: &str, java_major: Option<u32>) -> CrashDiagnosis {
-    for text in [output, crash_report] {
+    for text in [crash_report, output].map(tail_slice) {
         let known = classify(text, java_major);
         if known.category != CrashCategory::UnknownCrash {
             return known;
@@ -287,7 +299,15 @@ pub fn diagnose(output: &str, crash_report: &str, java_major: Option<u32>) -> Cr
                 None,
             ),
         ] {
-            if text.contains(pattern) {
+            let found = if pattern.ends_with(".dll") {
+                diagnostic_lines(text)
+                    .skip_while(|line| !line.trim_start().starts_with("# Problematic frame:"))
+                    .nth(1)
+                    .is_some_and(|line| line.to_ascii_lowercase().contains(pattern))
+            } else {
+                diagnostic_lines(text).any(|line| line.contains(pattern))
+            };
+            if found {
                 return CrashDiagnosis {
                     category,
                     title: category.title().into(),
@@ -312,6 +332,13 @@ pub fn diagnose(output: &str, crash_report: &str, java_major: Option<u32>) -> Cr
 
 /// Reads up to the last `max_bytes` of a UTF-8/lossy text file without loading oversized logs into memory.
 pub fn read_bounded_tail(path: &Path, max_bytes: usize) -> String {
+    let max_bytes = max_bytes.min(MAX_SCAN_BYTES);
+    let Ok(Some(meta)) = checked_metadata(path) else {
+        return String::new();
+    };
+    if !meta.is_file() {
+        return String::new();
+    }
     let Ok(mut file) = File::open(path) else {
         return String::new();
     };
@@ -319,25 +346,29 @@ pub fn read_bounded_tail(path: &Path, max_bytes: usize) -> String {
         return String::new();
     };
     let len = meta.len();
-    if len > max_bytes as u64 {
-        let _ = file.seek(SeekFrom::End(-(max_bytes as i64)));
+    if len > max_bytes as u64 && file.seek(SeekFrom::End(-(max_bytes as i64))).is_err() {
+        return String::new();
     }
     let mut bytes = Vec::with_capacity((len.min(max_bytes as u64)) as usize);
-    let _ = file.take(max_bytes as u64).read_to_end(&mut bytes);
+    if file.take(max_bytes as u64).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Finds the newest crash report (`crash-*.txt`) under `<dot_minecraft>/crash-reports`.
-pub fn newest_crash_report(dot_minecraft: &Path) -> Option<PathBuf> {
-    let dir = dot_minecraft.join("crash-reports");
-    let entries = std::fs::read_dir(&dir).ok()?;
+/// Finds the newest crash report (`crash-*.txt`) in the given crash reports directory.
+pub fn newest_crash_report(crash_dir: &Path) -> Option<PathBuf> {
+    if !checked_directory(crash_dir).ok()? {
+        return None;
+    }
+    let entries = std::fs::read_dir(crash_dir).ok()?;
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.is_file() || meta.file_type().is_symlink() {
+        if !meta.is_file() || is_link(&meta) {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -392,5 +423,31 @@ mod tests {
         let result = classify(&output, Some(21));
         assert_eq!(result.category, CrashCategory::ModConfigurationConflict);
         assert_eq!(result.implicated_mod_ids, vec!["chloride", "cubes-without-borders"]);
+    }
+
+    #[test]
+    fn does_not_infer_a_crash_from_driver_inventory_or_old_log_text() {
+        assert_eq!(diagnose("Loaded nvoglv64.dll", "", None).category, CrashCategory::NoKnownProblem);
+        assert_eq!(
+            diagnose("DEBUG loading mods", "# Problematic frame:\n# C  [nvoglv64.dll+0x1]", None).category,
+            CrashCategory::GraphicsDriver
+        );
+        assert_eq!(
+            diagnose("ERROR MixinApplyError: failed", "java.lang.OutOfMemoryError: heap space", None).category,
+            CrashCategory::OutOfMemory
+        );
+        let log = format!("java.lang.OutOfMemoryError: heap space\n{}", "x".repeat(MAX_SCAN_BYTES));
+        assert_eq!(diagnose(&log, "", None).category, CrashCategory::NoKnownProblem);
+    }
+
+    #[test]
+    fn searches_the_reports_directory_directly() {
+        let root = crate::download::tests::temp_dir("crash-reports");
+        let reports = root.join("crash-reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        let report = reports.join("crash-2026-12-07.txt");
+        std::fs::write(&report, b"test report").unwrap();
+        assert_eq!(newest_crash_report(&reports), Some(report));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

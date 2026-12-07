@@ -23,6 +23,10 @@ const MAX_GZIP_READ_BYTES: usize = 16 * 1024 * 1024;
 const CRASH_REPORT_FRESHNESS_WINDOW: Duration = Duration::from_secs(300);
 
 fn read_log_tail(path: &Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || crate::storage::is_reparse_or_symlink(&metadata) {
+        return None;
+    }
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     let head = reader.fill_buf().ok()?;
@@ -108,7 +112,7 @@ fn to_bridge_diagnosis(diagnosis: CrashDiagnosis, crash_report_path: Option<Path
 pub(crate) fn diagnose_from_paths(
     dot_minecraft: &Path,
     log_path: Option<&Path>,
-    exit_code: Option<i32>,
+    unexpected_exit: Option<Option<i32>>,
 ) -> Option<CrashDiagnosisSummary> {
     let logs_dir = dot_minecraft.join("logs");
     let crash_dir = dot_minecraft.join("crash-reports");
@@ -155,18 +159,19 @@ pub(crate) fn diagnose_from_paths(
         },
     }
 
-    if log_text.is_empty() && crash_text.is_none() && exit_code.is_none() {
+    if log_text.is_empty() && crash_text.is_none() && unexpected_exit.is_none() {
         return None;
     }
 
     let mut diagnosis = aurora::crash::diagnose(&log_text, crash_text.as_deref().unwrap_or(""), None);
-    if let Some(code) = exit_code
+    if let Some(code) = unexpected_exit
         && diagnosis.category == CrashCategory::NoKnownProblem
     {
         diagnosis.category = CrashCategory::UnknownCrash;
         diagnosis.title = CrashCategory::UnknownCrash.title().into();
+        let reason = code.map_or_else(String::new, |code| format!(" (exit code {code})"));
         diagnosis.message = format!(
-            "Minecraft exited unexpectedly (exit code {code}). Review the latest log or run Mod Bisect to isolate a crashing mod."
+            "Minecraft exited unexpectedly{reason}. Review the latest log or run Mod Bisect to isolate a crashing mod."
         );
         diagnosis.suggested_action = Some(CrashSuggestedAction::StartModBisect);
     }
@@ -209,7 +214,7 @@ impl BackendState {
         let Some(instance) = state.instances.get(id) else {
             return Err(Arc::from("Instance not found."));
         };
-        if require_stopped && (!instance.processes.is_empty() || !instance.closing_processes.is_empty()) {
+        if require_stopped && instance.is_running_or_launching() {
             return Err(Arc::from("Close Minecraft before changing Mod Bisect."));
         }
         Ok((instance.root_path.clone(), instance.dot_minecraft_path.join("mods")))
@@ -222,6 +227,10 @@ impl BackendState {
     }
 
     pub fn start_mod_bisect(self: &Arc<Self>, id: InstanceID) -> Result<BisectState, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, mods_dir) = self.bisect_paths_checked(id, true)?;
         let session = aurora::bisect::start(&root_path, &mods_dir).map_err(|e| Arc::<str>::from(e.to_string()))?;
         tokio::task::spawn(Instance::load_content(self.clone(), id, ContentFolder::Mods));
@@ -229,6 +238,10 @@ impl BackendState {
     }
 
     pub fn record_mod_bisect_outcome(self: &Arc<Self>, id: InstanceID, crashed: bool) -> Result<BisectState, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, mods_dir) = self.bisect_paths_checked(id, true)?;
         let session = aurora::bisect::record_outcome(&root_path, &mods_dir, crashed)
             .map_err(|e| Arc::<str>::from(e.to_string()))?;
@@ -237,6 +250,10 @@ impl BackendState {
     }
 
     pub fn undo_mod_bisect(self: &Arc<Self>, id: InstanceID) -> Result<BisectState, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, mods_dir) = self.bisect_paths_checked(id, true)?;
         let session = aurora::bisect::undo(&root_path, &mods_dir).map_err(|e| Arc::<str>::from(e.to_string()))?;
         tokio::task::spawn(Instance::load_content(self.clone(), id, ContentFolder::Mods));
@@ -244,6 +261,10 @@ impl BackendState {
     }
 
     pub fn finish_mod_bisect(self: &Arc<Self>, id: InstanceID, keep_culprit_disabled: bool) -> Result<(), Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, mods_dir) = self.bisect_paths_checked(id, true)?;
         aurora::bisect::finish(&root_path, &mods_dir, keep_culprit_disabled)
             .map_err(|e| Arc::<str>::from(e.to_string()))?;
@@ -276,7 +297,7 @@ mod tests {
         let latest = logs.join("latest.log");
         std::fs::write(&latest, "[main/ERROR]: java.lang.OutOfMemoryError: Java heap space\n").unwrap();
 
-        let diag = diagnose_from_paths(&root, None, Some(1)).unwrap();
+        let diag = diagnose_from_paths(&root, None, Some(Some(1))).unwrap();
         assert_eq!(diag.category.as_ref(), "outOfMemory");
         assert!(diag.is_known_cause);
         assert_eq!(diag.suggested_action, Some(CrashDiagnosisAction::OpenSettings));

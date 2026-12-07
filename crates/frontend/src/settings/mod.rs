@@ -453,8 +453,14 @@ impl SettingsRoot {
 
                             (func)(backend_config, window, cx)
                         },
-                        SettingItemWidget::Any(func) => {
-                            (func)(window, cx)
+                        SettingItemWidget::Any(func) => (func)(window, cx),
+                        SettingItemWidget::FullWidth(func) => {
+                            item_elements.push(
+                                v_flex().gap(SPACE_2).w_full()
+                                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child((item.description)()))
+                                    .child((func)(window, cx)),
+                            );
+                            continue;
                         },
                     };
 
@@ -528,6 +534,7 @@ enum SettingItemWidget {
     },
     Backend(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
     Any(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
+    FullWidth(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
 }
 
 struct SettingItem {
@@ -834,7 +841,7 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
             appearance::create_page(data, window, cx),
             java::create_page(),
             network::create_page(),
-            storage::create_page(data, window, cx),
+            storage::create_page(data, cx),
         ].into_boxed_slice(),
         selected_page: Some(0),
         selected_group: None,

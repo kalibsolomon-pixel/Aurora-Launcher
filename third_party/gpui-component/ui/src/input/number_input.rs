@@ -111,6 +111,7 @@ impl Styled for NumberInput {
 impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
+        let bevel = crate::bevel::enabled(cx);
         let (bg, _) = input_style(self.disabled, cx);
         let border_color = if self.disabled {
             cx.theme().input.opacity(0.5)
@@ -146,6 +147,7 @@ impl RenderOnce for NumberInput {
                     .h_full()
                     .map(|this| match button_size {
                         Size::XSmall | Size::Small => this.min_w_6(),
+                        Size::Medium if bevel => this.min_w_7(),
                         Size::Medium | Size::Large => this.min_w_8(),
                         Size::Size(size) => this.min_w(size),
                     })
@@ -159,6 +161,7 @@ impl RenderOnce for NumberInput {
                     .appearance(false)
                     .with_size(button_size)
                     .h_full()
+                    .when(bevel, |this| this.px_1().py_0())
                     .disabled(self.disabled)
                     .gap_0()
                     .rounded_none()
@@ -177,6 +180,7 @@ impl RenderOnce for NumberInput {
                     .h_full()
                     .map(|this| match button_size {
                         Size::XSmall | Size::Small => this.min_w_6(),
+                        Size::Medium if bevel => this.min_w_7(),
                         Size::Medium | Size::Large => this.min_w_8(),
                         Size::Size(size) => this.min_w(size),
                     })
@@ -188,16 +192,15 @@ impl RenderOnce for NumberInput {
         // The visual frame wraps the complete spinbutton. BaseNumberInput routes
         // application children into its text slot, so putting the ring on that
         // element would incorrectly surround only the editable middle region.
-        let bevel = crate::bevel::enabled(cx);
         div()
             .relative()
             .flex_1()
-            .input_h(self.size)
+            .when_else(bevel && self.size == Size::Medium, |this| this.h_7(), |this| this.input_h(self.size))
             .rounded(cx.theme().radius)
             .when(self.appearance, |this| {
                 this.bg(bg)
                     .when(!bevel, |this| this.border_1().border_color(border_color))
-                    .when(focused, |this| {
+                    .when(focused && !bevel, |this| {
                         this.border_1().border_color(cx.theme().ring)
                     })
             })

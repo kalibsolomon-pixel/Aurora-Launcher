@@ -9,106 +9,28 @@ use rand::RngCore;
 
 use crate::directories::LauncherDirectories;
 
+const AURORA_REPOSITORY_URL: &str = "https://github.com/kalibsolomon-pixel/Aurora-Launcher";
+
 pub async fn check_for_updates(http_client: reqwest::Client, send: FrontendHandle) {
     if option_env!("PANDORA_UPDATE_PUBKEY").is_none() {
         return;
     }
-
-    let Some(version) = option_env!("PANDORA_RELEASE_VERSION") else {
-        log::warn!("Skipping update check because PANDORA_RELEASE_VERSION isn't set");
-
-        #[cfg(not(debug_assertions))] // Don't show error in non-release builds
-        send.send_warning("Unable to check for updates, missing PANDORA_RELEASE_VERSION");
-        return;
-    };
-
-    let Some(repository_url) = option_env!("GITHUB_REPOSITORY_URL") else {
-        log::warn!("Skipping update check because GITHUB_REPOSITORY_URL isn't set");
-
-        #[cfg(not(debug_assertions))] // Don't show error in non-release builds
-        send.send_warning("Unable to check for updates, missing GITHUB_REPOSITORY_URL");
-        return;
-    };
-
-    let current_version = schema::forge::VersionFragment::string_to_parts(version);
-
-    let url = format!("{repository_url}/releases/latest/download/update_manifest_{}.json", std::env::consts::OS);
-    let response = http_client.get(url).send().await;
-
-    let response = match response {
-        Ok(response) => response,
+    match check_for_updates_manual(http_client).await {
+        Ok(Some(update)) => send.send(MessageToFrontend::UpdateAvailable { update }),
+        Ok(None) => {},
         Err(err) => {
-            log::error!("Error while requesting update manifest: {}", err);
-            send.send_error("Unable to fetch Aurora Launcher update manifest, see logs for more details");
-            return;
+            log::warn!("Aurora Launcher update check failed: {err}");
+            #[cfg(not(debug_assertions))]
+            send.send_warning(err);
         },
-    };
-
-    if response.status() != StatusCode::OK {
-        send.send_error(format!("Unable to fetch Aurora Launcher update manifest, non-200 status code: {}", response.status()));
-        return;
     }
-
-    let manifest_bytes = match response.bytes().await {
-        Ok(manifest_bytes) => manifest_bytes,
-        Err(err) => {
-            log::error!("Error while downloading update manifest: {}", err);
-            send.send_error("Unable to download Aurora Launcher update manifest, see logs for more details");
-            return;
-        },
-    };
-
-    let manifest = match serde_json::from_slice::<UpdateManifest>(&manifest_bytes) {
-        Ok(manifest) => manifest,
-        Err(err) => {
-            log::error!("Error while parsing update manifest: {}", err);
-            send.send_error("Unable to parse update manifest, see logs for more details");
-            return;
-        },
-    };
-
-    let update_version = schema::forge::VersionFragment::string_to_parts(&manifest.version);
-
-    if current_version >= update_version {
-        log::info!("Aurora Launcher is up-to-date");
-        return;
-    }
-
-    let exes = if let Some(universal) = manifest.downloads.archs.get("universal") {
-        universal
-    } else if let Some(exes) = manifest.downloads.archs.get(std::env::consts::ARCH) {
-        exes
-    } else {
-        log::warn!("Unable to update, can't find arch \"{}\" in {:?}", std::env::consts::ARCH, manifest.downloads.archs.keys());
-        return;
-    };
-
-    let Some(install_type) = determine_update_install_type() else {
-        log::warn!("Unable to update, can't determine installation type");
-        return;
-    };
-
-    let install_type_key = install_type.key();
-    let Some(executable) = exes.exes.get(install_type_key) else {
-        log::warn!("Unable to update, installation type \"{}\" not in {:?}", install_type_key, exes.exes.keys());
-        return;
-    };
-
-    send.send(MessageToFrontend::UpdateAvailable {
-        update: UpdatePrompt {
-            old_version: version.into(),
-            new_version: manifest.version.clone(),
-            install_type,
-            exe: executable.clone(),
-        }
-    });
 }
 
 /// Explicit user-triggered update check returning either an available `UpdatePrompt`, `None` when up to date,
 /// or a human-readable error message.
 pub async fn check_for_updates_manual(http_client: reqwest::Client) -> Result<Option<UpdatePrompt>, String> {
     if option_env!("PANDORA_UPDATE_PUBKEY").is_none() {
-        return Err("Automatic launcher updates are disabled in development builds.".into());
+        return Err("Launcher updates require a configured release signing key.".into());
     }
     let Some(version) = option_env!("PANDORA_RELEASE_VERSION") else {
         return Err("Unable to check for updates: build release version is not configured.".into());
@@ -117,8 +39,11 @@ pub async fn check_for_updates_manual(http_client: reqwest::Client) -> Result<Op
         return Err("Unable to check for updates: release repository URL is not configured.".into());
     };
 
+    if !repository_url.trim_end_matches('/').eq_ignore_ascii_case(AURORA_REPOSITORY_URL) {
+        return Err("Launcher updates require the official Aurora Launcher repository.".into());
+    }
     let current_version = schema::forge::VersionFragment::string_to_parts(version);
-    let url = format!("{repository_url}/releases/latest/download/update_manifest_{}.json", std::env::consts::OS);
+    let url = format!("{AURORA_REPOSITORY_URL}/releases/latest/download/update_manifest_{}.json", std::env::consts::OS);
     let response = http_client
         .get(url)
         .send()
@@ -200,7 +125,7 @@ fn determine_macos_app_path(current_exe: &Path) -> Option<&Path> {
 }
 
 pub async fn install_update(http_client: reqwest::Client, dirs: Arc<LauncherDirectories>, send: FrontendHandle, update: UpdatePrompt, modal_action: ModalAction) {
-    if let Err(error) = install_update_inner(http_client, &dirs, send.clone(), update, modal_action.clone()).await {
+    if let Err(error) = install_update_inner(http_client, dirs, send.clone(), update, modal_action.clone()).await {
         modal_action.set_finished_with_error(error);
     }
 
@@ -208,7 +133,7 @@ pub async fn install_update(http_client: reqwest::Client, dirs: Arc<LauncherDire
     send.send(MessageToFrontend::Refresh);
 }
 
-async fn install_update_inner(http_client: reqwest::Client, dirs: &LauncherDirectories, send: FrontendHandle, update: UpdatePrompt, modal_action: ModalAction) -> Result<(), Arc<str>> {
+async fn install_update_inner(http_client: reqwest::Client, dirs: Arc<LauncherDirectories>, send: FrontendHandle, update: UpdatePrompt, modal_action: ModalAction) -> Result<(), Arc<str>> {
     let title = format!("Downloading Aurora Launcher {}", update.new_version);
     let tracker = modal_action.push_tracker(title.into());
 
@@ -241,33 +166,34 @@ async fn install_update_inner(http_client: reqwest::Client, dirs: &LauncherDirec
         tracker.add_count(item.len());
     }
 
-    let mut hasher = Sha1::new();
-    hasher.update(&bytes);
-    let actual_hash = hasher.finalize();
+    tokio::task::spawn_blocking(move || {
+        validate_and_install_update(bytes, expected_hash, update, &dirs)
+    }).await.map_err(|err| format!("Launcher update worker failed: {err}"))??;
+    send.send_success("Aurora Launcher update successful. Restart to apply changes");
+    Ok(())
+}
 
-    if expected_hash != *actual_hash {
+fn validate_and_install_update(
+    bytes: Vec<u8>,
+    expected_hash: [u8; 20],
+    update: UpdatePrompt,
+    dirs: &LauncherDirectories,
+) -> Result<(), String> {
+    if <[u8; 20]>::from(Sha1::digest(&bytes)) != expected_hash {
         return Err("Hash of downloaded file does not match".into());
     }
 
-    let Some(pubkey) = option_env!("PANDORA_UPDATE_PUBKEY") else {
-        return Err("Unable to update, missing PANDORA_UPDATE_PUBKEY at compile time".into());
-    };
-
-    let pubkey = base64::engine::general_purpose::STANDARD.decode(pubkey).unwrap();
-    let sig = base64::engine::general_purpose::STANDARD.decode(&*update.exe.sig).unwrap();
-
-    let pk = minisign_verify::PublicKey::decode(std::str::from_utf8(&pubkey).unwrap()).unwrap();
-    let signature = minisign_verify::Signature::decode(std::str::from_utf8(&sig).unwrap()).unwrap();
-
-    match pk.verify(&bytes, &signature, false) {
-        Err(minisign_verify::Error::InvalidSignature) => {
-            return Err("Invalid signature, file was not properly signed".into());
-        },
-        Err(err) => {
-            return Err(format!("Error while validating signature: {:?}", err).into());
-        },
-        Ok(_) => {}
-    }
+    let pubkey = option_env!("PANDORA_UPDATE_PUBKEY")
+        .ok_or("Unable to update without a configured launcher signing key.")?;
+    let engine = base64::engine::general_purpose::STANDARD;
+    let pubkey = engine.decode(pubkey).map_err(|_| "The launcher signing key is malformed.")?;
+    let sig = engine.decode(&*update.exe.sig).map_err(|_| "The update signature is malformed.")?;
+    let pk = std::str::from_utf8(&pubkey).ok().and_then(|key| minisign_verify::PublicKey::decode(key).ok())
+        .ok_or("The launcher signing key is malformed.")?;
+    let signature = std::str::from_utf8(&sig).ok().and_then(|sig| minisign_verify::Signature::decode(sig).ok())
+        .ok_or("The update signature is malformed.")?;
+    pk.verify(&bytes, &signature, false)
+        .map_err(|err| format!("Could not validate the launcher update signature: {err}"))?;
 
     match update.install_type {
         UpdateInstallType::AppImage(appimage) => {
@@ -317,12 +243,10 @@ async fn install_update_inner(http_client: reqwest::Client, dirs: &LauncherDirec
             _ = std::fs::remove_dir_all(temp_extract);
 
             if let Err(err) = result {
-                return Err(err);
+                return Err(err.to_string());
             }
         },
     }
-
-    send.send_success("Aurora Launcher update successful. Restart to apply changes");
 
     Ok(())
 }

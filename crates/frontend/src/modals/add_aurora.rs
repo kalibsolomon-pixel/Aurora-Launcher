@@ -11,11 +11,12 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable, WindowExt,
+    ActiveTheme, Disableable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     dialog::Dialog,
     h_flex,
     notification::{Notification, NotificationType},
+    scroll::ScrollableElement,
     spinner::Spinner,
     v_flex,
 };
@@ -26,7 +27,12 @@ use crate::{
         tokens::{SPACE_1, SPACE_2, SPACE_3},
     },
     component::error_alert::ErrorAlert,
+    readiness::push_action_error,
+    root,
 };
+
+const RELEASE_NOTES_HEIGHT: Rems = rems(11.25);
+const CONFLICT_LIST_HEIGHT: Rems = rems(14.0);
 
 fn product_name(product: AuroraProduct) -> &'static str {
     match product {
@@ -35,7 +41,7 @@ fn product_name(product: AuroraProduct) -> &'static str {
     }
 }
 
-fn join_conflict_names(conflicts: &[AuroraModConflict]) -> String {
+pub(super) fn join_conflict_names(conflicts: &[AuroraModConflict]) -> String {
     let mut names = Vec::new();
     for conflict in conflicts {
         if !names.iter().any(|existing: &String| existing == conflict.display_name.as_ref()) {
@@ -54,6 +60,10 @@ pub fn start_add_aurora_product(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !root::instance_is_stopped(instance_id, cx) {
+        push_action_error(t::aurora::close_minecraft_first(), window, cx);
+        return;
+    }
     let modal_action = ModalAction::default();
     backend_handle.send(MessageToBackend::AddAuroraProduct {
         id: instance_id,
@@ -123,10 +133,12 @@ impl AddAuroraModalState {
                 },
                 Ok(Err(error)) => {
                     this.state = PreviewState::Error(SharedString::from(error.to_string()));
+                    push_action_error(error.to_string(), window, cx);
                     cx.notify();
                 },
                 Err(_) => {
-                    this.state = PreviewState::Error("The backend did not respond.".into());
+                    this.state = PreviewState::Error(t::aurora::launcher_no_response().into());
+                    push_action_error(t::aurora::launcher_no_response(), window, cx);
                     cx.notify();
                 },
             });
@@ -176,7 +188,14 @@ impl AddAuroraModalState {
                 let allow_keep = self.product == AuroraProduct::Ephemera
                     && !preview.conflicts.iter().any(|conflict| conflict.is_declared_break);
 
-                let mut list = components::well(cx).flex().flex_col().p(SPACE_2).gap(SPACE_2);
+                let mut list = components::well(cx)
+                    .id("aurora-conflict-list")
+                    .flex()
+                    .flex_col()
+                    .p(SPACE_2)
+                    .gap(SPACE_2)
+                    .max_h(CONFLICT_LIST_HEIGHT)
+                    .overflow_y_scrollbar();
                 for (index, conflict) in preview.conflicts.iter().enumerate() {
                     if index > 0 {
                         list = list.child(components::groove());
@@ -187,6 +206,7 @@ impl AddAuroraModalState {
                             .child(
                                 h_flex()
                                     .gap(SPACE_2)
+                                    .flex_wrap()
                                     .items_center()
                                     .child(
                                         div()
@@ -288,6 +308,10 @@ pub fn open_add_aurora_product(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !root::instance_is_stopped(instance_id, cx) {
+        push_action_error(t::aurora::close_minecraft_first(), window, cx);
+        return;
+    }
     let state = cx.new(|cx| AddAuroraModalState::new(instance_id, product, backend_handle, window, cx));
     window.open_dialog(cx, move |modal, window, cx| {
         cx.update_entity(&state, |state, cx| state.render(modal, window, cx))
@@ -303,6 +327,10 @@ pub fn open_enable_ephemera_conflict_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !root::instance_is_stopped(instance_id, cx) {
+        push_action_error(t::aurora::close_minecraft_first(), window, cx);
+        return;
+    }
     let names = join_conflict_names(&conflicts);
     let conflict_files: Vec<Arc<str>> = conflicts.into_iter().map(|c| c.file_name).collect();
     window.open_dialog(cx, move |dialog, _, _| {
@@ -340,16 +368,12 @@ pub fn open_enable_ephemera_conflict_dialog(
                             .primary()
                             .label(t::aurora::disable_and_enable_ephemera())
                             .on_click(move |_, window, cx| {
-                                backend_disable.send(MessageToBackend::SetModsEnabledByFilename {
-                                    id: instance_id,
-                                    file_names: conflict_files.clone(),
-                                    enabled: false,
-                                });
-                                backend_disable.send(MessageToBackend::SetModsEnabledByFilename {
-                                    id: instance_id,
-                                    file_names: vec![ephemera_disable.clone()],
-                                    enabled: true,
-                                });
+                                let changes = conflict_files
+                                    .iter()
+                                    .map(|name| (name.clone(), false))
+                                    .chain([(ephemera_disable.clone(), true)])
+                                    .collect();
+                                backend_disable.send(MessageToBackend::SetModsEnabled { id: instance_id, changes });
                                 window.close_dialog(cx);
                             }),
                     ),
@@ -357,126 +381,140 @@ pub fn open_enable_ephemera_conflict_dialog(
     });
 }
 
-/// Renders compact inline warning banners for any active Ephemera renderer conflicts or Aurora Client `breaks`
-/// conflicts, with one-click disable actions.
+fn confirm_disable_mods(
+    instance_id: InstanceID,
+    names: &str,
+    file_names: Vec<Arc<str>>,
+    backend: BackendHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let message = t::aurora::disable_mods_confirm_body(names);
+    confirm_action(
+        t::aurora::disable_mods_confirm_title(),
+        message,
+        t::aurora::disable_conflicting(),
+        move |window, cx| {
+            if !root::instance_is_stopped(instance_id, cx) {
+                push_action_error(t::aurora::close_minecraft_first(), window, cx);
+                return;
+            }
+            backend.send(MessageToBackend::SetModsEnabledByFilename {
+                id: instance_id,
+                file_names: file_names.clone(),
+                enabled: false,
+            });
+        },
+        window,
+        cx,
+    );
+}
+
+pub(crate) fn confirm_action(
+    title: &'static str,
+    message: impl Into<SharedString>,
+    label: &'static str,
+    on_confirm: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let message = message.into();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let on_confirm = on_confirm.clone();
+        dialog.title(title).child(div().text_sm().child(message.clone())).footer(
+            h_flex()
+                .w_full()
+                .gap(SPACE_2)
+                .justify_end()
+                .child(
+                    Button::new("cancel")
+                        .label(t::common::cancel())
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(Button::new("confirm").danger().label(label).on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    on_confirm(window, cx);
+                })),
+        )
+    });
+}
+
+/// Renders the detected conflicts and their available resolutions.
 pub fn render_conflict_banners(
     instance_id: InstanceID,
     status: &AuroraInstanceStatus,
     backend_handle: &BackendHandle,
+    disabled: bool,
     cx: &App,
 ) -> Option<AnyElement> {
     if status.active_ephemera_conflicts.is_empty() && status.active_client_breaks.is_empty() {
         return None;
     }
 
-    let warning_color = cx.theme().warning;
+    let warning = cx.theme().warning;
     let muted = cx.theme().muted_foreground;
     let mut stack = v_flex().gap(SPACE_2).w_full();
+    for (id, conflicts) in [
+        ("ephemera", &status.active_ephemera_conflicts),
+        ("aurora-client", &status.active_client_breaks),
+    ] {
+        if conflicts.is_empty() {
+            continue;
+        }
+        let names = join_conflict_names(conflicts);
+        let text = if id == "ephemera" {
+            t::aurora::active_ephemera_conflict(&names)
+        } else {
+            t::aurora::active_client_breaks(&names)
+        };
+        let file_names: Vec<_> = conflicts.iter().map(|conflict| conflict.file_name.clone()).collect();
+        let backend = backend_handle.clone();
+        let mut content = components::well(cx)
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .p(SPACE_2)
+            .child(div().text_sm().text_color(warning).child(text));
+        if id == "aurora-client" {
+            let detail = conflicts.iter().map(|conflict| conflict.reason.as_ref()).collect::<Vec<_>>().join(". ");
+            content = content.child(div().text_xs().text_color(muted).child(detail));
+        }
 
-    if !status.active_ephemera_conflicts.is_empty() {
-        let names = join_conflict_names(&status.active_ephemera_conflicts);
-        let conflict_files: Vec<Arc<str>> =
-            status.active_ephemera_conflicts.iter().map(|c| c.file_name.clone()).collect();
-        let ephemera_file = status.ephemera_installed.as_ref().filter(|m| m.enabled).map(|m| m.file_name.clone());
-
-        let mut actions = h_flex().gap(SPACE_2).flex_none().child(
-            Button::new("disable_ephemera_conflicts")
+        let mut actions = h_flex().flex_wrap().gap(SPACE_2).child(
+            Button::new(SharedString::from(format!("disable-conflicts-{id}")))
                 .small()
                 .compact()
-                .primary()
                 .label(t::aurora::disable_conflicting())
-                .on_click({
-                    let backend = backend_handle.clone();
-                    move |_, _, _| {
-                        backend.send(MessageToBackend::SetModsEnabledByFilename {
-                            id: instance_id,
-                            file_names: conflict_files.clone(),
-                            enabled: false,
-                        });
-                    }
+                .disabled(disabled)
+                .on_click(move |_, window, cx| {
+                    confirm_disable_mods(instance_id, &names, file_names.clone(), backend.clone(), window, cx);
                 }),
         );
-        if let Some(ephemera_file) = ephemera_file {
+        if id == "ephemera"
+            && let Some(ephemera) = status.ephemera_installed.as_ref().filter(|entry| entry.enabled)
+        {
+            let file_name = ephemera.file_name.clone();
+            let backend = backend_handle.clone();
             actions = actions.child(
                 Button::new("disable_ephemera")
                     .small()
                     .compact()
                     .label(t::aurora::disable_ephemera())
-                    .on_click({
-                        let backend = backend_handle.clone();
-                        move |_, _, _| {
-                            backend.send(MessageToBackend::SetModsEnabledByFilename {
-                                id: instance_id,
-                                file_names: vec![ephemera_file.clone()],
-                                enabled: false,
-                            });
-                        }
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        confirm_disable_mods(
+                            instance_id,
+                            t::aurora::ephemera_name(),
+                            vec![file_name.clone()],
+                            backend.clone(),
+                            window,
+                            cx,
+                        );
                     }),
             );
         }
-
-        stack = stack.child(
-            h_flex()
-                .w_full()
-                .px(SPACE_3)
-                .py(SPACE_2)
-                .gap(SPACE_2)
-                .items_center()
-                .border_1()
-                .border_color(warning_color.opacity(0.6))
-                .bg(warning_color.opacity(0.10))
-                .child(div().flex_1().text_sm().child(t::aurora::active_ephemera_conflict(&names)))
-                .child(actions),
-        );
+        stack = stack.child(content.child(actions));
     }
-
-    if !status.active_client_breaks.is_empty() {
-        let names = join_conflict_names(&status.active_client_breaks);
-        let detail = status
-            .active_client_breaks
-            .iter()
-            .map(|c| c.reason.as_ref())
-            .collect::<Vec<_>>()
-            .join("; ");
-        let conflict_files: Vec<Arc<str>> = status.active_client_breaks.iter().map(|c| c.file_name.clone()).collect();
-
-        stack = stack.child(
-            h_flex()
-                .w_full()
-                .px(SPACE_3)
-                .py(SPACE_2)
-                .gap(SPACE_2)
-                .items_center()
-                .border_1()
-                .border_color(warning_color.opacity(0.6))
-                .bg(warning_color.opacity(0.10))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(SPACE_1)
-                        .child(div().text_sm().child(t::aurora::active_client_breaks(&names)))
-                        .child(div().text_xs().text_color(muted).child(detail)),
-                )
-                .child(
-                    Button::new("disable_client_breaks")
-                        .small()
-                        .compact()
-                        .primary()
-                        .label(t::aurora::disable_conflicting())
-                        .on_click({
-                            let backend = backend_handle.clone();
-                            move |_, _, _| {
-                                backend.send(MessageToBackend::SetModsEnabledByFilename {
-                                    id: instance_id,
-                                    file_names: conflict_files.clone(),
-                                    enabled: false,
-                                });
-                            }
-                        }),
-                ),
-        );
-    }
-
     Some(stack.into_any_element())
 }
 
@@ -500,6 +538,10 @@ pub fn start_apply_aurora_update(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !root::instance_is_stopped(instance_id, cx) {
+        push_action_error(t::aurora::close_minecraft_first(), window, cx);
+        return;
+    }
     let modal_action = ModalAction::default();
     backend_handle.send(MessageToBackend::ApplyAuroraUpdate {
         id: instance_id,
@@ -547,11 +589,17 @@ impl ReviewAuroraUpdateModalState {
 
         let task = cx.spawn_in(window, async move |this, cx| {
             let received = rx.await;
-            _ = this.update_in(cx, |this, _, cx| {
+            _ = this.update_in(cx, |this, window, cx| {
                 this.state = match received {
                     Ok(Ok(review)) => UpdateReviewState::Ready(review),
-                    Ok(Err(err)) => UpdateReviewState::Error(SharedString::from(err.to_string())),
-                    Err(_) => UpdateReviewState::Error("The backend did not respond.".into()),
+                    error => {
+                        let message = match error {
+                            Ok(Err(err)) => SharedString::from(err.to_string()),
+                            _ => t::aurora::launcher_no_response().into(),
+                        };
+                        push_action_error(message.clone(), window, cx);
+                        UpdateReviewState::Error(message)
+                    },
                 };
                 cx.notify();
             });
@@ -569,7 +617,7 @@ impl ReviewAuroraUpdateModalState {
         match &self.state {
             UpdateReviewState::Loading => modal
                 .overlay_closable(false)
-                .title(t::aurora::update_review_title(t::aurora::client_name()))
+                .title(t::aurora::update_review_loading())
                 .child(
                     h_flex()
                         .gap(SPACE_2)
@@ -636,8 +684,8 @@ impl ReviewAuroraUpdateModalState {
                             .child(
                                 components::well(cx)
                                     .id("aurora_update_notes")
-                                    .overflow_y_scroll()
-                                    .max_h(px(180.0))
+                                    .overflow_y_scrollbar()
+                                    .max_h(RELEASE_NOTES_HEIGHT)
                                     .p(SPACE_2)
                                     .text_xs()
                                     .child(SharedString::from(review.notes.to_string())),
@@ -646,7 +694,14 @@ impl ReviewAuroraUpdateModalState {
                 }
 
                 if !review.conflicts.is_empty() {
-                    let mut list = components::well(cx).flex().flex_col().p(SPACE_2).gap(SPACE_2);
+                    let mut list = components::well(cx)
+                        .id("aurora-conflict-list")
+                        .flex()
+                        .flex_col()
+                        .p(SPACE_2)
+                        .gap(SPACE_2)
+                        .max_h(CONFLICT_LIST_HEIGHT)
+                        .overflow_y_scrollbar();
                     for (index, conflict) in review.conflicts.iter().enumerate() {
                         if index > 0 {
                             list = list.child(components::groove());
@@ -783,6 +838,10 @@ pub fn open_review_aurora_update(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !root::instance_is_stopped(instance_id, cx) {
+        push_action_error(t::aurora::close_minecraft_first(), window, cx);
+        return;
+    }
     let state = cx.new(|cx| ReviewAuroraUpdateModalState::new(instance_id, content_id, backend_handle, window, cx));
     window.open_dialog(cx, move |modal, window, cx| {
         cx.update_entity(&state, |state, cx| state.render(modal, window, cx))
@@ -835,6 +894,10 @@ fn open_rollback_confirm_dialog(
                             .label(t::aurora::rollback_button(&previous))
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
+                                if !root::instance_is_stopped(instance_id, cx) {
+                                    push_action_error(t::aurora::close_minecraft_first(), window, cx);
+                                    return;
+                                }
                                 let (tx, rx) = tokio::sync::oneshot::channel();
                                 backend.send(MessageToBackend::RollbackAuroraProduct {
                                     id: instance_id,
@@ -863,7 +926,9 @@ fn open_rollback_confirm_dialog(
                                                         .into();
                                                     window.push_notification(note.autohide(true), cx);
                                                 },
-                                                Err(_) => {},
+                                                Err(_) => {
+                                                    push_action_error(t::aurora::launcher_no_response(), window, cx);
+                                                },
                                             }
                                             on_done(window, cx);
                                         });
@@ -881,6 +946,7 @@ pub fn render_rollback_banners(
     status: &AuroraInstanceStatus,
     backend_handle: &BackendHandle,
     on_done: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>,
+    disabled: bool,
     cx: &App,
 ) -> Option<AnyElement> {
     let entries: Vec<&AuroraRollbackInfo> = [status.client_rollback.as_ref(), status.ephemera_rollback.as_ref()]
@@ -891,7 +957,6 @@ pub fn render_rollback_banners(
         return None;
     }
 
-    let accent = cx.theme().primary;
     let mut stack = v_flex().gap(SPACE_2).w_full();
 
     for info in entries {
@@ -906,18 +971,16 @@ pub fn render_rollback_banners(
         let on_done_rollback = on_done.clone();
         let on_done_discard = on_done.clone();
         let product = info.product;
+        let discard_text = t::aurora::rollback_discard_confirm(name, &info.previous_version);
 
         stack = stack.child(
-            h_flex()
+            components::well(cx)
+                .flex()
+                .flex_col()
                 .w_full()
-                .px(SPACE_3)
-                .py(SPACE_2)
+                .p(SPACE_2)
                 .gap(SPACE_2)
-                .items_center()
-                .border_1()
-                .border_color(accent.opacity(0.45))
-                .bg(accent.opacity(0.08))
-                .child(div().flex_1().text_sm().child(t::aurora::rollback_banner_text(
+                .child(div().text_sm().child(t::aurora::rollback_banner_text(
                     name,
                     &info.updated_to_version,
                     &info.previous_version,
@@ -925,12 +988,13 @@ pub fn render_rollback_banners(
                 .child(
                     h_flex()
                         .gap(SPACE_2)
-                        .flex_none()
+                        .flex_wrap()
                         .child(
                             Button::new(("rollback_aurora", id_suffix))
                                 .small()
                                 .compact()
                                 .label(t::aurora::rollback_button(&info.previous_version))
+                                .disabled(disabled)
                                 .on_click(move |_, window, cx| {
                                     open_rollback_confirm_dialog(
                                         instance_id,
@@ -949,21 +1013,50 @@ pub fn render_rollback_banners(
                                 .compact()
                                 .label(t::aurora::rollback_discard())
                                 .on_click(move |_, window, cx| {
-                                    let (tx, rx) = tokio::sync::oneshot::channel();
-                                    backend_discard.send(MessageToBackend::DiscardAuroraRollback {
-                                        id: instance_id,
-                                        product,
-                                        channel: tx,
-                                    });
+                                    let backend = backend_discard.clone();
                                     let on_done = on_done_discard.clone();
-                                    window
-                                        .spawn(cx, async move |cx| {
-                                            let _ = rx.await;
-                                            _ = cx.update(|window, cx| {
-                                                on_done(window, cx);
+                                    confirm_action(
+                                        t::aurora::rollback_discard_title(),
+                                        discard_text.clone(),
+                                        t::aurora::rollback_discard(),
+                                        move |window, cx| {
+                                            let (tx, rx) = tokio::sync::oneshot::channel();
+                                            backend.send(MessageToBackend::DiscardAuroraRollback {
+                                                id: instance_id,
+                                                product,
+                                                channel: tx,
                                             });
-                                        })
-                                        .detach();
+                                            let on_done = on_done.clone();
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    let result = rx.await;
+                                                    _ = cx.update(|window, cx| {
+                                                        match result {
+                                                            Ok(Ok(())) => {
+                                                                let note: Notification = (
+                                                                    NotificationType::Success,
+                                                                    t::aurora::rollback_discard_done(),
+                                                                )
+                                                                    .into();
+                                                                window.push_notification(note.autohide(true), cx);
+                                                            },
+                                                            Ok(Err(err)) => {
+                                                                push_action_error(err.to_string(), window, cx)
+                                                            },
+                                                            Err(_) => push_action_error(
+                                                                t::aurora::launcher_no_response(),
+                                                                window,
+                                                                cx,
+                                                            ),
+                                                        }
+                                                        on_done(window, cx);
+                                                    });
+                                                })
+                                                .detach();
+                                        },
+                                        window,
+                                        cx,
+                                    );
                                 }),
                         ),
                 ),

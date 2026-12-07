@@ -10,7 +10,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Colorize, Disableable, Sizable,
+    ActiveTheme as _, Colorize, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -733,10 +733,7 @@ pub fn server_row(
             InterfaceConfig::get_mut(cx).toggle_favourite_server(&fav_ip);
             cx.refresh_windows();
         });
-    let fav_element = div()
-        .text_color(if is_favourite { theme.warning } else { theme.muted_foreground })
-        .child(fav_button);
-    actions.push(fav_element.into_any_element());
+    actions.push(fav_button.selected(is_favourite).into_any_element());
 
     let (id, name, data) = (target.id, target.name.clone(), data.clone());
     let address = OsString::from(server.ip.to_string());

@@ -4,17 +4,16 @@ use bridge::{message::{AccountCapesResult, AccountSkinResult, MessageToBackend, 
 use futures::FutureExt;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt, button::{Button, ButtonVariants}, h_flex, input::{Input, InputState}, notification::{Notification, NotificationType}, popover::Popover, scroll::ScrollableElement, skeleton::Skeleton, spinner::Spinner, v_flex}
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt, button::{Button, ButtonVariants}, h_flex, input::{Input, InputState}, notification::{Notification, NotificationType}, popover::Popover, scroll::ScrollableElement, skeleton::Skeleton, spinner::Spinner, v_flex}
 ;
 use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap;
 use schema::{minecraft_profile::{SkinState, SkinVariant}, unique_bytes::UniqueBytes};
 use uuid::Uuid;
-use crate::aurora_ui::{bevel::{self, Bevel}, tokens::{BEVEL_SM, SPACE_3}};
+use crate::aurora_ui::{bevel::{self, Bevel}, tokens::{BEVEL_SM, CONTROL_SM, SKIN_TILE, SKIN_TEXTURE, SPACE_1, SPACE_2, SPACE_3}};
 use crate::{
-    component::{player_model_widget::PlayerModelWidget, shrinking_text::ShrinkingText}, data_asset_loader::DataAssetLoader, entity::{DataEntities, account::AccountExt}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, png_render_cache::ImageTransformation, skin_thumbnail_cache::SkinThumbnailCache, skin_renderer::determine_skin_variant,
+    component::{player_model_widget::PlayerModelWidget, shrinking_text::ShrinkingText}, data_asset_loader::DataAssetLoader, entity::{DataEntities, account::AccountExt}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, png_render_cache::ImageTransformation, skin_thumbnail_cache::SkinThumbnailCache,
 };
-use itertools::Either;
 
 pub struct SkinsPage {
     account_skins: FxHashMap<Uuid, AccountSkinResult>,
@@ -33,8 +32,20 @@ pub struct SkinsPage {
     copy_skin_input: Entity<InputState>,
     add_from_file_task: Task<()>,
     favourites_only: bool,
+    library_source: Option<Arc<[UniqueBytes]>>,
+    active_source: Option<(UniqueBytes, SkinVariant)>,
+    skin_entries: Vec<SkinListEntry>,
+    skin_order: Option<Vec<usize>>,
+    _skin_list_task: Task<()>,
     data: DataEntities,
     skin_thumbnail_cache: Entity<SkinThumbnailCache>,
+}
+
+struct SkinListEntry {
+    active: bool,
+    skin: UniqueBytes,
+    variant: SkinVariant,
+    key: String,
 }
 
 static DEFAULT_SKIN: Lazy<UniqueBytes> = Lazy::new(|| UniqueBytes::new(include_bytes!("../../../../assets/images/default_skin.png")));
@@ -58,9 +69,90 @@ impl SkinsPage {
             copy_skin_input: cx.new(|cx| InputState::new(window, cx)),
             add_from_file_task: Task::ready(()),
             favourites_only: false,
+            library_source: None,
+            active_source: None,
+            skin_entries: Vec::new(),
+            skin_order: None,
+            _skin_list_task: Task::ready(()),
             data: data.clone(),
             skin_thumbnail_cache: SkinThumbnailCache::new(cx),
         }
+    }
+
+    fn update_skin_entries(
+        &mut self,
+        library: Option<Arc<[UniqueBytes]>>,
+        active: Option<(UniqueBytes, SkinVariant)>,
+        cx: &mut Context<Self>,
+    ) {
+        let same_library = match (&self.library_source, &library) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_library && self.active_source == active {
+            return;
+        }
+        self.library_source = library.clone();
+        self.active_source = active.clone();
+        self.skin_entries.clear();
+        self.skin_order = None;
+        let task = cx.background_spawn(async move {
+            let mut entries = Vec::new();
+            if let Some((skin, variant)) = &active {
+                entries.push(SkinListEntry { active: true, skin: skin.clone(), variant: *variant, key: skin_key(skin) });
+            }
+            if let Some(library) = library {
+                for skin in library.iter() {
+                    if active.as_ref().is_some_and(|(active, _)| active == skin) {
+                        continue;
+                    }
+                    entries.push(SkinListEntry {
+                        active: false,
+                        skin: skin.clone(),
+                        variant: crate::skin_renderer::determine_skin_variant(skin).unwrap_or(SkinVariant::Classic),
+                        key: skin_key(skin),
+                    });
+                }
+            }
+            entries
+        });
+        self._skin_list_task = cx.spawn(async move |this, cx| {
+            let entries = task.await;
+            _ = this.update(cx, |this, cx| {
+                this.skin_entries = entries;
+                this.skin_order = None;
+                cx.notify();
+            });
+        });
+    }
+
+    fn update_skin_order(&mut self, cx: &App) {
+        if self.skin_order.is_some() {
+            return;
+        }
+        let config = InterfaceConfig::get(cx);
+        let mut preferred = Vec::new();
+        let mut other = Vec::new();
+        let mut push = |index| {
+            let entry: &SkinListEntry = &self.skin_entries[index];
+            let favourite = config.is_skin_favourite(&entry.key);
+            if entry.active && (!self.favourites_only || favourite) {
+                preferred.insert(0, index);
+            } else if favourite {
+                preferred.push(index);
+            } else if !self.favourites_only {
+                other.push(index);
+            }
+        };
+        let indices = 0..self.skin_entries.len();
+        if config.skin_list_sort_desc {
+            indices.rev().for_each(&mut push);
+        } else {
+            indices.for_each(push);
+        }
+        preferred.extend(other);
+        self.skin_order = Some(preferred);
     }
 
     fn can_request_account_skin(&self) -> bool {
@@ -371,7 +463,7 @@ impl Render for SkinsPage {
                                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                                 })
                                 .when(active, |this| {
-                                    this.child(Icon::new(PandoraIcon::Flag).absolute().right(padding).bottom(padding))
+                                    this.child(Icon::new(PandoraIcon::Flag).absolute().right(SPACE_1).bottom(SPACE_1))
                                 })
                                 .child(ShrinkingText::new(cape.alias.clone().into()))
                                 .on_click({
@@ -415,35 +507,12 @@ impl Render for SkinsPage {
         }
 
         let skin_library = self.data.use_skin_library(cx).cloned();
-        let sort_descending = InterfaceConfig::get(cx).skin_list_sort_desc;
-        let skin_library_iter = skin_library.iter().flat_map(|l| {
-            if sort_descending {
-                Either::Left(l.skins.iter().rev())
-            } else {
-                Either::Right(l.skins.iter())
-            }
-        });
-        let config = InterfaceConfig::get(cx);
-        let mut skin_items: Vec<(bool, UniqueBytes, String, bool)> = Vec::new();
-        if let Some(active) = &active_skin {
-            let key = skin_key(active);
-            let is_fav = config.is_skin_favourite(&key);
-            if !self.favourites_only || is_fav {
-                skin_items.push((true, active.clone(), key, is_fav));
-            }
-        }
-        for skin in skin_library_iter {
-            if active_skin.as_ref().is_some_and(|a| a == skin) {
-                continue;
-            }
-            let key = skin_key(skin);
-            let is_fav = config.is_skin_favourite(&key);
-            if !self.favourites_only || is_fav {
-                skin_items.push((false, skin.clone(), key, is_fav));
-            }
-        }
-        // Keep active skin first (if present), then float favourites above the rest.
-        skin_items.sort_by_key(|(is_active, _, _, is_fav)| (!*is_active, !*is_fav));
+        self.update_skin_entries(
+            skin_library.as_ref().map(|library| library.skins.clone()),
+            active_skin.clone().zip(active_skin_variant),
+            cx,
+        );
+        self.update_skin_order(cx);
 
         library = library
             .child(h_flex()
@@ -579,8 +648,10 @@ impl Render for SkinsPage {
                     .label(if InterfaceConfig::get(cx).skin_list_sort_desc { t::skins::sort::newest_first() } else { t::skins::sort::oldest_first() })
                     .small()
                     .compact()
-                    .on_click(cx.listener(|_, _, _, cx| {
+                    .on_click(cx.listener(|page, _, _, cx| {
                         InterfaceConfig::get_mut(cx).skin_list_sort_desc ^= true;
+                        page.skin_order = None;
+                        cx.notify();
                     })))
                 .child(Button::new("toggle-3d")
                     .icon(if InterfaceConfig::get(cx).skin_list_show_3d { PandoraIcon::Image } else { PandoraIcon::Box })
@@ -589,6 +660,7 @@ impl Render for SkinsPage {
                     .compact()
                     .on_click(cx.listener(|_, _, _, cx| {
                         InterfaceConfig::get_mut(cx).skin_list_show_3d ^= true;
+                        cx.notify();
                     })))
                 .child({
                     let mut btn = Button::new("toggle-skin-favourites")
@@ -598,6 +670,7 @@ impl Render for SkinsPage {
                         .compact()
                         .on_click(cx.listener(|page, _, _, cx| {
                             page.favourites_only = !page.favourites_only;
+                            page.skin_order = None;
                             cx.notify();
                         }));
                     if self.favourites_only {
@@ -605,33 +678,21 @@ impl Render for SkinsPage {
                     }
                     btn
                 }))
-            .child(h_flex().w_full().gap_2().flex_wrap().children(skin_items.into_iter().enumerate().map(|(i, (active, skin, key, is_fav))| {
-                let selected = self.selected_skin == skin;
-
-                let variant = if active && let Some(v) = active_skin_variant {
-                    v
-                } else {
-                    crate::skin_renderer::determine_skin_variant(&skin).unwrap_or(SkinVariant::Classic)
-                };
-
-                let show_3d = InterfaceConfig::get(cx).skin_list_show_3d;
-                let custom_name = InterfaceConfig::get(cx).skin_name(&key).map(str::to_owned);
-                let warning_color = cx.theme().warning;
-                let muted_color = cx.theme().muted_foreground;
-                let bg_pill = cx.theme().background.opacity(0.82);
-
-                let padding = if selected {
-                    px(7.0)
-                } else {
-                    px(8.0)
-                };
+            .child(h_flex().w_full().gap(SPACE_2).flex_wrap().children(self.skin_order.as_ref().unwrap().iter().copied().map(|i| {
+                let SkinListEntry { active, skin, variant, key } = &self.skin_entries[i];
+                let (active, variant) = (*active, *variant);
+                let selected = self.selected_skin == *skin;
+                let config = InterfaceConfig::get(cx);
+                let is_fav = config.is_skin_favourite(key);
+                let show_3d = config.skin_list_show_3d;
+                let custom_name = config.skin_name(key).map(SharedString::from);
 
                 let skin_child: AnyElement = if show_3d {
                     let thumbnail = self.skin_thumbnail_cache.update(cx, |cache, cx| {
                         cache.get_or_queue(&skin, variant, cx)
                     });
-                    let thumb_w = px(crate::skin_thumbnail_cache::THUMB_WIDTH as f32);
-                    let thumb_h = px(crate::skin_thumbnail_cache::THUMB_HEIGHT as f32);
+                    let thumb_w = rems(crate::skin_thumbnail_cache::THUMB_WIDTH as f32 / 16.0);
+                    let thumb_h = rems(crate::skin_thumbnail_cache::THUMB_HEIGHT as f32 / 16.0);
                     if let Some(img) = thumbnail {
                         gpui::img(img)
                             .w(thumb_w)
@@ -649,16 +710,16 @@ impl Render for SkinsPage {
                         skin.clone(),
                         ImageTransformation::ResizeToWidth { width: 128 },
                         cx,
-                    ).into_any_element()
+                    ).w(SKIN_TEXTURE).into_any_element()
                 };
 
                 let fav_btn = div()
                     .absolute()
-                    .right(px(4.0))
-                    .top(px(4.0))
-                    .text_color(if is_fav { warning_color } else { muted_color })
+                    .right(SPACE_1)
+                    .top(SPACE_1)
                     .child(
                         Button::new(("fav-skin", i))
+                            .selected(is_fav)
                             .icon(PandoraIcon::Star)
                             .ghost()
                             .compact()
@@ -670,8 +731,9 @@ impl Render for SkinsPage {
                             })
                             .on_click({
                                 let key = key.clone();
-                                cx.listener(move |_, _, window, cx| {
+                                cx.listener(move |page, _, window, cx| {
                                     InterfaceConfig::get_mut(cx).toggle_skin_favourite(&key);
+                                    page.skin_order = None;
                                     cx.stop_propagation();
                                     window.prevent_default();
                                     cx.notify();
@@ -681,8 +743,8 @@ impl Render for SkinsPage {
 
                 let rename_btn = div()
                     .absolute()
-                    .left(px(4.0))
-                    .top(px(4.0))
+                    .left(SPACE_1)
+                    .top(SPACE_1)
                     .child(
                         Button::new(("rename-skin", i))
                             .icon(PandoraIcon::Type)
@@ -703,10 +765,9 @@ impl Render for SkinsPage {
                 div()
                     .id(("select-skin", i))
                     .relative()
-                    .rounded(radius)
                     .text_base()
-                    .p(padding)
-                    .size(px(144.0))
+                    .p(SPACE_2)
+                    .size(SKIN_TILE)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -723,21 +784,23 @@ impl Render for SkinsPage {
                         this.child(
                             div()
                                 .absolute()
-                                .left(px(6.0))
-                                .right(px(6.0))
-                                .bottom(px(6.0))
-                                .px_1()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(bg_pill)
+                                .id("skin-custom-name")
+                                .left(SPACE_1)
+                                .right(CONTROL_SM + SPACE_2)
+                                .bottom(SPACE_1)
+                                .px(SPACE_1)
+                                .bg(cx.theme().popover)
                                 .text_xs()
-                                .text_center()
                                 .truncate()
+                                .tooltip({
+                                    let name = name.clone();
+                                    move |window, cx| gpui_component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+                                })
                                 .child(name),
                         )
                     })
                     .when_else(active, |this| {
-                        this.child(Icon::new(PandoraIcon::Flag).absolute().right(padding).bottom(padding))
+                        this.child(Icon::new(PandoraIcon::Flag).absolute().right(SPACE_1).bottom(SPACE_1))
                     }, |this| {
                         this.child(Button::new(("delete-skin", i))
                             .icon(PandoraIcon::Trash2)
@@ -747,8 +810,8 @@ impl Render for SkinsPage {
                             .compact()
                             .absolute()
                             .small()
-                            .left(padding)
-                            .bottom(padding)
+                            .right(SPACE_1)
+                            .bottom(SPACE_1)
                             .on_click({
                                 let skin = skin.clone();
                                 let active_skin = active_skin.clone();
@@ -760,12 +823,7 @@ impl Render for SkinsPage {
                                     window.prevent_default();
                                     if skin == page.selected_skin {
                                         if let Some(active_skin) = active_skin.clone() {
-                                            let variant = if let Some(active_skin_variant) = active_skin_variant {
-                                                active_skin_variant
-                                            } else {
-                                                determine_skin_variant(&active_skin).unwrap_or(SkinVariant::Classic)
-                                            };
-                                            page.select_skin(active_skin, variant, cx);
+                                            page.select_skin(active_skin, active_skin_variant.unwrap_or(SkinVariant::Classic), cx);
                                         }
                                     }
                                 })
@@ -775,11 +833,6 @@ impl Render for SkinsPage {
                     .on_click({
                         let skin = skin.clone();
                         cx.listener(move |page, _, _, cx| {
-                            let variant = if active && let Some(active_skin_variant) = active_skin_variant {
-                                active_skin_variant
-                            } else {
-                                crate::skin_renderer::determine_skin_variant(&skin).unwrap_or(SkinVariant::Classic)
-                            };
                             page.select_skin(skin.clone(), variant, cx);
                         })
                     })

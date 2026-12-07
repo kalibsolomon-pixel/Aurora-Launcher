@@ -57,5 +57,9 @@ pub enum ContentDownload {
     },
     File {
         path: PathBuf,
-    }
+    },
+    VerifiedFile {
+        path: PathBuf,
+        sha256: [u8; 32],
+    },
 }

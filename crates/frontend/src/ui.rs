@@ -20,6 +20,7 @@ pub struct LauncherUI {
     pub update: Option<UpdatePrompt>,
     sidebar_state: ResizePanelState,
     recent_instances: heapless::Vec<InstanceEntry, 3>,
+    instance_names: FxHashMap<bridge::instance::InstanceID, SharedString>,
     page_history_backwards: VecDeque<(PageType, Arc<[PageType]>)>,
     page_history_forwards: Vec<(PageType, Arc<[PageType]>)>,
     previous_pages: FxHashMap<PageType, LauncherPage>,
@@ -159,6 +160,9 @@ impl LauncherPage {
 
 impl LauncherUI {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let instance_names = data.instances.read(cx).entries.iter().map(|(id, entry)| {
+            (*id, entry.read(cx).name.clone())
+        }).collect();
         let recent_instances = data
             .instances
             .read(cx)
@@ -180,6 +184,7 @@ impl LauncherUI {
                 if event.instance.name == schema::quickplay::INSTANCE_NAME {
                     return;
                 }
+                this.instance_names.insert(event.instance.id, event.instance.name.clone());
                 if this.recent_instances.is_full() {
                     this.recent_instances.pop();
                 }
@@ -188,6 +193,11 @@ impl LauncherUI {
             });
         let _instance_modified_subscription =
             cx.subscribe_in::<_, InstanceModifiedEvent>(&data.instances, window, |this, _, event, window, cx| {
+                let new_name = &event.instance.name;
+                if let Some(name) = this.instance_names.get_mut(&event.instance.id) && name != new_name {
+                    InterfaceConfig::move_instance_metadata(name, new_name, cx);
+                    *name = new_name.clone();
+                }
                 if let Some(existing) = this.recent_instances.iter_mut().find(|instance| instance.id == event.instance.id) {
                     *existing = event.instance.clone();
                     cx.notify();
@@ -202,6 +212,9 @@ impl LauncherUI {
             });
         let _instance_removed_subscription =
             cx.subscribe_in::<_, InstanceRemovedEvent>(&data.instances, window, |this, _, event, window, cx| {
+                if let Some(name) = this.instance_names.remove(&event.id) {
+                    InterfaceConfig::remove_instance_metadata(&name, cx);
+                }
                 this.recent_instances.retain(|entry| entry.id != event.id);
 
                 if let LauncherPage::InstancePage(page) = &this.page
@@ -287,6 +300,7 @@ impl LauncherUI {
             update: None,
             sidebar_state,
             recent_instances,
+            instance_names,
             page_history_backwards: VecDeque::with_capacity(32),
             page_history_forwards: Vec::new(),
             previous_pages: FxHashMap::default(),
@@ -972,15 +986,10 @@ fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Aurora's mark: the official teal-and-violet ribbon on a dark graphite bevelled square tile.
-fn aurora_mark(_cx: &App) -> AnyElement {
+/// Aurora's teal-and-violet ribbon on a bevelled square tile.
+fn aurora_mark(cx: &App) -> AnyElement {
     use crate::aurora_ui::{components, tokens::{ICON_SIDEBAR, SPACE_1}};
-    let tile = div()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x232632), 0.0),
-            linear_color_stop(rgb(0x161820), 1.0),
-        ))
+    let tile = components::raised_face(cx)
         .flex()
         .items_center()
         .justify_center()

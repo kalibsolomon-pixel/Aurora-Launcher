@@ -504,6 +504,13 @@ mod linking {
     }
 }
 
+/// The synced store `link` points to, when it is a sync link into `synced_dir`; `None` for anything else.
+pub(crate) fn synced_store(link: &Path, synced_dir: &Path) -> Option<PathBuf> {
+    let target = linking::target(link)?;
+    let target = target.canonicalize().ok()?;
+    target.starts_with(synced_dir.canonicalize().ok()?).then_some(target)
+}
+
 #[cfg(windows)]
 mod linking {
     use std::path::{Path, PathBuf};

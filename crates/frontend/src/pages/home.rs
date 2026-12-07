@@ -2,8 +2,10 @@
 //! switches it; below, playtime across every instance and Quick play for recent worlds and servers from all of
 //! them. It replaces Pandora's Quickplay page; an instance's own page keeps its tabs.
 
+use std::sync::Arc;
+
 use bridge::{
-    instance::{InstanceID, InstanceServerSummary, InstanceWorldSummary},
+    instance::{InstanceID, InstancePlaytime, InstanceServerSummary, InstanceWorldSummary},
     message::MessageToBackend,
     serial::AtomicOptionSerial,
 };
@@ -44,6 +46,8 @@ pub struct HomePage {
     data: DataEntities,
     /// Which list the Quick play card shows.
     showing_servers: bool,
+    quick_play_rows: Option<QuickPlayRows>,
+    instance_snapshot: Option<(Arc<[InstanceEntry]>, InstancePlaytime)>,
     /// Load requests for each instance's worlds and servers, so Quick play can list them.
     serials: FxHashMap<InstanceID, (AtomicOptionSerial, AtomicOptionSerial)>,
     /// Re-render when an instance, its worlds or its servers change.
@@ -51,12 +55,29 @@ pub struct HomePage {
     _instances_subscription: Subscription,
 }
 
+enum QuickPlayRows {
+    Servers {
+        rows: Vec<(LaunchTarget, InstanceServerSummary)>,
+        loading: bool,
+        favourites: Arc<FxHashSet<String>>,
+    },
+    Worlds {
+        rows: Vec<(LaunchTarget, InstanceWorldSummary)>,
+        loading: bool,
+    },
+}
+
 impl HomePage {
     pub fn new(data: &DataEntities, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let _instances_subscription = cx.observe(&data.instances, |_, _, cx| cx.notify());
+        let _instances_subscription = cx.observe(&data.instances, |this, _, cx| {
+            this.instance_snapshot = None;
+            this.invalidate_quick_play(cx);
+        });
         Self {
             data: data.clone(),
             showing_servers: false,
+            quick_play_rows: None,
+            instance_snapshot: None,
             serials: FxHashMap::default(),
             observers: FxHashMap::default(),
             _instances_subscription,
@@ -103,24 +124,27 @@ impl Render for HomePage {
             .filter(|entry| entry.read(cx).name != schema::quickplay::INSTANCE_NAME)
             .cloned()
             .collect();
+        self.watch(&entities, cx);
+        let (instances, playtime) = self.instance_snapshot.get_or_insert_with(|| {
+            let mut instances: Vec<InstanceEntry> = entities.iter().map(|entry| entry.read(cx).clone()).collect();
+            instances.sort_by_key(|entry| std::cmp::Reverse(entry.playtime.last_played_unix_ms.unwrap_or(i64::MIN)));
+            let playtime = quick_play::combined_playtime(instances.iter().map(|entry| &entry.playtime));
+            (instances.into(), playtime)
+        });
+        let instances = instances.clone();
+        let playtime = *playtime;
         let Some(home_id) = home_instance(&self.data, cx) else {
             return self.welcome(cx).into_any_element();
         };
-        self.watch(&entities, cx);
-
-        // Most recently played first, so Quick play and the switcher lead with what was played last.
-        let mut instances: Vec<InstanceEntry> = entities.iter().map(|entry| entry.read(cx).clone()).collect();
-        instances.sort_by_key(|entry| std::cmp::Reverse(entry.playtime.last_played_unix_ms.unwrap_or(i64::MIN)));
-        let Some(home) = instances.iter().find(|entry| entry.id == home_id).cloned() else {
+        let Some(home) = instances.iter().find(|entry| entry.id == home_id) else {
             return self.welcome(cx).into_any_element();
         };
 
-        let playtime = quick_play::combined_playtime(instances.iter().map(|entry| &entry.playtime));
         v_flex()
             .size_full()
             .p(SPACE_3)
             .gap(SPACE_3)
-            .child(self.hero(&home, &instances, cx))
+            .child(self.hero(home, &instances, cx))
             // Both cards are as tall as the taller one, as in the mockup, and the row shrinks to fit the page.
             .child(
                 h_flex()
@@ -143,6 +167,10 @@ impl HomePage {
     /// Observes every instance and asks for its worlds and servers, dropping instances that went away.
     fn watch(&mut self, entities: &[Entity<InstanceEntry>], cx: &mut Context<Self>) {
         let live: FxHashSet<InstanceID> = entities.iter().map(|entry| entry.read(cx).id).collect();
+        if live.len() != self.observers.len() || live.iter().any(|id| !self.observers.contains_key(id)) {
+            self.instance_snapshot = None;
+            self.quick_play_rows = None;
+        }
         self.observers.retain(|id, _| live.contains(id));
         self.serials.retain(|id, _| live.contains(id));
 
@@ -153,9 +181,12 @@ impl HomePage {
             let (worlds_state, servers_state) = (entry.worlds_state.clone(), entry.servers_state.clone());
             if !self.observers.contains_key(&id) {
                 let observers = [
-                    cx.observe(entity, |_, _, cx| cx.notify()),
-                    cx.observe(&worlds, |_, _, cx| cx.notify()),
-                    cx.observe(&servers, |_, _, cx| cx.notify()),
+                    cx.observe(entity, |this, _, cx| {
+                        this.instance_snapshot = None;
+                        this.invalidate_quick_play(cx);
+                    }),
+                    cx.observe(&worlds, |this, _, cx| this.invalidate_quick_play(cx)),
+                    cx.observe(&servers, |this, _, cx| this.invalidate_quick_play(cx)),
                 ];
                 self.observers.insert(id, observers);
             }
@@ -221,60 +252,57 @@ impl HomePage {
             .child(h_flex().child(status_actions(home, &self.data, cx)).child(switcher))
     }
 
+    fn invalidate_quick_play(&mut self, cx: &mut Context<Self>) {
+        self.quick_play_rows = None;
+        cx.notify();
+    }
+
     /// Recent worlds or servers from every instance, each launching the instance it belongs to.
-    fn quick_play(&self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
+    fn quick_play(&mut self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
         let showing_servers = self.showing_servers;
         let entity = cx.entity();
         let tabs = quick_play::list_tabs(
             showing_servers,
             move |servers, _, cx| {
                 entity.update(cx, |this, cx| {
-                    this.showing_servers = servers;
-                    cx.notify();
+                    if this.showing_servers != servers {
+                        this.showing_servers = servers;
+                        this.invalidate_quick_play(cx);
+                    }
                 })
             },
             cx,
         );
 
-        let target = |entry: &InstanceEntry| LaunchTarget {
-            id: entry.id,
-            name: entry.name.clone(),
+        let favourites = &InterfaceConfig::get(cx).favourite_servers;
+        let cached = match &self.quick_play_rows {
+            Some(QuickPlayRows::Servers { favourites: cached, .. }) => Arc::ptr_eq(cached, favourites),
+            Some(QuickPlayRows::Worlds { .. }) => true,
+            None => false,
         };
-        let mut rows = Vec::new();
-        let mut loading = false;
-        if showing_servers {
-            // Servers in each instance's order, instances by recent play; an address listed twice shows once,
-            // with favourite servers pinned to the top.
-            let mut seen = FxHashSet::default();
-            let mut servers: Vec<(LaunchTarget, InstanceServerSummary)> = Vec::new();
-            for entry in instances {
-                match entry.servers.read(cx).as_ref() {
-                    Some(list) => servers.extend(
-                        list.iter()
-                            .filter(|server| seen.insert(server.ip.to_lowercase()))
-                            .map(|server| (target(entry), server.clone())),
-                    ),
-                    None => loading = true,
-                }
-            }
-            let config = InterfaceConfig::get(cx);
-            servers.sort_by_key(|(_, server)| !config.is_favourite_server(&server.ip));
-            for (index, (target, server)) in servers.iter().take(QUICK_PLAY_ROWS).enumerate() {
-                rows.push(quick_play::server_row(index, target, server, true, None, &self.data, cx));
-            }
-        } else {
-            let mut worlds: Vec<(LaunchTarget, InstanceWorldSummary)> = Vec::new();
-            for entry in instances {
-                match entry.worlds.read(cx).as_ref() {
-                    Some(list) => worlds.extend(list.iter().map(|world| (target(entry), world.clone()))),
-                    None => loading = true,
-                }
-            }
-            worlds.sort_by(|(_, a), (_, b)| b.last_played.cmp(&a.last_played));
-            for (index, (target, world)) in worlds.iter().take(QUICK_PLAY_ROWS).enumerate() {
-                rows.push(quick_play::world_row(index, target, world, true, false, &self.data, cx));
-            }
+        if !cached {
+            self.quick_play_rows = Some(self.collect_quick_play(instances, cx));
         }
+        let (rows, loading): (Vec<_>, _) = match self.quick_play_rows.as_ref().unwrap() {
+            QuickPlayRows::Servers { rows, loading, .. } => (
+                rows.iter()
+                    .enumerate()
+                    .map(|(index, (target, server))| {
+                        quick_play::server_row(index, target, server, true, None, &self.data, cx)
+                    })
+                    .collect(),
+                *loading,
+            ),
+            QuickPlayRows::Worlds { rows, loading } => (
+                rows.iter()
+                    .enumerate()
+                    .map(|(index, (target, world))| {
+                        quick_play::world_row(index, target, world, true, false, &self.data, cx)
+                    })
+                    .collect(),
+                *loading,
+            ),
+        };
         let rows = if rows.is_empty() && loading { None } else { Some(rows) };
 
         components::card(cx)
@@ -299,6 +327,55 @@ impl HomePage {
                     .min_h_0()
                     .child(quick_play::row_list(rows, "home-quick-play", cx)),
             )
+    }
+
+    fn collect_quick_play(&self, instances: &[InstanceEntry], cx: &App) -> QuickPlayRows {
+        let target = |entry: &InstanceEntry| LaunchTarget {
+            id: entry.id,
+            name: entry.name.clone(),
+        };
+        let mut loading = false;
+        if self.showing_servers {
+            let config = InterfaceConfig::get(cx);
+            let mut seen = FxHashSet::default();
+            let mut preferred = Vec::new();
+            let mut others = Vec::new();
+            for entry in instances {
+                let Some(servers) = entry.servers.read(cx) else {
+                    loading = true;
+                    continue;
+                };
+                for server in servers.iter() {
+                    let key = server.ip.trim().to_ascii_lowercase();
+                    let favourite = config.favourite_servers.contains(&key);
+                    if !seen.insert(key) {
+                        continue;
+                    }
+                    let rows = if favourite { &mut preferred } else { &mut others };
+                    if rows.len() < QUICK_PLAY_ROWS {
+                        rows.push((target(entry), server.clone()));
+                    }
+                }
+            }
+            preferred.extend(others.into_iter().take(QUICK_PLAY_ROWS - preferred.len()));
+            QuickPlayRows::Servers {
+                rows: preferred,
+                loading,
+                favourites: config.favourite_servers.clone(),
+            }
+        } else {
+            let mut rows = Vec::new();
+            for entry in instances {
+                if let Some(worlds) = entry.worlds.read(cx) {
+                    rows.extend(worlds.iter().map(|world| (target(entry), world.clone())));
+                } else {
+                    loading = true;
+                }
+            }
+            rows.sort_by_key(|(_, world)| std::cmp::Reverse(world.last_played));
+            rows.truncate(QUICK_PLAY_ROWS);
+            QuickPlayRows::Worlds { rows, loading }
+        }
     }
 
     /// Shown before the first instance exists: create one with Aurora Client, or import.

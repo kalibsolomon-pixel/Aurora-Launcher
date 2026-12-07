@@ -8,11 +8,16 @@ use gpui_component::{
 use rand::Rng;
 use uuid::Uuid;
 
-use crate::{component::shrinking_text::ShrinkingText, entity::{DataEntities, account::{AccountEntries, AccountExt}}, icon::PandoraIcon, interface_config::InterfaceConfig, png_render_cache};
+use crate::{
+    aurora_ui::{components::chip, tokens::{CONTROL_LG, CONTROL_SM, ICON_ROW, SPACE_2, SPACE_3}},
+    component::shrinking_text::ShrinkingText,
+    entity::{DataEntities, account::{AccountEntries, AccountExt}},
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+    png_render_cache,
+};
 
-const ACCOUNT_HEIGHT: f32 = 56.0;
-const ACCOUNT_GAP: f32 = 8.0;
-const ACCOUNT_STRIDE: f32 = ACCOUNT_HEIGHT + ACCOUNT_GAP;
+const ACCOUNT_HEIGHT: Rems = rems(ICON_ROW.0 + 2.0 * SPACE_3.0);
 
 struct AccountDragInfo {
     index: usize,
@@ -92,7 +97,7 @@ pub fn build_accounts_sheet(data: &DataEntities, _: &mut Window, cx: &mut App) -
     move |sheet, _, _| {
         sheet
             .title(t::account::title())
-            .size(px(420.))
+            .size(rems(26.25))
             .when(cfg!(target_os = "macos"), |this| this.pt_5())
             .child(accounts.clone())
     }
@@ -108,6 +113,7 @@ impl Render for Accounts {
         };
 
         let start_y = window.mouse_position().y.as_f32();
+        let row_stride = rems(ACCOUNT_HEIGHT.0 + SPACE_2.0).to_pixels(window.rem_size()).as_f32();
 
         if let Some(animate_move) = &self.animate_move {
             let reset = if animate_move.from != animate_move.to {
@@ -134,7 +140,6 @@ impl Render for Accounts {
             let account_name = account.username(InterfaceConfig::get(cx).hide_usernames);
 
             let selected = Some(account.uuid) == selected_account;
-            let group_name: SharedString = format!("account-row-{account_index}").into();
             let uuid = account.uuid;
             let drag_info = AccountDragInfo {
                 index: account_index,
@@ -145,17 +150,17 @@ impl Render for Accounts {
             };
 
             let row_bg = if selected {
-                cx.theme().info.opacity(0.2)
+                cx.theme().primary.opacity(0.2)
             } else {
                 cx.theme().input_background()
             };
             let row_border = if selected {
-                cx.theme().info
+                cx.theme().primary
             } else {
                 cx.theme().border.opacity(0.55)
             };
             let hover_bg = if selected {
-                cx.theme().info_hover.opacity(0.3)
+                cx.theme().primary.opacity(0.3)
             } else {
                 cx.theme().secondary_hover
             };
@@ -167,7 +172,7 @@ impl Render for Accounts {
                     return None;
                 }
                 shift = if account_index > animate_move.from {
-                    shift_offset = ACCOUNT_STRIDE;
+                    shift_offset = row_stride;
                     account_index > animate_move.to
                 } else {
                     account_index >= animate_move.to
@@ -175,7 +180,7 @@ impl Render for Accounts {
             }
             let previous_shift_amount = self.shift_amounts.get(account_index).copied().unwrap_or(0.0);
             let desired_shift_amount = if shift {
-                ACCOUNT_STRIDE - shift_offset
+                row_stride - shift_offset
             } else {
                 0.0 - shift_offset
             };
@@ -196,12 +201,11 @@ impl Render for Accounts {
 
             Some(h_flex()
                 .id(("account-row", account_index))
-                .group(group_name.clone())
                 .w_full()
-                .h(px(ACCOUNT_HEIGHT))
+                .h(ACCOUNT_HEIGHT)
                 .top(px(new_shift_amount + shift_offset))
-                .px_3()
-                .gap_3()
+                .px(SPACE_3)
+                .gap(SPACE_2)
                 .rounded(cx.theme().radius)
                 .border_1()
                 .border_color(row_border)
@@ -210,7 +214,7 @@ impl Render for Accounts {
                 .line_height(rems(1.0))
                 .hover(|style| style.bg(hover_bg))
                 .when(!selected, |this| {
-                    this.on_click({
+                    this.cursor_pointer().on_click({
                         let backend_handle = self.backend_handle.clone();
                         move |_, _, _| {
                             backend_handle.send(MessageToBackend::SelectAccount { uuid });
@@ -223,8 +227,8 @@ impl Render for Accounts {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size_6()
-                        .min_w_6()
+                        .size(CONTROL_SM)
+                        .min_w(CONTROL_SM)
                         .text_color(cx.theme().muted_foreground)
                         .hover(|style| style.text_color(cx.theme().foreground))
                         .child(PandoraIcon::GripVertical)
@@ -235,36 +239,33 @@ impl Render for Accounts {
                             })
                         }),
                 )
-                .child(head.size_8().min_w_8().min_h_8())
+                .child(head.size(ICON_ROW).min_w(ICON_ROW).min_h(ICON_ROW))
                 .child(
                     h_flex()
                         .min_w_0()
                         .flex_1()
-                        .gap_2()
+                        .gap(SPACE_2)
                         .items_center()
                         .child(
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .text_color(if selected { cx.theme().info } else { cx.theme().foreground })
                                 .child(ShrinkingText::new(account_name.clone())),
                         )
                         .when(account.offline, |this| {
-                            this.child(crate::aurora_ui::components::chip(t::aurora::account_offline_badge(), false, cx))
+                            this.child(chip(t::aurora::account_offline_badge(), false, cx))
                         }),
                 )
                 .when(!account.offline, |this| {
                     let backend_handle = self.backend_handle.clone();
                     this.child(
                         Button::new(("account-login", account_index))
-                            .invisible()
-                            .group_hover(group_name.clone(), |style| style.visible())
                             .ghost()
                             .compact()
                             .icon(PandoraIcon::RefreshCcw)
                             .tooltip(t::aurora::account_reauthenticate())
-                            .h_8()
-                            .w_8()
+                            .h(CONTROL_SM)
+                            .w(CONTROL_SM)
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 let modal_action = ModalAction::default();
@@ -284,14 +285,13 @@ impl Render for Accounts {
                 })
                 .child(
                     Button::new(("account-delete", account_index))
-                        .invisible()
-                        .group_hover(group_name.clone(), |style| style.visible())
                         .ghost()
                         .compact()
                         .icon(PandoraIcon::Trash2)
-                        .h_8()
-                        .w_8()
+                        .h(CONTROL_SM)
+                        .w(CONTROL_SM)
                         .danger()
+                        .tooltip(t::aurora::account_remove())
                         .on_click({
                             let backend_handle = self.backend_handle.clone();
                             move |_, _, cx| {
@@ -303,15 +303,15 @@ impl Render for Accounts {
         });
 
         v_flex()
-            .gap(px(ACCOUNT_GAP))
+            .gap(SPACE_2)
             .h_full()
-            .child(Button::new("add-account").h_10().primary().icon(PandoraIcon::Plus).label(t::account::add::label()).on_click({
+            .child(Button::new("add-account").h(CONTROL_LG).primary().icon(PandoraIcon::Plus).label(t::account::add::label()).on_click({
                 let backend_handle = self.backend_handle.clone();
                 move |_, window, cx| {
                     crate::root::start_new_account_login(&backend_handle, window, cx);
                 }
             }))
-            .child(Button::new("add-offline").h_10().primary().icon(PandoraIcon::Plus).label(t::account::add::offline()).on_click({
+            .child(Button::new("add-offline").h(CONTROL_LG).secondary().icon(PandoraIcon::Plus).label(t::account::add::offline()).on_click({
                 let backend_handle = self.backend_handle.clone();
                 move |_, window, cx| {
                     let name_input = cx.new(|cx| {
@@ -374,7 +374,7 @@ impl Render for Accounts {
                 let from_index = drag.index as isize;
 
                 let delta = event.event.position.y.as_f32() - drag.start_y;
-                let relative_delta = delta / ACCOUNT_STRIDE;
+                let relative_delta = delta / row_stride;
                 let item_delta = relative_delta.round() as isize;
                 let item_delta = item_delta.clamp(-from_index, max_delta - from_index);
 

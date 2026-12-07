@@ -1,13 +1,16 @@
 //! Local Discord Rich Presence over Discord's desktop IPC socket/pipe, implemented from scratch.
 //!
 //! Sends only explicitly permitted non-secret launcher/game presence fields (never tokens, paths,
-//! arguments, accounts, or server addresses). Runs on an isolated background thread with bounded
+//! arguments, accounts, or server addresses). Runs in a background task with bounded
 //! timeouts so a missing or unresponsive Discord client never stalls the launcher.
 
-use std::{
-    io::{self, Read},
-    sync::mpsc::{self, RecvTimeoutError, SyncSender},
-    time::{Duration, Instant},
+use std::{io, time::Duration};
+
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::watch,
+    task::JoinHandle,
+    time::{Instant, timeout},
 };
 
 use parking_lot::Mutex;
@@ -143,359 +146,225 @@ pub fn build_activity(
     })
 }
 
-fn encode_frame(opcode: u32, payload: &[u8]) -> io::Result<Vec<u8>> {
-    let len = u32::try_from(payload.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Discord IPC payload too large"))?;
-    let mut out = Vec::with_capacity(8 + payload.len());
-    out.extend_from_slice(&opcode.to_le_bytes());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(payload);
-    Ok(out)
+trait IpcStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> IpcStream for T {}
+
+async fn write_frame(stream: &mut dyn IpcStream, opcode: u32, payload: &[u8]) -> io::Result<()> {
+    if payload.len() > MAX_IPC_FRAME_BYTES {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    stream.write_u32_le(opcode).await?;
+    stream.write_u32_le(payload.len() as u32).await?;
+    stream.write_all(payload).await
 }
 
-fn decode_frame<R: Read>(reader: &mut R) -> io::Result<(u32, Vec<u8>)> {
-    let mut header = [0u8; 8];
-    reader.read_exact(&mut header)?;
-    let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-    let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+async fn read_frame(stream: &mut dyn IpcStream) -> io::Result<(u32, Vec<u8>)> {
+    let opcode = stream.read_u32_le().await?;
+    let length = stream.read_u32_le().await? as usize;
     if length > MAX_IPC_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Discord IPC reply exceeded maximum frame size",
         ));
     }
-    let mut body = vec![0u8; length];
-    if length > 0 {
-        reader.read_exact(&mut body)?;
-    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await?;
     Ok((opcode, body))
 }
 
-#[cfg(windows)]
-mod transport {
-    use std::{
-        fs::{File, OpenOptions},
-        io::{self, Read, Write},
-        os::windows::io::AsRawHandle,
-        time::{Duration, Instant},
-    };
-
-    use windows::Win32::{Foundation::HANDLE, System::Pipes::PeekNamedPipe};
-
-    use super::{IPC_IO_TIMEOUT, decode_frame, encode_frame};
-
-    pub struct IpcConnection {
-        pipe: File,
-    }
-
-    impl IpcConnection {
-        pub fn connect() -> io::Result<Self> {
-            let mut last_err = io::Error::new(io::ErrorKind::NotFound, "Discord IPC pipe not found");
-            for slot in 0..10 {
-                let path = format!(r"\\.\pipe\discord-ipc-{slot}");
-                match OpenOptions::new().read(true).write(true).open(&path) {
-                    Ok(pipe) => return Ok(Self { pipe }),
-                    Err(err) => last_err = err,
-                }
-            }
-            Err(last_err)
-        }
-
-        pub fn send_json(&mut self, opcode: u32, payload: &serde_json::Value) -> io::Result<()> {
-            let bytes = serde_json::to_vec(payload).map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-            let frame = encode_frame(opcode, &bytes)?;
-            self.pipe.write_all(&frame)?;
-            self.pipe.flush()
-        }
-
-        pub fn recv_frame(&mut self) -> io::Result<(u32, Vec<u8>)> {
-            let deadline = Instant::now() + IPC_IO_TIMEOUT;
-            let handle = HANDLE(self.pipe.as_raw_handle());
-            loop {
-                let mut available: u32 = 0;
-                unsafe {
-                    PeekNamedPipe(handle, None, 0, None, Some(&mut available), None)
-                        .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err.to_string()))?;
-                }
-                if available >= 8 {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for Discord IPC"));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            decode_frame(&mut self.pipe)
+async fn open_connection() -> io::Result<Box<dyn IpcStream>> {
+    #[cfg(windows)]
+    for slot in 0..10 {
+        if let Ok(pipe) =
+            tokio::net::windows::named_pipe::ClientOptions::new().open(format!(r"\\.\pipe\discord-ipc-{slot}"))
+        {
+            return Ok(Box::new(pipe));
         }
     }
+    #[cfg(unix)]
+    {
+        use std::path::PathBuf;
 
-    impl Read for IpcConnection {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.pipe.read(buf)
-        }
-    }
-}
-
-#[cfg(unix)]
-mod transport {
-    use std::{io, os::unix::net::UnixStream, path::PathBuf};
-
-    use super::{IPC_IO_TIMEOUT, decode_frame, encode_frame};
-
-    pub struct IpcConnection {
-        stream: UnixStream,
-    }
-
-    fn candidate_dirs() -> Vec<PathBuf> {
         let mut dirs = Vec::new();
         for key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
-            if let Some(val) = std::env::var_os(key)
-                && !val.is_empty()
-            {
+            if let Some(val) = std::env::var_os(key).filter(|val| !val.is_empty()) {
                 let base = PathBuf::from(val);
-                dirs.push(base.clone());
                 dirs.push(base.join("app").join("com.discordapp.Discord"));
                 dirs.push(base.join("snap.discord"));
+                dirs.push(base);
             }
         }
         dirs.push(PathBuf::from("/tmp"));
-        dirs
-    }
-
-    impl IpcConnection {
-        pub fn connect() -> io::Result<Self> {
-            let mut last_err = io::Error::new(io::ErrorKind::NotFound, "Discord IPC socket not found");
-            for dir in candidate_dirs() {
-                for slot in 0..10 {
-                    let path = dir.join(format!("discord-ipc-{slot}"));
-                    match UnixStream::connect(&path) {
-                        Ok(stream) => {
-                            let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
-                            let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
-                            return Ok(Self { stream });
-                        },
-                        Err(err) => last_err = err,
-                    }
+        for dir in dirs {
+            for slot in 0..10 {
+                if let Ok(stream) = tokio::net::UnixStream::connect(dir.join(format!("discord-ipc-{slot}"))).await {
+                    return Ok(Box::new(stream));
                 }
             }
-            Err(last_err)
-        }
-
-        pub fn send_json(&mut self, opcode: u32, payload: &serde_json::Value) -> io::Result<()> {
-            use std::io::Write;
-            let bytes = serde_json::to_vec(payload).map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-            let frame = encode_frame(opcode, &bytes)?;
-            self.stream.write_all(&frame)?;
-            self.stream.flush()
-        }
-
-        pub fn recv_frame(&mut self) -> io::Result<(u32, Vec<u8>)> {
-            decode_frame(&mut self.stream)
         }
     }
+    Err(io::ErrorKind::NotFound.into())
 }
 
-enum WorkerCommand {
-    SetDesired(Option<DiscordActivity>),
-    Shutdown,
+async fn wait_for_response(stream: &mut dyn IpcStream, nonce: Option<&str>) -> io::Result<()> {
+    for _ in 0..8 {
+        let (opcode, body) = read_frame(stream).await?;
+        match opcode {
+            OP_PING => write_frame(stream, OP_PONG, &body).await?,
+            OP_CLOSE => return Err(io::ErrorKind::ConnectionReset.into()),
+            OP_FRAME => {
+                let value: serde_json::Value = serde_json::from_slice(&body)?;
+                let event = value.get("evt").and_then(serde_json::Value::as_str);
+                let command = value.get("cmd").and_then(serde_json::Value::as_str);
+                if event == Some("ERROR") {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                if match nonce {
+                    Some(nonce) => {
+                        command == Some("SET_ACTIVITY")
+                            && value.get("nonce").and_then(serde_json::Value::as_str) == Some(nonce)
+                    },
+                    None => command == Some("DISPATCH") && event == Some("READY"),
+                } {
+                    return Ok(());
+                }
+            },
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    Err(io::ErrorKind::InvalidData.into())
 }
 
+async fn connect(app_id: &str) -> io::Result<Box<dyn IpcStream>> {
+    timeout(IPC_IO_TIMEOUT, async {
+        let mut stream = open_connection().await?;
+        let handshake = serde_json::to_vec(&serde_json::json!({"v": 1, "client_id": app_id}))?;
+        write_frame(stream.as_mut(), OP_HANDSHAKE, &handshake).await?;
+        wait_for_response(stream.as_mut(), None).await?;
+        Ok(stream)
+    })
+    .await?
+}
+
+async fn publish(stream: &mut dyn IpcStream, activity: Option<&DiscordActivity>) -> io::Result<()> {
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {"pid": std::process::id(), "activity": activity},
+        "nonce": nonce,
+    }))?;
+    timeout(IPC_IO_TIMEOUT, async {
+        write_frame(stream, OP_FRAME, &payload).await?;
+        wait_for_response(stream, Some(&nonce)).await
+    })
+    .await?
+}
+
+#[derive(Default)]
 struct WorkerSlot {
-    sender: Option<SyncSender<WorkerCommand>>,
-    last_desired: Option<DiscordActivity>,
+    sender: Option<watch::Sender<DiscordActivity>>,
+    task: Option<JoinHandle<()>>,
 }
 
-/// Thread-safe handle owned by `BackendState` that lazily spawns the Discord IPC worker on first enable.
+/// Owns the Discord connection and coalesces presence updates to the latest value.
+#[derive(Default)]
 pub struct DiscordRpcManager {
     slot: Mutex<WorkerSlot>,
 }
 
-impl Default for DiscordRpcManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl DiscordRpcManager {
     pub fn new() -> Self {
-        Self {
-            slot: Mutex::new(WorkerSlot {
-                sender: None,
-                last_desired: None,
-            }),
-        }
+        Self::default()
     }
 
-    /// Updates Discord Rich Presence if the computed activity changed. Deduplicated so periodic ticks are free.
     pub fn sync(&self, config: &DiscordRichPresenceConfig, game: Option<&RunningGameSnapshot>) {
-        let desired = build_activity(config, game);
         let mut slot = self.slot.lock();
-        if slot.last_desired == desired {
+        let Some(desired) = build_activity(config, game) else {
+            slot.sender.take();
             return;
-        }
-        slot.last_desired = desired.clone();
-
-        if desired.is_none() && slot.sender.is_none() {
-            return;
-        }
-
-        if slot.sender.is_none() {
-            let Some(app_id) = application_id() else {
-                log::warn!("Discord Rich Presence disabled: invalid application ID");
-                return;
-            };
-            let (tx, rx) = mpsc::sync_channel::<WorkerCommand>(16);
-            match std::thread::Builder::new()
-                .name("aurora-discord-rpc".into())
-                .spawn(move || run_worker(app_id, rx))
-            {
-                Ok(_) => slot.sender = Some(tx),
-                Err(err) => {
-                    log::warn!("Could not spawn Discord Rich Presence worker: {err}");
-                    return;
-                },
-            }
-        }
-
-        if let Some(sender) = &slot.sender {
-            let _ = sender.try_send(WorkerCommand::SetDesired(desired));
-        }
-    }
-
-    /// Clears any active presence and terminates the background worker cleanly.
-    pub fn shutdown(&self) {
-        let sender = {
-            let mut slot = self.slot.lock();
-            slot.last_desired = None;
-            slot.sender.take()
         };
-        if let Some(sender) = sender {
-            let _ = sender.send(WorkerCommand::Shutdown);
-        }
-    }
-}
-
-fn perform_handshake(conn: &mut transport::IpcConnection, app_id: &str) -> io::Result<()> {
-    let payload = serde_json::json!({
-        "v": 1,
-        "client_id": app_id,
-    });
-    conn.send_json(OP_HANDSHAKE, &payload)?;
-    let (opcode, _body) = conn.recv_frame()?;
-    if opcode == OP_CLOSE {
-        return Err(io::Error::new(io::ErrorKind::ConnectionReset, "Discord closed IPC during handshake"));
-    }
-    Ok(())
-}
-
-fn send_set_activity(conn: &mut transport::IpcConnection, activity: Option<&DiscordActivity>) -> io::Result<()> {
-    let nonce = uuid::Uuid::new_v4().to_string();
-    let payload = serde_json::json!({
-        "cmd": "SET_ACTIVITY",
-        "args": {
-            "pid": std::process::id(),
-            "activity": activity,
-        },
-        "nonce": nonce,
-    });
-    conn.send_json(OP_FRAME, &payload)?;
-    let (opcode, body) = conn.recv_frame()?;
-    if opcode == OP_PING {
-        let pong = serde_json::from_slice(&body).unwrap_or_else(|_| serde_json::json!({}));
-        let _ = conn.send_json(OP_PONG, &pong);
-    } else if opcode == OP_CLOSE {
-        return Err(io::Error::new(io::ErrorKind::ConnectionReset, "Discord closed IPC after SET_ACTIVITY"));
-    }
-    Ok(())
-}
-
-fn disconnect_cleanly(conn_slot: &mut Option<transport::IpcConnection>) {
-    if let Some(mut conn) = conn_slot.take() {
-        let _ = send_set_activity(&mut conn, None);
-        let _ = conn.send_json(OP_CLOSE, &serde_json::json!({}));
-    }
-}
-
-fn run_worker(app_id: &'static str, rx: mpsc::Receiver<WorkerCommand>) {
-    let mut conn: Option<transport::IpcConnection> = None;
-    let mut desired: Option<DiscordActivity> = None;
-    let mut dirty = false;
-    let mut next_connect_at = Instant::now();
-
-    loop {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(WorkerCommand::SetDesired(next)) => {
-                if desired != next {
-                    desired = next;
-                    dirty = true;
+        if let Some(sender) = &slot.sender
+            && !sender.is_closed()
+        {
+            sender.send_if_modified(|current| {
+                if *current == desired {
+                    return false;
                 }
-            },
-            Ok(WorkerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
-                disconnect_cleanly(&mut conn);
-                return;
-            },
-            Err(RecvTimeoutError::Timeout) => {},
+                *current = desired;
+                true
+            });
+            return;
         }
 
-        // Drain any coalesced newer updates.
-        while let Ok(cmd) = rx.try_recv() {
-            match cmd {
-                WorkerCommand::SetDesired(next) => {
-                    if desired != next {
-                        desired = next;
-                        dirty = true;
-                    }
-                },
-                WorkerCommand::Shutdown => {
-                    disconnect_cleanly(&mut conn);
-                    return;
-                },
+        let Some(app_id) = application_id() else {
+            return;
+        };
+        let (sender, rx) = watch::channel(desired);
+        let previous_task = slot.task.take();
+        slot.sender = Some(sender);
+        slot.task = Some(tokio::spawn(async move {
+            if let Some(previous_task) = previous_task {
+                let _ = previous_task.await;
             }
-        }
+            run_worker(app_id, rx).await;
+        }));
+    }
 
-        match &desired {
-            None => {
-                if conn.is_some() {
-                    disconnect_cleanly(&mut conn);
-                }
-                dirty = false;
-            },
-            Some(activity) => {
-                if conn.is_none() {
-                    if Instant::now() < next_connect_at {
-                        continue;
-                    }
-                    match transport::IpcConnection::connect() {
-                        Ok(mut new_conn) => match perform_handshake(&mut new_conn, app_id) {
-                            Ok(()) => {
-                                log::debug!("Connected to Discord Rich Presence IPC");
-                                conn = Some(new_conn);
-                                dirty = true;
-                            },
-                            Err(err) => {
-                                log::debug!("Discord IPC handshake failed: {err}");
-                                next_connect_at = Instant::now() + RECONNECT_BACKOFF;
-                                continue;
-                            },
-                        },
-                        Err(_) => {
-                            next_connect_at = Instant::now() + RECONNECT_BACKOFF;
-                            continue;
-                        },
-                    }
-                }
-
-                if dirty && let Some(active_conn) = conn.as_mut() {
-                    if let Err(err) = send_set_activity(active_conn, Some(activity)) {
-                        log::debug!("Discord IPC SET_ACTIVITY failed: {err}");
-                        conn = None;
-                        next_connect_at = Instant::now() + RECONNECT_BACKOFF;
-                    } else {
-                        dirty = false;
-                    }
-                }
-            },
+    /// Clears active presence and waits for the bounded IPC task to exit.
+    pub async fn shutdown(&self) {
+        let task = {
+            let mut slot = self.slot.lock();
+            slot.sender.take();
+            slot.task.take()
+        };
+        if let Some(task) = task {
+            let _ = task.await;
         }
+    }
+}
+
+async fn run_worker(app_id: &'static str, mut rx: watch::Receiver<DiscordActivity>) {
+    let mut connection = None;
+    let mut backoff = RECONNECT_BACKOFF;
+    let mut next_publish = Instant::now();
+    let mut retry_at = Instant::now();
+    loop {
+        // A changed activity wakes an existing connection immediately. It does not bypass reconnect backoff.
+        let deadline = retry_at.max(next_publish);
+        tokio::select! {
+            biased;
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                next_publish = Instant::now();
+            },
+            _ = tokio::time::sleep_until(deadline) => {},
+        }
+        if Instant::now() < retry_at {
+            continue;
+        }
+        if connection.is_none() {
+            connection = connect(app_id).await.ok();
+        }
+        if rx.has_changed().is_err() {
+            break;
+        }
+        let desired = rx.borrow_and_update().clone();
+        if let Some(stream) = connection.as_mut()
+            && publish(stream.as_mut(), Some(&desired)).await.is_ok()
+        {
+            backoff = RECONNECT_BACKOFF;
+            next_publish = Instant::now() + RECONNECT_BACKOFF;
+            continue;
+        }
+        connection = None;
+        retry_at = Instant::now() + backoff;
+        backoff = (2 * backoff).min(Duration::from_secs(120));
+    }
+
+    if let Some(mut stream) = connection {
+        let _ = publish(stream.as_mut(), None).await;
     }
 }
 
@@ -511,20 +380,24 @@ mod tests {
         assert!(validate_application_id("000000000000000000").is_none());
     }
 
-    #[test]
-    fn encodes_and_decodes_ipc_frames_and_rejects_oversized() {
-        let payload = br#"{"v":1,"client_id":"1553653987545317396"}"#;
-        let encoded = encode_frame(OP_HANDSHAKE, payload).unwrap();
-        let mut cursor = io::Cursor::new(encoded);
-        let (op, body) = decode_frame(&mut cursor).unwrap();
-        assert_eq!(op, OP_HANDSHAKE);
-        assert_eq!(body, payload);
+    #[tokio::test]
+    async fn ipc_responds_to_ping_before_accepting_matching_activity_ack() {
+        let (mut launcher, mut discord) = tokio::io::duplex(1024);
+        let server = async {
+            let (opcode, bytes) = read_frame(&mut discord).await.unwrap();
+            assert_eq!(opcode, OP_FRAME);
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            write_frame(&mut discord, OP_PING, b"keepalive").await.unwrap();
+            assert_eq!(read_frame(&mut discord).await.unwrap(), (OP_PONG, b"keepalive".to_vec()));
+            let ack = serde_json::json!({"cmd": "SET_ACTIVITY", "nonce": value["nonce"]});
+            write_frame(&mut discord, OP_FRAME, &serde_json::to_vec(&ack).unwrap()).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(publish(&mut launcher, None), server);
+        assert!(result.is_ok());
 
-        let mut huge_header = Vec::new();
-        huge_header.extend_from_slice(&OP_FRAME.to_le_bytes());
-        huge_header.extend_from_slice(&((MAX_IPC_FRAME_BYTES as u32) + 1).to_le_bytes());
-        let mut cursor = io::Cursor::new(huge_header);
-        assert!(decode_frame(&mut cursor).is_err());
+        discord.write_u32_le(OP_FRAME).await.unwrap();
+        discord.write_u32_le((MAX_IPC_FRAME_BYTES + 1) as u32).await.unwrap();
+        assert_eq!(read_frame(&mut launcher).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

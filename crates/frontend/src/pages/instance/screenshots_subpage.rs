@@ -1,5 +1,6 @@
 use std::{
-    fs,
+    collections::HashMap,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
     time::UNIX_EPOCH,
@@ -7,14 +8,17 @@ use std::{
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Sizable, WindowExt,
+    ActiveTheme as _, Disableable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     notification::{Notification, NotificationType},
     scroll::ScrollableElement,
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex,
 };
+
+use image::{Frame, ImageReader, Limits};
 
 use crate::{
     aurora_ui::{
@@ -28,18 +32,26 @@ use crate::{
 };
 
 const MAX_SCREENSHOTS: usize = 200;
+const TILE_WIDTH: Rems = rems(13.75);
+const TILE_HEIGHT: Rems = rems(7.75);
+const PREVIEW_WIDTH: Rems = rems(47.5);
+const PREVIEW_HEIGHT: Rems = rems(30.0);
+const THUMBNAIL_PIXELS: u32 = 440;
 
 #[derive(Clone)]
 struct ScreenshotEntry {
     path: PathBuf,
+    scanned_dir: Arc<Path>,
     file_name: SharedString,
     modified_ms: i64,
     size_bytes: u64,
+    thumbnail: Option<Arc<RenderImage>>,
 }
 
 pub struct InstanceScreenshotsSubpage {
     screenshots_dir: Arc<Path>,
-    entries: Option<Vec<ScreenshotEntry>>,
+    entries: Vec<ScreenshotEntry>,
+    loading: bool,
     _load_task: Task<()>,
 }
 
@@ -48,21 +60,46 @@ impl InstanceScreenshotsSubpage {
         let screenshots_dir: Arc<Path> = instance.read(cx).dot_minecraft_folder.join("screenshots").into();
         let mut this = Self {
             screenshots_dir,
-            entries: None,
+            entries: Vec::new(),
+            loading: false,
             _load_task: Task::ready(()),
         };
+        cx.on_release(|page: &mut Self, cx| {
+            for image in page.entries.drain(..).filter_map(|entry| entry.thumbnail) {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         this.refresh(window, cx);
         this
     }
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.entries = None;
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        cx.notify();
         let dir = self.screenshots_dir.clone();
-        let bg = cx.background_executor().spawn(async move { scan_screenshots(&dir) });
+        let cached = self.entries.iter().cloned().map(|entry| (entry.path.clone(), entry)).collect();
+        let bg = cx.background_executor().spawn(async move { scan_screenshots(&dir, cached) });
         self._load_task = cx.spawn_in(window, async move |this, cx| {
-            let list = bg.await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.entries = Some(list);
+            let result = bg.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.loading = false;
+                match result {
+                    Ok(list) => {
+                        let thumbnails: std::collections::HashSet<_> =
+                            list.iter().filter_map(|entry| entry.thumbnail.as_ref().map(|image| image.id)).collect();
+                        for old in this.entries.drain(..).filter_map(|entry| entry.thumbnail) {
+                            if !thumbnails.contains(&old.id) {
+                                let _ = window.drop_image(old);
+                            }
+                        }
+                        this.entries = list;
+                    },
+                    Err(error) => screenshot_warning(t::aurora::screenshots_scan_error(&error.to_string()), window, cx),
+                }
                 cx.notify();
             });
         });
@@ -73,7 +110,7 @@ impl InstanceScreenshotsSubpage {
         let screenshots_dir = self.screenshots_dir.clone();
         let confirm_delete = cx.new(|_| false);
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let confirming = *confirm_delete.read(cx);
             let muted = cx.theme().muted_foreground;
             let path = entry.path.clone();
@@ -82,7 +119,8 @@ impl InstanceScreenshotsSubpage {
             let open_path = path.clone();
             let copy_path = path.clone();
             let folder_path = screenshots_dir.clone();
-            let delete_path = path.clone();
+            let delete_entry = entry.clone();
+            let delete_dir = screenshots_dir.clone();
             let confirm_entity_toggle = confirm_delete.clone();
             let confirm_entity_cancel = confirm_delete.clone();
             let entity_after_delete = entity.clone();
@@ -96,8 +134,10 @@ impl InstanceScreenshotsSubpage {
                         .small()
                         .icon(PandoraIcon::ExternalLink)
                         .label(t::aurora::screenshots_open_file())
-                        .on_click(move |_, _, _| {
-                            let _ = open::that_detached(&open_path);
+                        .on_click(move |_, window, cx| {
+                            if let Err(error) = open::that_detached(&open_path) {
+                                screenshot_warning(t::aurora::screenshots_open_error(&error.to_string()), window, cx);
+                            }
                         }),
                 )
                 .child(
@@ -140,17 +180,29 @@ impl InstanceScreenshotsSubpage {
                             .small()
                             .label(t::aurora::world_backups_delete())
                             .on_click(move |_, window, cx| {
-                                if let Err(err) = fs::remove_file(&delete_path) {
-                                    let note: Notification = (
-                                        NotificationType::Warning,
-                                        SharedString::from(format!("Could not delete screenshot: {err}")),
-                                    )
-                                        .into();
-                                    window.push_notification(note.autohide(true), cx);
-                                } else {
-                                    let _ = entity_after_delete.update(cx, |page, cx| page.refresh(window, cx));
-                                }
+                                let dir = delete_dir.clone();
+                                let entry = delete_entry.clone();
+                                let entity = entity_after_delete.clone();
+                                let task =
+                                    cx.background_executor().spawn(async move { delete_screenshot(&dir, &entry) });
                                 window.close_dialog(cx);
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        let result = task.await;
+                                        let _ = cx.update(|window, cx| match result {
+                                            Ok(()) => {
+                                                let _ = entity.update(cx, |page, cx| page.refresh(window, cx));
+                                            },
+                                            Err(error) => {
+                                                screenshot_warning(
+                                                    t::aurora::screenshots_delete_error(&error.to_string()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        });
+                                    })
+                                    .detach();
                             }),
                     );
             } else {
@@ -160,6 +212,7 @@ impl InstanceScreenshotsSubpage {
                         .danger()
                         .small()
                         .icon(PandoraIcon::Trash2)
+                        .tooltip(t::aurora::screenshots_delete())
                         .on_click(move |_, _, cx| {
                             confirm_entity_toggle.update(cx, |v, cx| {
                                 *v = true;
@@ -175,7 +228,7 @@ impl InstanceScreenshotsSubpage {
                     .items_center()
                     .justify_center()
                     .p(SPACE_2)
-                    .child(gpui::img(path).max_w_full().max_h(px(480.0)).object_fit(ObjectFit::Contain)),
+                    .child(gpui::img(path).max_w_full().max_h(PREVIEW_HEIGHT).object_fit(ObjectFit::Contain)),
             );
             if confirming {
                 body = body.child(
@@ -186,7 +239,12 @@ impl InstanceScreenshotsSubpage {
                 );
             }
 
-            dialog.overlay_closable(true).w(px(760.0)).title(file_name).child(body).footer(footer)
+            dialog
+                .overlay_closable(true)
+                .w(PREVIEW_WIDTH.to_pixels(window.rem_size()))
+                .title(file_name)
+                .child(body)
+                .footer(footer)
         });
     }
 }
@@ -205,6 +263,8 @@ impl Render for InstanceScreenshotsSubpage {
                     .compact()
                     .small()
                     .icon(PandoraIcon::RefreshCcw)
+                    .tooltip(t::aurora::screenshots_refresh())
+                    .disabled(self.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
@@ -216,15 +276,15 @@ impl Render for InstanceScreenshotsSubpage {
                     .on_click(move |_, window, cx| crate::open_folder(&screenshots_dir, window, cx)),
             );
 
-        let body: AnyElement = match &self.entries {
-            None => h_flex()
+        let body: AnyElement = match self.entries.as_slice() {
+            [] if self.loading => h_flex()
                 .size_full()
                 .justify_center()
                 .items_center()
                 .p(SPACE_4)
                 .child(Spinner::new().color(muted))
                 .into_any_element(),
-            Some(list) if list.is_empty() => components::well(cx)
+            [] => components::well(cx)
                 .flex()
                 .size_full()
                 .items_center()
@@ -234,17 +294,32 @@ impl Render for InstanceScreenshotsSubpage {
                 .text_color(muted)
                 .child(t::aurora::screenshots_empty())
                 .into_any_element(),
-            Some(list) => {
+            list => {
                 let cards = list.iter().enumerate().map(|(idx, entry)| {
                     let entry_for_click = entry.clone();
+                    let entry_for_keyboard = entry.clone();
+                    let focus_color = cx.theme().ring;
+                    let thumbnail = entry.thumbnail.clone();
                     let subtitle =
                         format!("{} \u{b7} {}", format_timestamp(entry.modified_ms), format_size(entry.size_bytes));
                     div()
                         .id(("screenshot-tile", idx))
+                        .tab_index(0)
+                        .focus_visible(move |style| style.border_1().border_color(focus_color))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.open_preview(entry_for_keyboard.clone(), window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .tooltip({
+                            let name = entry.file_name.clone();
+                            move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                        })
                         .relative()
                         .flex()
                         .flex_col()
-                        .w(px(220.0))
+                        .w(TILE_WIDTH)
                         .bg(cx.theme().sidebar)
                         .p(SPACE_2)
                         .gap(SPACE_1)
@@ -254,12 +329,19 @@ impl Render for InstanceScreenshotsSubpage {
                             this.open_preview(entry_for_click.clone(), window, cx);
                         }))
                         .child(
-                            div()
+                            components::well(cx)
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .w_full()
-                                .h(px(124.0))
+                                .h(TILE_HEIGHT)
                                 .overflow_hidden()
-                                .bg(cx.theme().background)
-                                .child(gpui::img(entry.path.clone()).size_full().object_fit(ObjectFit::Cover)),
+                                .when_some(thumbnail, |tile, image| {
+                                    tile.child(gpui::img(image).size_full().object_fit(ObjectFit::Cover))
+                                })
+                                .when(entry.thumbnail.is_none(), |tile| {
+                                    tile.text_xs().text_color(muted).child(t::aurora::screenshots_preview_unavailable())
+                                }),
                         )
                         .child(
                             div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(entry.file_name.clone()),
@@ -270,6 +352,7 @@ impl Render for InstanceScreenshotsSubpage {
                 let cell = Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent);
                 div()
                     .id("screenshots-scroll")
+                    .tab_group()
                     .size_full()
                     .overflow_y_scrollbar()
                     .child(ResponsiveGrid::new(cell).size_full().gap(SPACE_3).children(cards))
@@ -287,17 +370,21 @@ impl Render for InstanceScreenshotsSubpage {
     }
 }
 
-fn scan_screenshots(dir: &Path) -> Vec<ScreenshotEntry> {
-    let Ok(read_dir) = fs::read_dir(dir) else {
-        return Vec::new();
+fn scan_screenshots(dir: &Path, mut cached: HashMap<PathBuf, ScreenshotEntry>) -> io::Result<Vec<ScreenshotEntry>> {
+    let read_dir = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
+    let scanned_dir: Arc<Path> = dir.canonicalize()?.into();
     let mut items = Vec::new();
-    for entry in read_dir.flatten() {
+    for entry in read_dir {
+        let entry = entry?;
         let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if !meta.file_type().is_file() {
+        if !meta.is_file() || is_link(&meta) {
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
@@ -308,22 +395,91 @@ fn scan_screenshots(dir: &Path) -> Vec<ScreenshotEntry> {
         else {
             continue;
         };
-        let modified_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let modified_ms = modified_ms(&meta);
         items.push(ScreenshotEntry {
             path,
+            scanned_dir: scanned_dir.clone(),
             file_name,
             modified_ms,
             size_bytes: meta.len(),
+            thumbnail: None,
         });
     }
     items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| b.file_name.cmp(&a.file_name)));
     items.truncate(MAX_SCREENSHOTS);
-    items
+    for entry in &mut items {
+        entry.thumbnail = match cached.remove(&entry.path) {
+            Some(old) if old.modified_ms == entry.modified_ms && old.size_bytes == entry.size_bytes => old.thumbnail,
+            _ => decode_thumbnail(&entry.path),
+        };
+    }
+    Ok(items)
+}
+
+fn modified_ms(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_symlink()
+    }
+}
+
+/// Deletes one screenshot the gallery listed. The folder may be a sync group's link to the synced store, so it is
+/// trusted only when it still resolves to the folder that was scanned.
+fn delete_screenshot(dir: &Path, entry: &ScreenshotEntry) -> io::Result<()> {
+    let canonical_dir = dir.canonicalize()?;
+    if !fs::metadata(&canonical_dir)?.is_dir() || canonical_dir != entry.scanned_dir.as_ref() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, t::aurora::screenshots_invalid_location()));
+    }
+    let path = canonical_dir.join(entry.path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_file()
+        || is_link(&metadata)
+        || metadata.len() != entry.size_bytes
+        || modified_ms(&metadata) != entry.modified_ms
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t::aurora::screenshots_changed()));
+    }
+    fs::remove_file(path)
+}
+
+fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
+    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    if !matches!(
+        reader.format()?,
+        image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP
+    ) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut thumbnail = reader.decode().ok()?.thumbnail(THUMBNAIL_PIXELS, THUMBNAIL_PIXELS).into_rgba8();
+    for pixel in thumbnail.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new([Frame::new(thumbnail)])))
+}
+
+fn screenshot_warning(message: String, window: &mut Window, cx: &mut App) {
+    let note: Notification = (NotificationType::Warning, SharedString::from(message)).into();
+    window.push_notification(note.autohide(true), cx);
 }
 
 fn format_timestamp(ms: i64) -> String {

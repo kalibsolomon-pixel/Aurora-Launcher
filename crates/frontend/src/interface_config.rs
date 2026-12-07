@@ -1,18 +1,20 @@
 use std::{cmp::Ordering, io::Write, path::Path, sync::Arc, time::Duration};
 
 use bridge::instance::InstanceContentSummary;
-use gpui::{App, BorrowAppContext, SharedString, Task};
+use gpui::{App, AppContext, BorrowAppContext, SharedString, Task};
 use rand::RngCore;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{component::named_dropdown::DropdownName, pages::instance::instance_page::InstanceSubpageType, ui::PageType};
 
 struct InterfaceConfigHolder {
     config: InterfaceConfig,
     write_task: Option<Task<()>>,
-    path: Arc<Path>,
+    save_queue: mpsc::UnboundedSender<(Vec<u8>, oneshot::Sender<()>)>,
+    _save_worker: Task<()>,
 }
 
 impl gpui::Global for InterfaceConfigHolder {}
@@ -90,17 +92,17 @@ pub struct InterfaceConfig {
     pub playtime_range: PlaytimeRange,
     /// Lowercased trimmed server addresses pinned as favourites across Home, Overview, and Worlds.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub favourite_servers: FxHashSet<String>,
+    pub favourite_servers: Arc<FxHashSet<String>>,
     /// Instance names pinned to the top of the Instances page.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub pinned_instances: FxHashSet<String>,
     /// User-defined tags per instance name.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_tags: FxHashMap<String, Vec<String>>,
-    /// SHA-256 hex digests of favourited skins in the skin library.
+    /// Content keys of favourited skins in the skin library.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub favourite_skins: FxHashSet<String>,
-    /// Optional user-assigned display names for skins, keyed by SHA-256 hex digest.
+    /// Optional user-assigned display names for skins, keyed by skin content.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub skin_names: FxHashMap<String, String>,
 
@@ -188,8 +190,9 @@ impl InterfaceConfig {
         if key.is_empty() {
             return false;
         }
-        if !self.favourite_servers.remove(&key) {
-            self.favourite_servers.insert(key);
+        let favourites = Arc::make_mut(&mut self.favourite_servers);
+        if !favourites.remove(&key) {
+            favourites.insert(key);
             true
         } else {
             false
@@ -231,31 +234,54 @@ impl InterfaceConfig {
         }
     }
 
-    pub fn is_skin_favourite(&self, sha256_hex: &str) -> bool {
-        self.favourite_skins.contains(sha256_hex)
+    pub(crate) fn move_instance_metadata(from: &str, to: &str, cx: &mut App) {
+        let config = Self::get(cx);
+        if !config.is_instance_pinned(from) && !config.instance_tags.contains_key(from) {
+            return;
+        }
+        let config = Self::get_mut(cx);
+        if config.pinned_instances.remove(from) {
+            config.pinned_instances.insert(to.to_owned());
+        }
+        if let Some(tags) = config.instance_tags.remove(from) {
+            config.instance_tags.insert(to.to_owned(), tags);
+        }
     }
 
-    pub fn toggle_skin_favourite(&mut self, sha256_hex: &str) -> bool {
-        if !self.favourite_skins.remove(sha256_hex) {
-            self.favourite_skins.insert(sha256_hex.to_owned());
+    pub(crate) fn remove_instance_metadata(name: &str, cx: &mut App) {
+        let config = Self::get(cx);
+        if config.is_instance_pinned(name) || config.instance_tags.contains_key(name) {
+            let config = Self::get_mut(cx);
+            config.pinned_instances.remove(name);
+            config.instance_tags.remove(name);
+        }
+    }
+
+    pub fn is_skin_favourite(&self, key: &str) -> bool {
+        self.favourite_skins.contains(key)
+    }
+
+    pub fn toggle_skin_favourite(&mut self, key: &str) -> bool {
+        if !self.favourite_skins.remove(key) {
+            self.favourite_skins.insert(key.to_owned());
             true
         } else {
             false
         }
     }
 
-    pub fn skin_name(&self, sha256_hex: &str) -> Option<&str> {
-        self.skin_names.get(sha256_hex).map(String::as_str)
+    pub fn skin_name(&self, key: &str) -> Option<&str> {
+        self.skin_names.get(key).map(String::as_str)
     }
 
-    pub fn set_skin_name(&mut self, sha256_hex: &str, name: Option<String>) {
+    pub fn set_skin_name(&mut self, key: &str, name: Option<String>) {
         let cleaned = name.map(|s| s.trim().chars().take(48).collect::<String>());
         match cleaned {
             Some(value) if !value.is_empty() => {
-                self.skin_names.insert(sha256_hex.to_owned(), value);
+                self.skin_names.insert(key.to_owned(), value);
             },
             _ => {
-                self.skin_names.remove(sha256_hex);
+                self.skin_names.remove(key);
             },
         }
     }
@@ -443,7 +469,7 @@ impl Default for InterfaceConfig {
             instance_groups_closed: Default::default(),
             instance_subpage: Default::default(),
             playtime_range: PlaytimeRange::default(),
-            favourite_servers: FxHashSet::default(),
+            favourite_servers: Arc::default(),
             pinned_instances: FxHashSet::default(),
             instance_tags: FxHashMap::default(),
             favourite_skins: FxHashSet::default(),
@@ -509,10 +535,21 @@ impl InstancesViewMode {
 
 impl InterfaceConfig {
     pub fn init(cx: &mut App, path: Arc<Path>) {
+        let config = try_read_json(&path);
+        let (save_queue, mut requests) = mpsc::unbounded_channel::<(Vec<u8>, oneshot::Sender<()>)>();
+        let save_worker = cx.background_spawn(async move {
+            while let Some((bytes, finished)) = requests.recv().await {
+                if let Err(error) = write_safe(&path, &bytes) {
+                    log::warn!("Failed to save interface settings: {error}");
+                }
+                let _ = finished.send(());
+            }
+        });
         cx.set_global(InterfaceConfigHolder {
-            config: try_read_json(&path),
+            config,
             write_task: None,
-            path,
+            save_queue,
+            _save_worker: save_worker,
         });
     }
 
@@ -520,8 +557,13 @@ impl InterfaceConfig {
         &cx.global::<InterfaceConfigHolder>().config
     }
 
-    pub fn force_save(cx: &mut App) {
-        cx.global_mut::<InterfaceConfigHolder>().write_to_disk();
+    pub fn force_save(cx: &mut App) -> impl Future<Output = ()> + use<> {
+        let finished = cx.global_mut::<InterfaceConfigHolder>().queue_save();
+        async move {
+            if let Some(finished) = finished {
+                let _ = finished.await;
+            }
+        }
     }
 
     pub fn get_mut(cx: &mut App) -> &mut Self {
@@ -529,7 +571,7 @@ impl InterfaceConfig {
             let task = cx.spawn(async |app| {
                 app.background_executor().timer(Duration::from_secs(5)).await;
                 _ = app.update_global::<InterfaceConfigHolder, _>(|holder, _| {
-                    holder.write_to_disk();
+                    let _ = holder.queue_save();
                 });
             });
 
@@ -543,12 +585,12 @@ impl InterfaceConfig {
 }
 
 impl InterfaceConfigHolder {
-    fn write_to_disk(&mut self) {
+    fn queue_save(&mut self) -> Option<oneshot::Receiver<()>> {
         self.write_task = None;
-        let Ok(bytes) = serde_json::to_vec(&self.config) else {
-            return;
-        };
-        _ = write_safe(&self.path, &bytes);
+        let bytes = serde_json::to_vec(&self.config).ok()?;
+        let (reply, finished) = oneshot::channel();
+        self.save_queue.send((bytes, reply)).ok()?;
+        Some(finished)
     }
 }
 
@@ -582,4 +624,22 @@ pub(crate) fn write_safe(path: &Path, content: &[u8]) -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn loads_interface_preferences_written_before_aurora_extras() {
+        let config: InterfaceConfig = serde_json::from_str(r#"{"sidebar_width":216,"skin_list_sort_desc":true}"#).unwrap();
+        assert_eq!(config.sidebar_width, 216.0);
+        assert!(config.skin_list_sort_desc);
+        assert_eq!(config.playtime_range, PlaytimeRange::Last7Days);
+        assert!(!config.is_favourite_server("example.com"));
+        assert!(!config.is_instance_pinned("Example"));
+        assert!(config.tags_for_instance("Example").is_empty());
+        assert!(!config.is_skin_favourite("skin_key"));
+        assert_eq!(config.skin_name("skin_key"), None);
+    }
 }

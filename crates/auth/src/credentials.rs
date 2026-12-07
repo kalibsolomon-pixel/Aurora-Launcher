@@ -3,7 +3,10 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{MinecraftAccessToken, TokenWithExpiry, XstsToken};
+use crate::{
+    constants::CLIENT_ID,
+    models::{MinecraftAccessToken, TokenWithExpiry, XstsToken},
+};
 
 /// Refresh cached tokens slightly before their nominal expiry to absorb clock skew and network latency.
 const EXPIRY_SAFETY_MARGIN_SECS: i64 = 60;
@@ -68,7 +71,8 @@ fn is_fresh(now: DateTime<Utc>, expiry: DateTime<Utc>) -> bool {
 impl AccountCredentials {
     pub fn access_token(&self) -> Option<MinecraftAccessToken> {
         let now = Utc::now();
-        if let Some(access_token) = &self.access_token
+        if self.matches_client_id()
+            && let Some(access_token) = &self.access_token
             && is_fresh(now, access_token.expiry)
         {
             Some(MinecraftAccessToken(Arc::clone(&access_token.token)))
@@ -78,6 +82,12 @@ impl AccountCredentials {
     }
 
     pub fn stage(&mut self) -> AuthStageWithData {
+        if !self.matches_client_id() {
+            // The browser flow can now obtain an independent set of Aurora credentials.
+            *self = Self::default();
+            return AuthStageWithData::Initial;
+        }
+
         let now = Utc::now();
 
         // Try returning access token
@@ -123,6 +133,10 @@ impl AccountCredentials {
         // No valid stage, return initial stage
         AuthStageWithData::Initial
     }
+
+    fn matches_client_id(&self) -> bool {
+        self.msa_refresh_force_client_id.as_deref().is_none_or(|id| id == CLIENT_ID)
+    }
 }
 
 fn skip_if_none<T>(value: &Option<T>) -> bool {
@@ -132,6 +146,23 @@ fn skip_if_none<T>(value: &Option<T>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_for_another_client_are_not_used_at_any_stage() {
+        let mut creds = AccountCredentials {
+            msa_refresh: Some("fixture-refresh".into()),
+            msa_refresh_force_client_id: Some(format!("other-{CLIENT_ID}").into()),
+            access_token: Some(TokenWithExpiry {
+                token: "fixture-access".into(),
+                expiry: Utc::now() + Duration::seconds(600),
+            }),
+            ..Default::default()
+        };
+        assert!(creds.access_token().is_none());
+        assert_eq!(creds.stage().stage(), AuthStage::Initial);
+        assert!(creds.msa_refresh.is_none());
+        assert!(creds.access_token.is_none());
+    }
 
     #[test]
     fn nearly_expired_tokens_fall_back_to_refresh() {

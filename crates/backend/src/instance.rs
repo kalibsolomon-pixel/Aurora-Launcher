@@ -964,6 +964,10 @@ impl Instance {
         self.session_started_at.is_some()
     }
 
+    pub(crate) fn is_running_or_launching(&self) -> bool {
+        !matches!(self.status(), InstanceStatus::NotRunning)
+    }
+
     pub fn status(&self) -> InstanceStatus {
         if !self.processes.is_empty() {
             InstanceStatus::Running

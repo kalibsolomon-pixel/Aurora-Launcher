@@ -13,6 +13,9 @@ pub enum SecretStorageError {
     #[error("Not unique")]
     NotUnique,
     #[cfg(target_os = "windows")]
+    #[error("Credential exceeds the Windows Credential Manager size limit")]
+    CredentialTooLarge,
+    #[cfg(target_os = "windows")]
     #[error("Windows error: {0}")]
     WindowsError(#[from] windows::core::Error),
     #[cfg(target_os = "macos")]
@@ -179,8 +182,11 @@ mod inner {
                 return Ok(None);
             };
 
-            let raw = std::slice::from_raw_parts(creds.CredentialBlob, creds.CredentialBlobSize as usize);
-            let raw = raw.to_vec();
+            let raw = if creds.CredentialBlobSize == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(creds.CredentialBlob, creds.CredentialBlobSize as usize).to_vec()
+            };
 
             CredFree(credentials as *mut std::ffi::c_void);
 
@@ -199,6 +205,9 @@ mod inner {
         let Some(mut bytes) = bytes else {
             return delete(target);
         };
+        if bytes.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+            return Err(SecretStorageError::CredentialTooLarge);
+        }
 
         let mut target_name: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
 
@@ -215,8 +224,6 @@ mod inner {
         unsafe { Ok(CredWriteW(&credentials, 0)?) }
     }
 
-    const WINDOWS_MAX_CREDENTIAL_BLOB_BYTES: usize = 2560;
-
     fn write_serialize(target: &str, data: Option<&impl serde::Serialize>) -> Result<(), SecretStorageError> {
         let bytes = data
             .map(|v| serde_json::to_vec(v).map_err(|_| SecretStorageError::SerializationError))
@@ -231,7 +238,7 @@ mod inner {
             return;
         };
         if let Some(ref raw) = bytes
-            && raw.len() > WINDOWS_MAX_CREDENTIAL_BLOB_BYTES
+            && raw.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize
         {
             let _ = delete(target);
             return;
@@ -285,8 +292,10 @@ mod inner {
 
             let uuid = uuid.as_hyphenated();
             account.msa_refresh = read_deserialize(&format!("AuroraLauncher_MsaRefresh_{}", uuid))?;
-            account.msa_refresh_force_client_id =
-                read_deserialize_cached(&format!("AuroraLauncher_MsaRefreshForceClientId_{}", uuid));
+            if account.msa_refresh.is_some() {
+                account.msa_refresh_force_client_id =
+                    read_deserialize(&format!("AuroraLauncher_MsaRefreshForceClientId_{}", uuid))?;
+            }
             account.msa_access = read_deserialize_cached(&format!("AuroraLauncher_MsaAccess_{}", uuid));
             account.xbl = read_deserialize_cached(&format!("AuroraLauncher_Xbl_{}", uuid));
             account.xsts = read_deserialize_cached(&format!("AuroraLauncher_Xsts_{}", uuid));

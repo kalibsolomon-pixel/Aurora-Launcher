@@ -3,12 +3,12 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 use bridge::{
     handle::BackendHandle,
     install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget},
-    instance::{ContentFolder, InstanceContentSummary, InstanceID},
+    instance::{ContentFolder, InstanceContentSummary, InstanceID, InstanceStatus},
     message::{AuroraInstanceStatus, AuroraProduct, BisectState, BisectStatusKind, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch, v_flex
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -20,6 +20,7 @@ use crate::{component::{content_list::ContentListDelegate, named_dropdown::{Name
 pub struct InstanceContentSubpage {
     content_type: ContentType,
     instance: InstanceID,
+    instance_entry: Entity<InstanceEntry>,
     instance_loader: Loader,
     instance_version: Ustr,
     instance_name: SharedString,
@@ -37,6 +38,7 @@ pub struct InstanceContentSubpage {
     aurora_status: Option<AuroraInstanceStatus>,
     _aurora_status_task: Task<()>,
     bisect_state: Option<BisectState>,
+    bisect_loading: bool,
     bisect_busy: bool,
     _bisect_task: Task<()>,
     _add_from_file_task: Option<Task<()>>,
@@ -149,6 +151,7 @@ impl InstanceContentSubpage {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
+        let instance_entry = instance.clone();
         let instance = instance.read(cx);
         let instance_loader = instance.configuration.loader;
         let instance_version = instance.configuration.minecraft_version;
@@ -190,6 +193,8 @@ impl InstanceContentSubpage {
         let content_list = cx.new(|cx| {
             ListState::new(content_list_delegate, window, cx).selectable(false).searchable(true)
         });
+
+        cx.observe(&instance_entry, |_, _, cx| cx.notify()).detach();
 
         cx.observe_in(&content, window, |page, content, window, cx| {
             if let Some(new_content) = content.read(cx) {
@@ -240,6 +245,7 @@ impl InstanceContentSubpage {
         let mut page = Self {
             content_type,
             instance: instance_id,
+            instance_entry,
             instance_loader,
             instance_version,
             instance_name,
@@ -255,6 +261,7 @@ impl InstanceContentSubpage {
             aurora_status: None,
             _aurora_status_task: Task::ready(()),
             bisect_state: None,
+            bisect_loading: false,
             bisect_busy: false,
             _bisect_task: Task::ready(()),
             _add_from_file_task: None,
@@ -292,25 +299,23 @@ impl InstanceContentSubpage {
             self._bisect_task = Task::ready(());
             return;
         }
+        if self.bisect_busy {
+            return;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
+        self.bisect_loading = self.bisect_state.is_none();
         self.backend_handle.send(MessageToBackend::GetBisectState {
             id: self.instance,
             channel: tx,
         });
         self._bisect_task = cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
+            let result = rx.await;
             _ = this.update_in(cx, |this, window, cx| {
-                this.bisect_busy = false;
+                this.bisect_loading = false;
                 match result {
-                    Ok(state) => this.bisect_state = state,
-                    Err(err) => {
-                        this.bisect_state = None;
-                        let note: Notification =
-                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
-                        window.push_notification(note.autohide(true), cx);
-                    },
+                    Ok(Ok(state)) => this.bisect_state = state,
+                    Ok(Err(err)) => crate::readiness::push_action_error(err.to_string(), window, cx),
+                    Err(_) => crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx),
                 }
                 cx.notify();
             });
@@ -326,25 +331,27 @@ impl InstanceContentSubpage {
         self.bisect_busy = true;
         cx.notify();
         self._bisect_task = cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
+            let result = rx.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.bisect_busy = false;
                 match result {
-                    Ok(state) => this.bisect_state = Some(state),
-                    Err(err) => {
-                        let note: Notification =
-                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
-                        window.push_notification(note.autohide(true), cx);
-                    },
+                    Ok(Ok(state)) => this.bisect_state = Some(state),
+                    Ok(Err(err)) => crate::readiness::push_action_error(err.to_string(), window, cx),
+                    Err(_) => crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx),
                 }
                 cx.notify();
             });
         });
     }
 
+    fn instance_stopped(&self, cx: &App) -> bool {
+        self.instance_entry.read(cx).status == InstanceStatus::NotRunning
+    }
+
     fn start_bisect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bisect_loading || self.bisect_busy || self.bisect_state.is_some() || !self.instance_stopped(cx) {
+            return;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.backend_handle.send(MessageToBackend::StartModBisect {
             id: self.instance,
@@ -354,6 +361,9 @@ impl InstanceContentSubpage {
     }
 
     fn record_bisect_outcome(&mut self, crashed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bisect_busy || !self.instance_stopped(cx) {
+            return;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.backend_handle.send(MessageToBackend::RecordModBisectOutcome {
             id: self.instance,
@@ -364,6 +374,9 @@ impl InstanceContentSubpage {
     }
 
     fn undo_bisect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bisect_busy || !self.instance_stopped(cx) {
+            return;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.backend_handle.send(MessageToBackend::UndoModBisect {
             id: self.instance,
@@ -373,6 +386,9 @@ impl InstanceContentSubpage {
     }
 
     fn finish_bisect(&mut self, keep_culprit_disabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bisect_busy || !self.instance_stopped(cx) {
+            return;
+        }
         self.bisect_busy = true;
         cx.notify();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -382,18 +398,13 @@ impl InstanceContentSubpage {
             channel: tx,
         });
         self._bisect_task = cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
+            let result = rx.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.bisect_busy = false;
                 match result {
-                    Ok(()) => this.bisect_state = None,
-                    Err(err) => {
-                        let note: Notification =
-                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
-                        window.push_notification(note.autohide(true), cx);
-                    },
+                    Ok(Ok(())) => this.bisect_state = None,
+                    Ok(Err(err)) => crate::readiness::push_action_error(err.to_string(), window, cx),
+                    Err(_) => crate::readiness::push_action_error(t::aurora::launcher_no_response(), window, cx),
                 }
                 cx.notify();
             });
@@ -409,21 +420,15 @@ impl InstanceContentSubpage {
         let state = self.bisect_state.as_ref()?;
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let accent = match state.status {
-            BisectStatusKind::InProgress => theme.primary,
-            BisectStatusKind::FoundCulprit => theme.warning,
-            BisectStatusKind::NoCulpritFound => theme.muted_foreground,
-        };
-        let busy = self.bisect_busy;
+        let busy = self.bisect_busy || !self.instance_stopped(cx);
 
-        let mut panel = v_flex()
+        let mut panel = crate::aurora_ui::components::well(cx)
+            .flex()
+            .flex_col()
             .w_full()
             .px(SPACE_3)
             .py(SPACE_2)
-            .gap(SPACE_2)
-            .border_1()
-            .border_color(accent.opacity(0.6))
-            .bg(accent.opacity(0.08));
+            .gap(SPACE_2);
 
         match state.status {
             BisectStatusKind::InProgress => {
@@ -699,7 +704,10 @@ impl Render for InstanceContentSubpage {
         use crate::aurora_ui::{bevel, components, tokens::*};
 
         let self_entity = cx.entity();
+        let mods_locked = matches!(self.content_type, ContentType::Mods)
+            && (!self.instance_stopped(cx) || self.bisect_busy || self.bisect_state.is_some());
         let header = h_flex()
+            .flex_wrap()
             .gap(SPACE_2)
             .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
             .when(!self.needs_update_check && self.update_count > 0, |this| {
@@ -712,6 +720,7 @@ impl Render for InstanceContentSubpage {
                     .primary()
                     .compact()
                     .small()
+                    .disabled(mods_locked)
                     .on_click({
                         cx.listener(move |page, _, window, cx| {
                             if let Some(content) = page.content.read(cx).clone() {
@@ -744,9 +753,16 @@ impl Render for InstanceContentSubpage {
                         .label(t::aurora::bisect_start())
                         .compact()
                         .small()
-                        .disabled(self.bisect_busy)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.start_bisect(window, cx);
+                        .disabled(self.bisect_loading || self.bisect_busy || !self.instance_stopped(cx))
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            let page = cx.entity().downgrade();
+                            crate::readiness::confirm_mod_bisect(
+                                move |window, cx| {
+                                    let _ = page.update(cx, |page, cx| page.start_bisect(window, cx));
+                                },
+                                window,
+                                cx,
+                            );
                         })),
                 )
             })
@@ -758,6 +774,7 @@ impl Render for InstanceContentSubpage {
                 }
             }))
             .child(DropdownButton::new("addcontent")
+                .disabled(mods_locked)
                 .primary()
                 .small()
                 .button(match source {
@@ -781,18 +798,10 @@ impl Render for InstanceContentSubpage {
                     },
                 })
                 .dropdown_menu({
-                    let show_aurora_items =
-                        matches!(self.content_type, ContentType::Mods) && self.instance_loader == Loader::Fabric;
-                    let client_enabled = self
-                        .aurora_status
-                        .as_ref()
-                        .and_then(|s| s.client_installed.as_ref())
-                        .is_some_and(|m| m.enabled);
-                    let ephemera_enabled = self
-                        .aurora_status
-                        .as_ref()
-                        .and_then(|s| s.ephemera_installed.as_ref())
-                        .is_some_and(|m| m.enabled);
+                    let status = self.aurora_status.as_ref();
+                    let show_aurora_items = !mods_locked && status.is_some_and(|status| status.is_fabric);
+                    let client_installed = status.is_some_and(|status| status.client_installed.is_some());
+                    let ephemera_installed = status.is_some_and(|status| status.ephemera_installed.is_some());
                     let backend_client = self.backend_handle.clone();
                     let backend_ephemera = self.backend_handle.clone();
                     let instance_id = self.instance;
@@ -809,9 +818,9 @@ impl Render for InstanceContentSubpage {
                             .item(mr)
                             .when(schema::curseforge::curseforge_enabled(), |this| this.item(cf))
                             .item(file);
-                        if show_aurora_items && (!client_enabled || !ephemera_enabled) {
+                        if show_aurora_items && (!client_installed || !ephemera_installed) {
                             menu = menu.separator();
-                            if !client_enabled {
+                            if !client_installed {
                                 let backend = backend_client.clone();
                                 menu = menu.item(PopupMenuItem::new(t::aurora::add_client()).on_click(
                                     move |_, window, cx| {
@@ -825,7 +834,7 @@ impl Render for InstanceContentSubpage {
                                     },
                                 ));
                             }
-                            if !ephemera_enabled {
+                            if !ephemera_installed {
                                 let backend = backend_ephemera.clone();
                                 menu = menu.item(PopupMenuItem::new(t::aurora::add_ephemera()).on_click(
                                     move |_, window, cx| {
@@ -883,7 +892,7 @@ impl Render for InstanceContentSubpage {
             .right(SPACE_3);
 
         let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
-            crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, cx)
+            crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, mods_locked, cx)
         });
         let rollback_banner = self.aurora_status.as_ref().and_then(|status| {
             let weak = cx.entity().downgrade();
@@ -895,6 +904,7 @@ impl Render for InstanceContentSubpage {
                 status,
                 &self.backend_handle,
                 on_done,
+                mods_locked,
                 cx,
             )
         });
@@ -908,13 +918,15 @@ impl Render for InstanceContentSubpage {
             .child(div()
                 .id("content-list-area")
                 .relative()
-                .drag_over(|style, _: &ExternalPaths, _, cx| {
-                    style.bg(cx.theme().accent)
+                .when(!mods_locked, |area| {
+                    area.drag_over(|style, _: &ExternalPaths, _, cx| style.bg(cx.theme().accent))
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                            this.install_paths(paths.paths(), window, cx);
+                        }))
                 })
-                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                    this.install_paths(paths.paths(), window, cx);
-                }))
-                .size_full()
+                .flex_1()
+                .min_h_0()
+                .w_full()
                 .bg(cx.theme().tab_bar)
                 .child(List::new(&self.content_list).search_placeholder(t::common::search()))
                 .child(filter_bar_controls)

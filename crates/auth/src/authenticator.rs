@@ -23,6 +23,10 @@ use crate::{
     },
 };
 
+const XBOX_SIGN_IN_SCOPE: &str = "XboxLive.signin";
+const OFFLINE_ACCESS_SCOPE: &str = "offline_access";
+const OAUTH_SCOPES: &str = "XboxLive.signin offline_access";
+
 type OAuthClient = oauth2::Client<
     BasicErrorResponse,
     BasicTokenResponse,
@@ -43,19 +47,23 @@ pub struct Authenticator {
 
 #[derive(thiserror::Error, Debug)]
 pub enum MsaAuthorizationError {
-    #[error("Connection error: {0}")]
-    ConnectionError(HttpClientError<reqwest::Error>),
+    #[error("Could not connect to Microsoft sign-in")]
+    ConnectionError,
     #[error("Microsoft session expired or was revoked. Please sign in again.")]
     InvalidGrant,
+    #[error("Microsoft rejected this sign-in attempt. Please try again.")]
+    AuthorizationCodeRejected,
     #[error("Microsoft rejected the sign-in request ({0:?})")]
     ExternalError(Option<BasicErrorResponseType>),
     #[error("Unexpected response from Microsoft sign-in")]
     InternalError,
+    #[error("Microsoft sign-in did not return a refresh credential. Please sign in again.")]
+    MissingRefreshToken,
 }
 
 impl MsaAuthorizationError {
     pub fn is_connection_error(&self) -> bool {
-        matches!(self, Self::ConnectionError(_))
+        matches!(self, Self::ConnectionError)
     }
 
     pub fn is_invalid_grant(&self) -> bool {
@@ -87,7 +95,7 @@ impl From<RequestTokenError<HttpClientError<reqwest::Error>, StandardErrorRespon
                 },
                 BasicErrorResponseType::Extension(_) => Self::ExternalError(None),
             },
-            RequestTokenError::Request(error) => Self::ConnectionError(error),
+            RequestTokenError::Request(_) => Self::ConnectionError,
             RequestTokenError::Parse(..) => Self::InternalError,
             RequestTokenError::Other(_) => Self::InternalError,
         }
@@ -96,8 +104,8 @@ impl From<RequestTokenError<HttpClientError<reqwest::Error>, StandardErrorRespon
 
 #[derive(thiserror::Error, Debug)]
 pub enum XboxAuthenticateError {
-    #[error("Connection error: {0}")]
-    ConnectionError(#[from] reqwest::Error),
+    #[error("Could not connect to Xbox or Minecraft authentication")]
+    ConnectionError,
     #[error("Unexpected response from Xbox/Minecraft authentication")]
     SerializationError,
     #[error("Authentication service returned HTTP {0}")]
@@ -119,11 +127,17 @@ pub enum XboxAuthenticateError {
 
 impl XboxAuthenticateError {
     pub fn is_connection_error(&self) -> bool {
-        matches!(self, Self::ConnectionError(_))
+        matches!(self, Self::ConnectionError)
     }
 
     pub fn is_account_condition(&self) -> bool {
         matches!(self, Self::XstsDenied { .. } | Self::XstsUnknown(_) | Self::NoMinecraftProfile)
+    }
+}
+
+impl From<reqwest::Error> for XboxAuthenticateError {
+    fn from(_: reqwest::Error) -> Self {
+        Self::ConnectionError
     }
 }
 
@@ -176,8 +190,8 @@ impl Authenticator {
             .set_redirect_uri(Cow::Owned(redirect))
             .add_extra_param("response_mode", "query")
             .add_extra_param("prompt", "select_account")
-            .add_scope(Scope::new("XboxLive.signin".to_string()))
-            .add_scope(Scope::new("offline_access".to_string()))
+            .add_scope(Scope::new(XBOX_SIGN_IN_SCOPE.to_owned()))
+            .add_scope(Scope::new(OFFLINE_ACCESS_SCOPE.to_owned()))
             .set_pkce_challenge(pkce_challenge)
             .url();
 
@@ -200,10 +214,18 @@ impl Authenticator {
             .exchange_code(AuthorizationCode::new(finished.code))
             .set_redirect_uri(Cow::Owned(redirect))
             .set_pkce_verifier(finished.pending.pkce_verifier)
+            .add_extra_param("scope", OAUTH_SCOPES)
             .request_async(&self.client)
             .await;
 
-        let token_response = token_response?;
+        let token_response = token_response.map_err(|error| match MsaAuthorizationError::from(error) {
+            MsaAuthorizationError::InvalidGrant => MsaAuthorizationError::AuthorizationCodeRejected,
+            error => error,
+        })?;
+        let refresh = token_response
+            .refresh_token()
+            .filter(|token| !token.secret().is_empty())
+            .ok_or(MsaAuthorizationError::MissingRefreshToken)?;
 
         let expires_in = token_response.expires_in().unwrap_or(Duration::from_secs(3600));
         let expires_at = Utc::now() + expires_in;
@@ -212,7 +234,7 @@ impl Authenticator {
                 token: token_response.access_token().secret().as_str().into(),
                 expiry: expires_at,
             },
-            refresh: token_response.refresh_token().map(|v| v.secret().as_str().into()),
+            refresh: Some(refresh.secret().as_str().into()),
         })
     }
 
@@ -231,16 +253,10 @@ impl Authenticator {
 
         let token_response = client
             .exchange_refresh_token(&RefreshToken::new(refresh.to_string()))
-            .add_scope(Scope::new("XboxLive.signin".to_string()))
-            .add_scope(Scope::new("offline_access".to_string()))
+            .add_scope(Scope::new(XBOX_SIGN_IN_SCOPE.to_owned()))
+            .add_scope(Scope::new(OFFLINE_ACCESS_SCOPE.to_owned()))
             .request_async(&self.client)
             .await;
-
-        if let Err(RequestTokenError::ServerResponse(ref err)) = token_response
-            && let BasicErrorResponseType::InvalidGrant = err.error()
-        {
-            return Ok(None);
-        }
 
         let token_response = token_response?;
 
@@ -251,7 +267,10 @@ impl Authenticator {
                 token: token_response.access_token().secret().as_str().into(),
                 expiry: expires_at,
             },
-            refresh: token_response.refresh_token().map(|v| v.secret().as_str().into()),
+            refresh: token_response
+                .refresh_token()
+                .filter(|v| !v.secret().is_empty())
+                .map(|v| v.secret().as_str().into()),
         }))
     }
 
@@ -380,6 +399,10 @@ impl Authenticator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
 
     #[test]
     fn authorization_url_requests_xbox_signin_and_offline_access_with_dynamic_redirect() {
@@ -392,6 +415,64 @@ mod tests {
         assert_eq!(pairs.get("response_mode").map(AsRef::as_ref), Some("query"));
         assert_eq!(pairs.get("prompt").map(AsRef::as_ref), Some("select_account"));
         assert_eq!(pairs.get("code_challenge_method").map(AsRef::as_ref), Some("S256"));
+    }
+
+    #[tokio::test]
+    async fn authorization_code_exchange_reuses_the_exact_redirect_and_public_client_parameters() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let token_url = TokenUrl::new(format!("http://{}/token", listener.local_addr().unwrap())).unwrap();
+        let mut auth =
+            Authenticator::new(reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap());
+        auth.oauth2_client = OnceCell::from(auth.oauth2_client().clone().set_token_uri(token_url));
+        let pending = auth.create_authorization("http://localhost:54321/");
+        let advertised_redirect =
+            pending.url.query_pairs().find(|(key, _)| key == "redirect_uri").unwrap().1.into_owned();
+        let verifier = pending.pkce_verifier.secret().clone();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            assert!(!headers.lines().any(|line| line.starts_with("authorization:")));
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).await.unwrap();
+            let response_body = r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","token_type":"Bearer","expires_in":3600}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+            body
+        });
+
+        auth.finish_authorization(FinishedAuthorization {
+            pending,
+            code: "fixture-code".into(),
+        })
+        .await
+        .unwrap();
+        let body = server.await.unwrap();
+        let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&body).collect();
+        assert!(form["redirect_uri"] == advertised_redirect);
+        assert!(form["code_verifier"] == verifier);
+        assert!(form["scope"] == OAUTH_SCOPES);
+        assert!(form["client_id"] == constants::CLIENT_ID);
+        assert!(!form.contains_key("client_secret"));
     }
 
     #[test]

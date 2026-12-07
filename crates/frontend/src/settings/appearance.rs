@@ -139,6 +139,9 @@ fn current_theme_color(cx: &App) -> SharedString {
 }
 
 fn set_theme_color(hex: SharedString, cx: &mut App) {
+    if current_theme_color(cx) == hex {
+        return;
+    }
     InterfaceConfig::get_mut(cx).theme_color = Some(hex);
     InterfaceConfig::apply_theme(cx, true);
 }
@@ -173,7 +176,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     use crate::aurora_ui::{
         components,
         theme::parse_theme_color,
-        tokens::{CONTROL_SM, FIELD_SM, SPACE_1, SPACE_2},
+        tokens::{CONTROL_SM, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
     };
 
     let current = current_theme_color(cx);
@@ -223,18 +226,18 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
 
     if sliders_init {
         for slider in [&h_slider, &s_slider, &v_slider] {
-            let h_entity = h_slider.clone();
-            let s_entity = s_slider.clone();
-            let v_entity = v_slider.clone();
-            let hsv_tracker = hsv_states.clone();
+            let hsv_tracker = hsv_states.downgrade();
             cx.subscribe_in(slider, window, move |_, _, event: &SliderEvent, _, cx| {
                 let SliderEvent::Change(_) = event else {
                     return;
                 };
-                let h = h_entity.read(cx).value().start();
-                let s = s_entity.read(cx).value().start();
-                let v = v_entity.read(cx).value().start();
-                let hex: SharedString = hsv_to_hex(h, s, v).into();
+                let Some(hsv_tracker) = hsv_tracker.upgrade() else { return };
+                let (h, s, v, _) = hsv_tracker.read(cx);
+                let hex: SharedString = hsv_to_hex(
+                    h.read(cx).value().start(),
+                    s.read(cx).value().start(),
+                    v.read(cx).value().start(),
+                ).into();
                 hsv_tracker.update(cx, |tuple, _| tuple.3 = hex.clone());
                 set_theme_color(hex, cx);
             })
@@ -249,7 +252,8 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let v_val = v_slider.read(cx).value().start().round() as i32;
 
     v_flex()
-        .w(px(260.0))
+        .w(SLIDER_FIELD_WIDTH)
+        .max_w_full()
         .gap(SPACE_2)
         .child(
             h_flex()
@@ -302,7 +306,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
 
 fn hex_to_hsv(hex: &str) -> Option<(f32, f32, f32)> {
     let digits = hex.strip_prefix('#')?;
-    if digits.len() != 6 {
+    if digits.len() != 6 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&digits[0..2], 16).ok()? as f32 / 255.0;

@@ -1,6 +1,9 @@
 //! Reads the Fabric metadata that decides compatibility from an already verified JAR.
 
-use std::{io::Read, path::Path};
+use std::{
+    io::{Read, Seek},
+    path::Path,
+};
 
 use serde::Deserialize;
 
@@ -11,6 +14,8 @@ const MAX_METADATA_BYTES: u64 = 256 * 1024;
 const MAX_MIXIN_CONFIGS: usize = 64;
 const MAX_NESTED_JARS: usize = 64;
 const MAX_NESTED_JAR_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_NESTED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_NESTED_DEPTH: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
@@ -24,6 +29,7 @@ pub struct ModInfo {
     pub id: String,
     pub version: String,
     pub environment: Option<String>,
+    pub provides: Vec<String>,
     pub depends: Vec<Dependency>,
     pub breaks: Vec<Dependency>,
     /// Java major versions required by the mixin configs' `compatibilityLevel`.
@@ -45,6 +51,8 @@ struct FabricModJson {
     version: String,
     #[serde(default)]
     environment: Option<String>,
+    #[serde(default)]
+    provides: Vec<String>,
     #[serde(default)]
     depends: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
@@ -98,6 +106,7 @@ pub fn inspect(path: &Path) -> Result<ModInfo, Error> {
         id: metadata.id,
         version: metadata.version,
         environment: metadata.environment,
+        provides: metadata.provides,
         depends: dependencies(metadata.depends)?,
         breaks: dependencies(metadata.breaks)?,
         mixin_java_majors,
@@ -109,6 +118,7 @@ pub struct NestedModInfo {
     pub id: String,
     pub version: String,
     pub provides: Vec<String>,
+    pub breaks: Vec<Dependency>,
 }
 
 /// Fabric metadata read from an installed mod JAR in `mods/` for conflict and dependency checks.
@@ -182,10 +192,12 @@ pub fn inspect_installed(path: &Path) -> Option<InstalledModInfo> {
     let breaks = dependencies_lossy(metadata.breaks);
 
     let mut nested = Vec::new();
-    for entry in metadata.jars.iter().take(MAX_NESTED_JARS) {
-        if let Some(info) = read_nested_jar(&mut archive, &entry.file) {
-            nested.push(info);
-        }
+    if metadata.environment.as_deref() != Some("server") {
+        let mut budget = NestedBudget {
+            jars: MAX_NESTED_JARS,
+            bytes: MAX_TOTAL_NESTED_BYTES,
+        };
+        read_nested_jars(&mut archive, metadata.jars, &mut nested, &mut budget, 0);
     }
 
     Some(InstalledModInfo {
@@ -199,29 +211,61 @@ pub fn inspect_installed(path: &Path) -> Option<InstalledModInfo> {
     })
 }
 
-fn read_nested_jar(archive: &mut zip::ZipArchive<std::fs::File>, entry_name: &str) -> Option<NestedModInfo> {
-    let entry = archive.by_name(entry_name).ok()?;
-    if entry.size() == 0 || entry.size() > MAX_NESTED_JAR_BYTES {
-        return None;
+struct NestedBudget {
+    jars: usize,
+    bytes: u64,
+}
+
+fn read_nested_jars(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+    declarations: Vec<NestedJarEntry>,
+    nested: &mut Vec<NestedModInfo>,
+    budget: &mut NestedBudget,
+    depth: usize,
+) {
+    if depth >= MAX_NESTED_DEPTH {
+        return;
     }
-    let mut bytes = Vec::new();
-    entry.take(MAX_NESTED_JAR_BYTES).read_to_end(&mut bytes).ok()?;
-    let mut inner = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
-    if inner.len() > MAX_ENTRIES {
-        return None;
+    for declaration in declarations {
+        if budget.jars == 0 || budget.bytes == 0 {
+            break;
+        }
+        budget.jars -= 1;
+        let Ok(entry) = archive.by_name(&declaration.file) else {
+            continue;
+        };
+        let size = entry.size();
+        if size == 0 || size > budget.bytes || size > MAX_NESTED_JAR_BYTES || !entry.is_file() {
+            continue;
+        }
+        budget.bytes -= size;
+        let mut bytes = Vec::new();
+        if entry.take(size + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 != size {
+            continue;
+        }
+        let Ok(mut inner) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+            continue;
+        };
+        if inner.len() > MAX_ENTRIES {
+            continue;
+        }
+        let Some(metadata) = read_entry(&mut inner, "fabric.mod.json")
+            .ok()
+            .and_then(|text| parse_json::<InstalledFabricModJson>(&text).ok())
+        else {
+            continue;
+        };
+        if metadata.environment.as_deref() == Some("server") {
+            continue;
+        }
+        nested.push(NestedModInfo {
+            id: metadata.id,
+            version: metadata.version,
+            provides: metadata.provides,
+            breaks: dependencies_lossy(metadata.breaks),
+        });
+        read_nested_jars(&mut inner, metadata.jars, nested, budget, depth + 1);
     }
-    let inner_meta = inner.by_name("fabric.mod.json").ok()?;
-    if inner_meta.size() > MAX_METADATA_BYTES {
-        return None;
-    }
-    let mut text = String::new();
-    inner_meta.take(MAX_METADATA_BYTES).read_to_string(&mut text).ok()?;
-    let parsed: InstalledFabricModJson = parse_json(&text).ok()?;
-    Some(NestedModInfo {
-        id: parsed.id,
-        version: parsed.version,
-        provides: parsed.provides,
-    })
 }
 
 fn dependencies_lossy(map: serde_json::Map<String, serde_json::Value>) -> Vec<Dependency> {
@@ -244,16 +288,20 @@ fn dependencies_lossy(map: serde_json::Map<String, serde_json::Value>) -> Vec<De
         .collect()
 }
 
-fn read_entry(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<String, Error> {
+fn read_entry(archive: &mut zip::ZipArchive<impl Read + Seek>, name: &str) -> Result<String, Error> {
     let entry = archive.by_name(name).map_err(|_| invalid(format!("The JAR has no {name}")))?;
     if entry.size() > MAX_METADATA_BYTES {
         return Err(invalid(format!("The JAR's {name} is too large")));
     }
+    let size = entry.size();
     let mut text = String::new();
     entry
-        .take(MAX_METADATA_BYTES)
+        .take(size + 1)
         .read_to_string(&mut text)
         .map_err(|_| invalid(format!("The JAR's {name} is unreadable")))?;
+    if text.len() as u64 != size {
+        return Err(invalid(format!("The JAR's {name} does not match its ZIP size")));
+    }
     Ok(text)
 }
 

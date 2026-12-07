@@ -408,14 +408,18 @@ impl RenderOnce for Input {
             },
             cx,
         );
+        let bevel = crate::bevel::enabled(cx);
+        let padding_scale = if bevel { window.rem_size() / px(16.) } else { 1. };
+        let side_padding = self.size.input_px() * padding_scale;
+        let single_line_padding = self.size.input_py() * padding_scale;
         state.set_editor_paddings(
             if state.presentation(cx).is_multi_line() {
-                let py = self.size.input_py().max(px(4.));
+                let vertical = self.size.input_py().max(px(4.)) * padding_scale;
                 Edges {
-                    top: py,
-                    right: self.size.input_px(),
-                    bottom: py,
-                    left: self.size.input_px(),
+                    top: vertical,
+                    right: side_padding,
+                    bottom: vertical,
+                    left: side_padding,
                 }
             } else {
                 Edges::default()
@@ -505,7 +509,7 @@ impl RenderOnce for Input {
         let gap_x = match self.size {
             Size::XSmall | Size::Small => px(4.),
             _ => px(8.),
-        };
+        } * padding_scale;
 
         let (bg, _) = input_style(presentation.is_disabled(), cx);
         let bg = if presentation.is_code_editor() {
@@ -545,7 +549,7 @@ impl RenderOnce for Input {
             .styles(|styles| {
                 styles.focused(|style| {
                     style.when(
-                        self.appearance && self.bordered && self.focus_bordered,
+                        self.appearance && self.bordered && self.focus_bordered && !bevel,
                         |style| style.border_1().border_color(cx.theme().ring),
                     )
                 })
@@ -566,9 +570,9 @@ impl RenderOnce for Input {
             .size_full()
             .line_height(LINE_HEIGHT)
             .when(!is_multi_line, |this| {
-                this.input_px(self.size).input_py(self.size)
+                this.px(side_padding).py(single_line_padding)
             })
-            .input_h(self.size)
+            .when_else(bevel && self.size == Size::Medium, |this| this.h_7(), |this| this.input_h(self.size))
             .input_text_size(self.size)
             .items_center()
             .when(presentation.is_multi_line(), |this| {
@@ -579,7 +583,7 @@ impl RenderOnce for Input {
                 this.bg(bg)
                     .rounded(cx.theme().radius)
                     // Aurora: a bevelled field's sunken edge replaces the outline.
-                    .when(self.bordered && !crate::bevel::enabled(cx), |this| {
+                    .when(self.bordered && !bevel, |this| {
                         this.border_1().border_color(cx.theme().input)
                     })
             })
@@ -602,7 +606,7 @@ impl RenderOnce for Input {
                 this.child(state.clone().into_any_element())
             })
             .when(has_suffix, |this| {
-                this.pr(self.size.input_px()).child(
+                this.pr(side_padding).child(
                     h_flex()
                         .id("suffix")
                         .gap(gap_x)
@@ -629,7 +633,7 @@ impl RenderOnce for Input {
             })
             .relative()
             .children(overlays.floating)
-            .when(self.appearance && crate::bevel::enabled(cx), |this| {
+            .when(self.appearance && bevel, |this| {
                 this.child(crate::bevel::overlay(crate::bevel::Bevel::Inset, crate::bevel::BAND_SM))
             })
             .render(window, cx)

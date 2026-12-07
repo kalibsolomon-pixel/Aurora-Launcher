@@ -99,10 +99,7 @@ pub fn start(
 
         cx.set_quit_mode(QuitMode::Explicit);
 
-        cx.on_app_quit(|cx| {
-            InterfaceConfig::force_save(cx);
-            async {}
-        }).detach();
+        cx.on_app_quit(InterfaceConfig::force_save).detach();
 
         let main_window_hidden = Arc::new(AtomicBool::new(false));
 

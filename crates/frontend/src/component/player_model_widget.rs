@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{Selectable, Sizable, button::{Button, ButtonVariants}, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
-use crate::{component::player_model::{self, PlayerModel, PlayerModelState}, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{aurora_ui::tokens::{SPACE_1, SPACE_2, SPACE_4}, component::player_model::{self, PlayerModel, PlayerModelState}, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 pub struct PlayerModelWidget {
     player_model_state: Entity<PlayerModelState>,
@@ -243,11 +243,11 @@ impl Render for PlayerModelWidget {
                     }
                 }))
             )
-            .child(v_flex().p_4().w_full()
+            .child(v_flex().p(SPACE_4).w_full()
                 .child(h_flex()
                     .w_full()
-                    .gap_2()
-                    .pb_2()
+                    .gap(SPACE_2)
+                    .pb(SPACE_2)
                     .child(Button::new("classic")
                         .label(t::skins::player_model::classic())
                         .flex_1()
@@ -270,8 +270,8 @@ impl Render for PlayerModelWidget {
                         }))))
                 .child(h_flex()
                     .w_full()
-                    .gap_1()
-                    .pb_2()
+                    .gap(SPACE_1)
+                    .pb(SPACE_2)
                     .flex_wrap()
                     .child(Button::new("view-front")
                         .small()
@@ -337,6 +337,7 @@ impl Render for PlayerModelWidget {
                         .small()
                         .compact()
                         .icon(PandoraIcon::Minus)
+                        .tooltip(t::aurora::skins_zoom_out())
                         .on_click(cx.listener(|this, _, _, cx| {
                             let config = InterfaceConfig::get_mut(cx);
                             config.player_model_zoom = (config.player_model_zoom - 20).clamp(50, 400);
@@ -346,6 +347,7 @@ impl Render for PlayerModelWidget {
                         .small()
                         .compact()
                         .icon(PandoraIcon::Plus)
+                        .tooltip(t::aurora::skins_zoom_in())
                         .on_click(cx.listener(|this, _, _, cx| {
                             let config = InterfaceConfig::get_mut(cx);
                             config.player_model_zoom = (config.player_model_zoom + 20).clamp(50, 400);

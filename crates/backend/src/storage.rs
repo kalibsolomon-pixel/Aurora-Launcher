@@ -6,8 +6,7 @@
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::Read,
-    path::Path,
+    path::{Component, Path},
     sync::Arc,
     time::Duration,
 };
@@ -20,11 +19,10 @@ use bridge::{
         StoragePruneOptions, StoragePruneReport,
     },
 };
-use sha1::{Digest, Sha1};
 
 use crate::{BackendState, mod_metadata::ContentUpdateAction};
 
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -38,61 +36,64 @@ fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     false
 }
 
-fn dir_size(path: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if is_reparse_or_symlink(&meta) {
-        return 0;
-    }
-    if meta.is_file() {
-        return meta.len();
-    }
-    if !meta.is_dir() {
-        return 0;
-    }
-    let mut total = 0u64;
-    let Ok(entries) = fs::read_dir(path) else {
-        return 0;
-    };
-    for entry in entries.flatten() {
-        total = total.saturating_add(dir_size(&entry.path()));
-    }
-    total
+pub(crate) fn plain_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_reparse_or_symlink(&meta))
 }
 
-fn clear_directory_contents(dir: &Path) -> (usize, u64) {
-    let Ok(meta) = fs::symlink_metadata(dir) else {
-        return (0, 0);
+fn managed_directory(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
     };
-    if !meta.is_dir() || is_reparse_or_symlink(&meta) {
+    let mut current = root.to_path_buf();
+    plain_directory(root)
+        && relative.components().all(|component| {
+            let Component::Normal(segment) = component else {
+                return false;
+            };
+            current.push(segment);
+            plain_directory(&current)
+        })
+}
+
+fn plain_entries(path: &Path) -> impl Iterator<Item = (walkdir::DirEntry, fs::Metadata)> {
+    walkdir::WalkDir::new(path)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .filter_entry(|entry| fs::symlink_metadata(entry.path()).is_ok_and(|meta| !is_reparse_or_symlink(&meta)))
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            (!is_reparse_or_symlink(&meta)).then_some((entry, meta))
+        })
+}
+
+fn dir_size(path: &Path) -> u64 {
+    plain_entries(path)
+        .filter(|(_, meta)| meta.is_file())
+        .fold(0u64, |total, (_, meta)| total.saturating_add(meta.len()))
+}
+
+fn clear_directory_contents(root: &Path, dir: &Path) -> (usize, u64) {
+    if !managed_directory(root, dir) {
         return (0, 0);
     }
     let mut removed_files = 0usize;
     let mut freed_bytes = 0u64;
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (0, 0);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(entry_meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if is_reparse_or_symlink(&entry_meta) {
+    let mut directories = Vec::new();
+    for (entry, meta) in plain_entries(dir) {
+        if entry.depth() == 0 {
             continue;
         }
-        if entry_meta.is_file() {
-            let len = entry_meta.len();
-            if fs::remove_file(&path).is_ok() {
-                removed_files += 1;
-                freed_bytes = freed_bytes.saturating_add(len);
-            }
-        } else if entry_meta.is_dir() {
-            let (sub_files, sub_bytes) = clear_directory_contents(&path);
-            removed_files += sub_files;
-            freed_bytes = freed_bytes.saturating_add(sub_bytes);
-            let _ = fs::remove_dir(&path);
+        if meta.is_file() && fs::remove_file(entry.path()).is_ok() {
+            removed_files += 1;
+            freed_bytes = freed_bytes.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            directories.push(entry.into_path());
         }
+    }
+    for directory in directories.into_iter().rev() {
+        let _ = fs::remove_dir(directory);
     }
     (removed_files, freed_bytes)
 }
@@ -100,13 +101,9 @@ fn clear_directory_contents(dir: &Path) -> (usize, u64) {
 fn validate_single_segment(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && name != "."
-        && name != ".."
         && !name.starts_with('.')
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains(':')
-        && !name.contains('\0')
+        && !name.ends_with(['.', ' '])
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn scan_corrupt_mod_jars(mods_dir: &Path) -> Vec<Arc<str>> {
@@ -141,163 +138,74 @@ fn scan_corrupt_mod_jars(mods_dir: &Path) -> Vec<Arc<str>> {
     corrupt
 }
 
-fn is_stale_staging_name(name: &str) -> bool {
-    name.starts_with(".restore-")
-        || name.starts_with(".old-")
-        || (name.starts_with(".tmp-") && name.ends_with(".zip"))
-        || (name.starts_with('.') && name.contains(".tmp-"))
-}
-
-fn count_or_clean_instance_staging(instance_root: &Path, clean: bool) -> (usize, u64) {
-    let mut count = 0usize;
-    let mut freed = 0u64;
-    for folder_name in [".world-backups", ".aurora-rollback"] {
-        let dir = instance_root.join(folder_name);
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if !meta.is_dir() || is_reparse_or_symlink(&meta) {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
+fn count_instance_staging(instance_root: &Path) -> usize {
+    [".world-backups", ".aurora-rollback"]
+        .into_iter()
+        .map(|name| instance_root.join(name))
+        .filter(|dir| managed_directory(instance_root, dir))
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter(|entry| {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return false;
             };
-            if !is_stale_staging_name(name) {
-                continue;
-            }
-            let Ok(entry_meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if is_reparse_or_symlink(&entry_meta) {
-                continue;
-            }
-            let size = dir_size(&path);
-            if clean {
-                let ok = if entry_meta.is_dir() {
-                    fs::remove_dir_all(&path).is_ok()
-                } else {
-                    fs::remove_file(&path).is_ok()
-                };
-                if ok {
-                    count += 1;
-                    freed = freed.saturating_add(size);
-                }
-            } else {
-                count += 1;
-                freed = freed.saturating_add(size);
-            }
-        }
-    }
-    (count, freed)
+            name.starts_with(".restore-")
+                || name.starts_with(".old-")
+                || (name.starts_with(".tmp-") && name.ends_with(".zip"))
+                || (name.starts_with('.') && name.contains(".tmp-"))
+        })
+        .count()
 }
 
-fn sha1_hex_file(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let mut hasher = Sha1::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
+fn clean_corrupt_assets(root: &Path, objects_dir: &Path) -> (usize, u64) {
+    if !managed_directory(root, objects_dir) {
+        return (0, 0);
     }
-    Some(hex::encode(hasher.finalize()))
-}
-
-fn clean_corrupt_assets_and_libraries(assets_objects_dir: &Path, libraries_dir: &Path) -> (usize, u64) {
     let mut removed = 0usize;
     let mut freed = 0u64;
-
-    // 1. Assets objects: `<objects>/<2-hex>/<40-hex-sha1>`. Remove only files whose SHA-1 disagrees with their name.
-    if let Ok(buckets) = fs::read_dir(assets_objects_dir) {
-        for bucket in buckets.flatten() {
-            let bucket_path = bucket.path();
-            let Ok(bucket_meta) = fs::symlink_metadata(&bucket_path) else {
-                continue;
-            };
-            if !bucket_meta.is_dir() || is_reparse_or_symlink(&bucket_meta) {
-                continue;
-            }
-            let Ok(objects) = fs::read_dir(&bucket_path) else {
-                continue;
-            };
-            for obj in objects.flatten() {
-                let obj_path = obj.path();
-                let Ok(obj_meta) = fs::symlink_metadata(&obj_path) else {
-                    continue;
-                };
-                if !obj_meta.is_file() || is_reparse_or_symlink(&obj_meta) {
-                    continue;
-                }
-                let Some(expected_sha1) = obj_path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if expected_sha1.len() != 40 || !expected_sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    continue;
-                }
-                let bad = obj_meta.len() == 0
-                    || sha1_hex_file(&obj_path).is_none_or(|actual| !actual.eq_ignore_ascii_case(expected_sha1));
-                if bad {
-                    let len = obj_meta.len();
-                    if fs::remove_file(&obj_path).is_ok() {
-                        removed += 1;
-                        freed = freed.saturating_add(len);
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Libraries: remove only 0-byte files or corrupt `.jar` files (cannot be opened as a ZIP archive).
-    fn walk_libraries(dir: &Path, removed: &mut usize, freed: &mut u64) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
+    let Ok(buckets) = fs::read_dir(objects_dir) else {
+        return (removed, freed);
+    };
+    for bucket in buckets.flatten() {
+        let bucket_name = bucket.file_name();
+        let Some(prefix) = bucket_name.to_str().filter(|name| name.len() == 2) else {
+            continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        if !plain_directory(&bucket.path()) {
+            continue;
+        }
+        let Ok(objects) = fs::read_dir(bucket.path()) else {
+            continue;
+        };
+        for object in objects.flatten() {
+            let name = object.file_name();
+            let Some(expected) = name.to_str().filter(|name| name.len() == 40) else {
+                continue;
+            };
+            let mut digest = [0; 20];
+            if hex::decode_to_slice(expected, &mut digest).is_err() || !expected[..2].eq_ignore_ascii_case(prefix) {
+                continue;
+            }
+            let path = object.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_reparse_or_symlink(&meta) {
-                continue;
-            }
-            if meta.is_dir() {
-                walk_libraries(&path, removed, freed);
-            } else if meta.is_file() {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let is_jar = name.to_ascii_lowercase().ends_with(".jar");
-                let corrupt = meta.len() == 0
-                    || (is_jar && File::open(&path).ok().and_then(|f| zip::ZipArchive::new(f).ok()).is_none());
-                if corrupt {
-                    let len = meta.len();
-                    if fs::remove_file(&path).is_ok() {
-                        *removed += 1;
-                        *freed = freed.saturating_add(len);
-                    }
-                }
+            if meta.is_file()
+                && !is_reparse_or_symlink(&meta)
+                && matches!(crate::fs::check_sha1_hash(&path, digest), Ok(false))
+                && fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+                freed = freed.saturating_add(meta.len());
             }
         }
     }
-    walk_libraries(libraries_dir, &mut removed, &mut freed);
-
     (removed, freed)
 }
 
 impl BackendState {
-    fn any_instance_running(&self) -> bool {
-        self.instance_state
-            .read()
-            .instances
-            .iter()
-            .any(|inst| !inst.processes.is_empty() || !inst.closing_processes.is_empty())
+    pub(crate) fn any_instance_running(&self) -> bool {
+        self.instance_state.read().instances.iter().any(|inst| inst.is_running_or_launching())
     }
 
     /// Computes a read-only storage breakdown across instances, shared game files, caches, and runtimes.
@@ -311,15 +219,23 @@ impl BackendState {
             .map(|inst| (Arc::from(inst.name.as_str()), inst.root_path.clone(), inst.dot_minecraft_path.clone()))
             .collect();
 
+        let launcher_root = &self.directories.root_launcher_dir;
+        let size_of = |path: &Path| {
+            if managed_directory(launcher_root, path) {
+                dir_size(path)
+            } else {
+                0
+            }
+        };
         let mut instances = Vec::with_capacity(instance_snapshots.len());
         let mut instances_bytes = 0u64;
         for (name, root, dot_mc) in instance_snapshots {
-            let total_bytes = dir_size(&root);
-            let mods_bytes = dir_size(&dot_mc.join("mods"));
-            let saves_bytes = dir_size(&dot_mc.join("saves"));
+            let total_bytes = size_of(&root);
+            let mods_bytes = size_of(&dot_mc.join("mods"));
+            let saves_bytes = size_of(&dot_mc.join("saves"));
             let backups_bytes =
-                dir_size(&root.join(".world-backups")).saturating_add(dir_size(&root.join(".aurora-rollback")));
-            let logs_bytes = dir_size(&dot_mc.join("logs")).saturating_add(dir_size(&dot_mc.join("crash-reports")));
+                size_of(&root.join(".world-backups")).saturating_add(size_of(&root.join(".aurora-rollback")));
+            let logs_bytes = size_of(&dot_mc.join("logs")).saturating_add(size_of(&dot_mc.join("crash-reports")));
             instances_bytes = instances_bytes.saturating_add(total_bytes);
             instances.push(InstanceStorageEntry {
                 name,
@@ -334,7 +250,9 @@ impl BackendState {
 
         let mut runtimes = Vec::new();
         let mut runtimes_bytes = 0u64;
-        if let Ok(entries) = fs::read_dir(&self.directories.runtime_base_dir) {
+        if managed_directory(launcher_root, &self.directories.runtime_base_dir)
+            && let Ok(entries) = fs::read_dir(&self.directories.runtime_base_dir)
+        {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -356,16 +274,16 @@ impl BackendState {
         }
         runtimes.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
 
-        let shared_game_bytes = dir_size(&self.directories.assets_root_dir)
-            .saturating_add(dir_size(&self.directories.libraries_dir))
-            .saturating_add(dir_size(&self.directories.content_library_dir))
-            .saturating_add(dir_size(&self.directories.log_configs_dir));
+        let shared_game_bytes = size_of(&self.directories.assets_root_dir)
+            .saturating_add(size_of(&self.directories.libraries_dir))
+            .saturating_add(size_of(&self.directories.content_library_dir))
+            .saturating_add(size_of(&self.directories.log_configs_dir));
         let metadata_cache_bytes =
-            dir_size(&self.directories.metadata_dir).saturating_add(dir_size(&self.directories.content_meta_dir));
-        let aurora_jar_cache_bytes = dir_size(&self.directories.root_launcher_dir.join("aurora").join("jars"));
-        let temp_bytes = dir_size(&self.directories.temp_dir);
+            size_of(&self.directories.metadata_dir).saturating_add(size_of(&self.directories.content_meta_dir));
+        let aurora_jar_cache_bytes = size_of(&self.directories.root_launcher_dir.join("aurora").join("jars"));
+        let temp_bytes = size_of(&self.directories.temp_dir);
         let other_bytes =
-            dir_size(&self.directories.synced_dir).saturating_add(dir_size(&self.directories.skin_library_dir));
+            size_of(&self.directories.synced_dir).saturating_add(size_of(&self.directories.skin_library_dir));
 
         let total_bytes = instances_bytes
             .saturating_add(shared_game_bytes)
@@ -391,21 +309,37 @@ impl BackendState {
 
     /// Safely prunes selected reconstructable caches and/or managed Java runtimes while all instances are stopped.
     pub fn prune_storage(&self, options: StoragePruneOptions) -> Result<StoragePruneReport, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         if self.any_instance_running() {
             return Err(Arc::from("Close all running Minecraft instances before cleaning storage."));
         }
 
+        let launcher_root = &self.directories.root_launcher_dir;
+        if options.remove_runtimes.iter().any(|name| !validate_single_segment(name)) {
+            return Err(Arc::from("Invalid runtime folder name."));
+        }
         let mut report = StoragePruneReport::default();
 
         if options.prune_temp {
-            let (files, bytes) = clear_directory_contents(&self.directories.temp_dir);
-            report.removed_files += files;
-            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+            // The temp root also contains the live launch wrapper and self-update files.
+            for dir in [
+                &*self.directories.temp_natives_base_dir,
+                &self.directories.temp_dir.join("forge_installer"),
+            ] {
+                let (files, bytes) = clear_directory_contents(launcher_root, dir);
+                report.removed_files += files;
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+            }
         }
 
         if options.prune_metadata_cache {
-            let (files1, bytes1) = clear_directory_contents(&self.directories.metadata_dir);
-            let (files2, bytes2) = clear_directory_contents(&self.directories.content_meta_dir);
+            let (files1, bytes1) =
+                clear_directory_contents(&self.directories.root_launcher_dir, &self.directories.metadata_dir);
+            let (files2, bytes2) =
+                clear_directory_contents(&self.directories.root_launcher_dir, &self.directories.content_meta_dir);
             self.meta.clear();
             report.removed_files += files1 + files2;
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes1).saturating_add(bytes2);
@@ -418,32 +352,31 @@ impl BackendState {
                     keep.insert(update.asset.sha256);
                 }
             }
-            for inst in self.instance_state.read().instances.iter() {
-                for sha in rollback::referenced_sha256s(&inst.root_path) {
+            let roots: Vec<_> =
+                self.instance_state.read().instances.iter().map(|inst| inst.root_path.clone()).collect();
+            for root in roots {
+                for sha in rollback::referenced_sha256s(&root) {
                     keep.insert(sha);
                 }
             }
-            let cache = JarCache::new(self.directories.root_launcher_dir.join("aurora").join("jars"));
-            let pruned = cache.prune(&keep, 0, Duration::ZERO);
-            report.removed_files += pruned.removed_files;
-            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(pruned.freed_bytes);
+            let cache_path = launcher_root.join("aurora").join("jars");
+            if managed_directory(launcher_root, &cache_path) {
+                let pruned = JarCache::new(cache_path).prune(&keep, 0, Duration::ZERO);
+                report.removed_files += pruned.removed_files;
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(pruned.freed_bytes);
+            }
         }
 
         for runtime_name in &options.remove_runtimes {
-            if !validate_single_segment(runtime_name) {
-                return Err(Arc::from(format!("Invalid runtime folder name '{runtime_name}'.")));
-            }
             let target = self.directories.runtime_base_dir.join(runtime_name.as_ref());
-            let Ok(meta) = fs::symlink_metadata(&target) else {
-                continue;
-            };
-            if !meta.is_dir() || is_reparse_or_symlink(&meta) {
+            if !managed_directory(launcher_root, &target) {
                 continue;
             }
-            let size = dir_size(&target);
-            if fs::remove_dir_all(&target).is_ok() {
+            let (files, bytes) = clear_directory_contents(launcher_root, &target);
+            report.removed_files += files;
+            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+            if fs::remove_dir(&target).is_ok() {
                 report.removed_runtimes += 1;
-                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(size);
             }
         }
 
@@ -472,9 +405,19 @@ impl BackendState {
             )
         };
 
-        let total_bytes = dir_size(&root_path);
-        let corrupt_mod_jars = scan_corrupt_mod_jars(&dot_mc.join("mods"));
-        let (stale_temp_entries, _) = count_or_clean_instance_staging(&root_path, false);
+        let launcher_root = &self.directories.root_launcher_dir;
+        let total_bytes = if managed_directory(launcher_root, &root_path) {
+            dir_size(&root_path)
+        } else {
+            0
+        };
+        let mods_dir = dot_mc.join("mods");
+        let corrupt_mod_jars = if managed_directory(&dot_mc, &mods_dir) {
+            scan_corrupt_mod_jars(&mods_dir)
+        } else {
+            Vec::new()
+        };
+        let stale_temp_entries = count_instance_staging(&root_path);
 
         let mut warnings = Vec::new();
         if let Some(java_path) = custom_java {
@@ -506,36 +449,35 @@ impl BackendState {
         reset_metadata: bool,
         clean_corrupt_shared_files: bool,
     ) -> Result<RecoveryCleanupReport, Arc<str>> {
+        let _maintenance = self
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         if self.any_instance_running() {
             return Err(Arc::from("Close all running Minecraft instances before running install recovery."));
         }
-        let root_path = {
-            let state = self.instance_state.read();
-            let Some(instance) = state.instances.get(id) else {
-                return Err(Arc::from("Instance not found."));
-            };
-            instance.root_path.clone()
-        };
+        if self.instance_state.read().instances.get(id).is_none() {
+            return Err(Arc::from("Instance not found."));
+        }
 
         let mut report = RecoveryCleanupReport::default();
 
-        let (staging_removed, staging_bytes) = count_or_clean_instance_staging(&root_path, true);
-        let (natives_removed, natives_bytes) = clear_directory_contents(&self.directories.temp_natives_base_dir);
-        report.removed_temp_entries = staging_removed + natives_removed;
-        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(staging_bytes).saturating_add(natives_bytes);
+        let (natives_removed, natives_bytes) =
+            clear_directory_contents(&self.directories.root_launcher_dir, &self.directories.temp_natives_base_dir);
+        report.removed_temp_entries = natives_removed;
+        report.reclaimed_bytes = natives_bytes;
 
         if reset_metadata {
-            let (_, meta_bytes) = clear_directory_contents(&self.directories.metadata_dir);
+            let (_, meta_bytes) =
+                clear_directory_contents(&self.directories.root_launcher_dir, &self.directories.metadata_dir);
             self.meta.clear();
             report.cleared_metadata_cache = true;
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(meta_bytes);
         }
 
         if clean_corrupt_shared_files {
-            let (corrupt_removed, corrupt_bytes) = clean_corrupt_assets_and_libraries(
-                &self.directories.assets_objects_dir,
-                &self.directories.libraries_dir,
-            );
+            let (corrupt_removed, corrupt_bytes) =
+                clean_corrupt_assets(&self.directories.root_launcher_dir, &self.directories.assets_objects_dir);
             report.removed_corrupt_cache_files = corrupt_removed;
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(corrupt_bytes);
         }
@@ -547,6 +489,7 @@ impl BackendState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha1::{Digest, Sha1};
     use std::io::Write;
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
@@ -557,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_corrupt_jars_and_cleans_only_corrupt_assets_and_libraries() {
+    fn detects_corrupt_jars_and_cleans_only_hash_mismatched_assets() {
         let root = temp_dir("recovery");
         let mods = root.join("mods");
         let objects = root.join("assets").join("objects");
@@ -584,11 +527,15 @@ mod tests {
         // Valid asset object vs corrupted asset object
         let good_bytes = b"hello asset";
         let good_sha1 = hex::encode(Sha1::digest(good_bytes));
-        let good_obj = objects.join("aa").join(&good_sha1);
+        fs::create_dir_all(objects.join(&good_sha1[..2])).unwrap();
+        let good_obj = objects.join(&good_sha1[..2]).join(&good_sha1);
         fs::write(&good_obj, good_bytes).unwrap();
 
         let bad_sha1 = "0123456789abcdef0123456789abcdef01234567";
-        let bad_obj = objects.join("aa").join(bad_sha1);
+        fs::create_dir_all(objects.join("01")).unwrap();
+        let bad_obj = objects.join("01").join(bad_sha1);
+        let unknown = objects.join("aa").join(bad_sha1);
+        fs::write(&unknown, b"not a recognized cache key").unwrap();
         fs::write(&bad_obj, b"corrupted bytes").unwrap();
 
         // Valid library jar vs corrupt library jar
@@ -597,19 +544,43 @@ mod tests {
         let bad_lib = libs.join("com").join("example").join("corrupt.jar");
         fs::write(&bad_lib, b"truncated").unwrap();
 
-        let (removed, freed) = clean_corrupt_assets_and_libraries(&objects, &libs);
-        assert_eq!(removed, 2);
+        let (removed, freed) = clean_corrupt_assets(&root, &objects);
+        assert_eq!(removed, 1);
         assert!(freed > 0);
         assert!(good_obj.exists());
         assert!(!bad_obj.exists());
         assert!(good_lib.exists());
-        assert!(!bad_lib.exists());
+        assert!(bad_lib.exists());
+        assert!(unknown.exists());
 
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn counts_and_cleans_only_stale_staging_entries_leaving_real_backups_intact() {
+    fn skips_junctions_when_counting_and_pruning() {
+        let root = temp_dir("junction");
+        let cache = root.join("cache");
+        let target = root.join("world");
+        let link = cache.join("linked-world");
+        fs::create_dir(&cache).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(cache.join("cached"), b"cache").unwrap();
+        fs::write(target.join("level.dat"), b"world").unwrap();
+        junction::create(&target, &link).unwrap();
+
+        assert_eq!(dir_size(&cache), 5);
+        assert_eq!(dir_size(&root), 10);
+        assert_eq!(clear_directory_contents(&root, &link), (0, 0));
+        assert_eq!(clear_directory_contents(&root, &cache), (1, 5));
+        assert_eq!(fs::read(target.join("level.dat")).unwrap(), b"world");
+
+        junction::delete(link).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reports_but_preserves_world_recovery_artifacts() {
         let root = temp_dir("staging");
         let bk = root.join(".world-backups");
         let world_bk = bk.join("MyWorld");
@@ -617,20 +588,16 @@ mod tests {
         let real_zip = world_bk.join("1700000000000.zip");
         fs::write(&real_zip, b"real-backup").unwrap();
 
-        let stale_dir = bk.join(".restore-1234");
+        let stale_dir = bk.join(".old-1234");
         fs::create_dir_all(&stale_dir).unwrap();
         fs::write(stale_dir.join("level.dat"), b"temp").unwrap();
         let stale_tmp = bk.join(".tmp-999.zip");
         fs::write(&stale_tmp, b"partial").unwrap();
 
-        let (found, _) = count_or_clean_instance_staging(&root, false);
-        assert_eq!(found, 2);
-        let (cleaned, freed) = count_or_clean_instance_staging(&root, true);
-        assert_eq!(cleaned, 2);
-        assert!(freed > 0);
+        assert_eq!(count_instance_staging(&root), 2);
         assert!(real_zip.exists());
-        assert!(!stale_dir.exists());
-        assert!(!stale_tmp.exists());
+        assert!(stale_dir.join("level.dat").exists());
+        assert!(stale_tmp.exists());
 
         let _ = fs::remove_dir_all(&root);
     }
