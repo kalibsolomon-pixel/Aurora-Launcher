@@ -1,0 +1,83 @@
+# Aurora Launcher on Pandora — fork plan
+
+Owner decision (2026-12-06): Aurora Launcher restarts as a fork of
+[Pandora Launcher](https://github.com/Moulberry/PandoraLauncher) (MIT). Pandora
+supplies the general launcher (instances, loaders, content browser, sandboxing,
+sync, accounts, Java). Aurora adds managed Aurora Client and Ephemera bundling
+and updates, then revamps the UI.
+
+## Repository layout
+
+- `main` stays on Aurora 2.x until `next` is ready to replace it.
+- `legacy-2.x` archives the final 2.x code and carries the bridge release.
+- `next` is built on Pandora's history. The `upstream` remote tracks
+  `Moulberry/PandoraLauncher` `master`. Merge upstream; never rebase or squash it,
+  so later upstream fixes keep merging cleanly.
+- Keep Aurora behavior in its own crate (`crates/aurora`) and keep edits to
+  upstream crates small and named so merge conflicts stay contained. The UI
+  revamp in phase 4 is the deliberate exception.
+
+## Decisions
+
+| Topic | Decision |
+| --- | --- |
+| Repository | Replace in `kalibsolomon-pixel/Aurora-Launcher` (not a GitHub fork) |
+| Existing 2.8.x users | Bridge release: final 2.x update hands off to the new launcher; new launcher imports 2.x instances once; accounts sign in again |
+| Pandora features kept | Modrinth browser, CurseForge (code kept, disconnected and hidden until Aurora has its own API key), sandboxing, cross-instance sync, vanilla and all loaders |
+
+## Phases
+
+### 0. Fork setup (done)
+
+`legacy-2.x` branch, `upstream` remote, `next` branch, this plan, `AGENTS.md`.
+
+### 1. Identity and ownership
+
+Replace everything that belongs to Moulberry before any public build:
+
+- Microsoft client ID: Aurora's own registration from compile-time
+  `AURORA_MICROSOFT_CLIENT_ID`. Without it, sign-in fails clearly. Never fall
+  back to Pandora's client ID.
+- CurseForge: remove Pandora's API key. Read an optional compile-time key; with
+  none, CurseForge requests are disabled and the CurseForge source is hidden in
+  the UI.
+- Self-update: point the existing signed-manifest updater at Aurora's releases
+  with Aurora's signing key (Pandora already gates it on compile-time variables).
+- User agent, data directory (`AuroraLauncher`, separate from both Pandora and
+  the 2.x `com.aurora.launcher.native-preview` data), single-instance socket,
+  executable and package metadata (`aurora-launcher.exe`, `Aurora Launcher`),
+  icons, Discord and documentation links.
+- Keep Pandora's MIT copyright notice and add Aurora's alongside it.
+
+### 2. Aurora Client and Ephemera
+
+New `crates/aurora`, ported from 2.x `core/src/updates/client.rs`,
+`core/src/distribution/{github,ephemera}.rs` and `core/src/aurora`:
+
+- Discover the latest published stable Aurora Client and Ephemera releases from
+  their GitHub repositories. Accept only the exact release JAR with GitHub's
+  SHA-256, verify before use, then check `fabric.mod.json` compatibility
+  (Minecraft, Java, Fabric Loader, Fabric API).
+- "Aurora" instance preset: Fabric plus Aurora Client, Fabric API and Ephemera
+  (Ephemera optional per instance, on by default).
+- Explicit, transactional updates with rollback. Raise Fabric Loader when a
+  verified Client update needs it. Aurora-managed mod files stay distinguishable
+  from user mods; never touch user mods or config.
+- Hook into Pandora's existing content install and deduplication paths rather
+  than a parallel installer.
+
+### 3. Migration and bridge release
+
+- Importer for 2.x instances, built on Pandora's `launcher_import` framework.
+  Copies user content; never moves or deletes 2.x data.
+- Final 2.x release on `legacy-2.x` that announces and downloads the new launcher.
+
+### 4. UI revamp
+
+Aurora branding and design on Pandora's GPUI frontend. Scope to be defined
+once phases 1–3 work.
+
+### 5. Release
+
+Signed builds and installers per `RELEASING`, update manifests, then `next`
+replaces `main`.

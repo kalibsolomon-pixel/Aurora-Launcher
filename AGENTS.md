@@ -1,0 +1,76 @@
+# Agent operating guide
+
+Aurora Launcher is a fork of [Pandora Launcher](https://github.com/Moulberry/PandoraLauncher)
+(MIT): native Rust with a GPUI frontend. The roadmap and owner decisions are in
+`docs/aurora/FORK_PLAN.md`. The archived 2.x launcher is on the `legacy-2.x` branch.
+
+## Repository authorship and attribution
+
+- Work performed with assistant tools belongs to the repository owner. Never
+  credit an AI system, model or vendor as author, co-author or contributor in
+  commits, pull requests, release notes or metadata, and never add AI
+  `Co-authored-by` or similar trailers.
+- Before committing, check the effective Git author and committer and use the
+  owner's repository identity.
+- Keep Pandora's MIT copyright notice and upstream commit history intact.
+
+## Working with upstream
+
+- `upstream` is `Moulberry/PandoraLauncher` `master`. Bring upstream changes in
+  with merges; never rebase, squash or rewrite upstream history.
+- Put Aurora-specific behavior in `crates/aurora`. Keep edits to upstream crates
+  small and focused so upstream merges stay easy. The planned UI revamp is the
+  deliberate exception.
+- Follow `rustfmt.toml`. Add a dependency only when implemented behavior needs it.
+
+## Identity
+
+- Public name **Aurora Launcher**; Windows executable `aurora-launcher.exe`.
+- Never ship Pandora's (or any other application's) Microsoft client ID,
+  CurseForge API key, update signing key or update URL. Aurora's values come
+  from compile-time environment variables such as `AURORA_MICROSOFT_CLIENT_ID`;
+  when one is missing the feature is disabled or fails clearly, never falls back.
+- CurseForge stays disconnected and hidden in the UI until Aurora has its own
+  API key. Keep the code so it can be re-enabled.
+- Use Aurora's own data directory. Never read from or write to Pandora's data,
+  the 2.x data except through the one-way importer, or the user's `.minecraft`.
+
+## Aurora Client and Ephemera
+
+- Discover the latest published stable Aurora Client
+  (`kalibsolomon-pixel/Aurora-Client`) and Ephemera
+  (`kalibsolomon-pixel/Ephemera`) releases from GitHub. Accept only the exact
+  release JAR with GitHub's published SHA-256, verify the bytes before use, and
+  check compatibility from the JAR's `fabric.mod.json`, never from a release title.
+  Branch and CI artifacts are never update sources.
+- Updates are explicit and transactional with rollback. When a verified Client
+  update needs a newer Fabric Loader, upgrade the loader from official Fabric
+  Meta. Aurora-managed mod files are recorded and kept separate from user mods;
+  never delete or alter user mods, config or saves.
+- Ephemera is optional per instance and enabled by default. Failing to fetch it
+  never blocks instance creation.
+
+## Security
+
+- Passwords never enter the launcher; Microsoft sign-in uses the system browser.
+  Never log or serialize tokens.
+- Downloads are untrusted until an expected hash is verified. Remote file names
+  and URLs never determine local paths.
+- Spawn processes with structured argument APIs, never shell strings.
+- Check path containment before any destructive filesystem operation.
+
+## Repository integrity
+
+- Uncommitted changes and untracked files are user property; never delete,
+  clean or reformat them. Never run `git clean` or broad recursive cleanup.
+- Before committing, inspect the name-status diff and make sure no build, game
+  or runtime data is staged. Never push unless the owner asks.
+
+## Commands
+
+```sh
+cargo run
+cargo build --release
+cargo test --workspace
+cargo fmt --all -- --check
+```
