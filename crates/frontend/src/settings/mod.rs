@@ -8,7 +8,7 @@ use schema::{
     instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
 
-use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 mod general;
 mod appearance;
@@ -467,28 +467,36 @@ impl SettingsRoot {
                     let item_element = h_flex()
                         .justify_between()
                         .items_center()
+                        .gap(SPACE_4)
                         .w_full()
+                        .py(SPACE_2)
                         .child(v_flex()
-                            .text_sm()
                             .flex_1()
                             .max_w_3_5()
-                            .child((item.title)())
-                            .child(div().text_color(cx.theme().muted_foreground).child((item.description)())))
+                            .child(div().font_weight(FontWeight::MEDIUM).child((item.title)()))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child((item.description)())))
                         .child(h_flex().max_w_2_5().min_w_0().overflow_x_hidden().justify_end().child(widget));
 
                     item_elements.push(item_element);
                 }
 
+                // Rows separated by grooves, with their own vertical padding.
+                let mut rows = Vec::with_capacity(item_elements.len() * 2);
+                for (index, element) in item_elements.into_iter().enumerate() {
+                    if index > 0 {
+                        rows.push(components::groove());
+                    }
+                    rows.push(element);
+                }
                 let items = components::card(cx)
                     .flex()
                     .flex_col()
                     .w_full()
-                    .gap(SPACE_3)
-                    .line_height(rems(1.0))
+                    .py(SPACE_1)
                     .when(has_backend_missing, |this| {
-                        this.child(h_flex().gap_1().child(t::settings::loading()).child(Spinner::new()))
+                        this.child(h_flex().gap_1().py(SPACE_3).child(t::settings::loading()).child(Spinner::new()))
                     })
-                    .children(item_elements);
+                    .children(rows);
 
                 if let Some(title) = group.title {
                     v_flex()
