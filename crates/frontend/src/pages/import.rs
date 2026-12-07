@@ -8,6 +8,7 @@ use gpui_component::{
 use rustc_hash::FxHashSet;
 use strum::IntoEnumIterator;
 
+use crate::aurora_ui::{components, tokens::{SPACE_2, SPACE_3}};
 use crate::{component::{path_label::PathLabel, responsive_grid::ResponsiveGrid}, entity::{DataEntities, instance::InstanceEntries}, icon::PandoraIcon, pages::page::Page};
 
 pub struct ImportPage {
@@ -109,7 +110,7 @@ impl Page for ImportPage {
 
 impl Render for ImportPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut content = v_flex().size_full().p_3().gap_3()
+        let mut content = v_flex().size_full().p(SPACE_3).gap(SPACE_3)
             .child(ResponsiveGrid::new(Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent))
                 .gap_2()
                 .children({
@@ -167,13 +168,11 @@ impl Render for ImportPage {
         if let Some(import_from) = self.import_from {
             let label = t::import::from::label(import_from.name());
 
-            let mut import_box = v_flex()
+            let mut import_box = components::card(cx)
+                .flex()
+                .flex_col()
                 .w_full()
-                .border_1()
-                .gap_2()
-                .p_2()
-                .rounded(cx.theme().radius_lg)
-                .border_color(cx.theme().border);
+                .gap(SPACE_2);
 
             let pick_folder = cx.listener(move |_, _: &ClickEvent, _, cx| {
                 let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -227,12 +226,9 @@ impl Render for ImportPage {
                     page.import_instances = *checked;
                 })));
                 if self.import_instances {
-                    import_box = import_box.child(div()
+                    import_box = import_box.child(components::well(cx)
                         .w_full()
-                        .border_1()
-                        .p_2()
-                        .rounded(cx.theme().radius)
-                        .border_color(cx.theme().border)
+                        .p(SPACE_2)
                         .max_h_64()
                         .child(v_flex().overflow_y_scrollbar().gap_2().children(
                             import_job.paths.iter().enumerate().map(|(index, path)| {

@@ -3,10 +3,11 @@ use std::time::Duration;
 use bridge::{handle::BackendHandle, meta::MetadataRequest};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Colorize, Icon, Sizable, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, hover_card::HoverCard, select::{Select, SelectEvent, SelectState}, v_flex
+    ActiveTheme as _, Icon, Sizable, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, hover_card::HoverCard, select::{Select, SelectEvent, SelectState}, v_flex
 };
 use schema::{quickplay::QuickplayPreset, version_manifest::{MinecraftVersionManifest, MinecraftVersionType}};
 
+use crate::aurora_ui::{bevel::{self, Bevel}, components, tokens::{SPACE_2, SPACE_3, SPACE_6}};
 use crate::{entity::{DataEntities, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState}}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{instances_page::VersionList, page::Page}};
 
 pub struct QuickplayPage {
@@ -77,21 +78,22 @@ impl Render for QuickplayPage {
         v_flex()
             .size_full()
             .child(h_flex()
-                .p_2()
-                .gap_2()
+                .p(SPACE_3)
+                .gap(SPACE_3)
                 .justify_center()
                 .child(Preset(QuickplayPreset::Vanilla))
                 .child(Preset(QuickplayPreset::Performance))
                 .child(Preset(QuickplayPreset::Expanded))
             )
-            .child(h_flex().p_2().gap_2().justify_center().border_t_1().border_color(cx.theme().border)
+            .child(components::groove())
+            .child(h_flex().p(SPACE_3).gap(SPACE_3).justify_center()
                 .child(v_flex()
-                    .gap_2()
+                    .gap(SPACE_2)
                     .items_start()
                     .justify_start()
                     .child(div().child(version_dropdown))
                     .child(show_snapshots_button))
-                .child(Button::new("play").h_full().px_20().child(div().text_lg().child("Play")).primary().large()
+                .child(Button::new("play").h_full().px(SPACE_6).child(div().text_lg().child("Play")).primary().large()
                     .on_click(cx.listener(|this, _, window, cx| {
                         let Some(minecraft_version) = this.minecraft_version_dropdown.read(cx).selected_value() else {
                             return;
@@ -101,7 +103,8 @@ impl Render for QuickplayPage {
                             None, this.backend_handle.clone(), window, cx);
                     })
                 )))
-            .child(h_flex().p_2().gap_2().justify_center().border_t_1().border_color(cx.theme().border)
+            .child(components::groove())
+            .child(h_flex().p(SPACE_3).gap(SPACE_2).justify_center()
                 .w_full()
                 .text_color(cx.theme().button_danger_foreground)
                 .flex_wrap()
@@ -231,16 +234,16 @@ impl RenderOnce for Preset {
         };
         let selected = InterfaceConfig::get(cx).quickplay_preset == self.0;
 
+        // Aurora: raised presets; the selected one is pressed in and takes the theme color.
         v_flex().id(id).h_32().w_64()
-            .border_1()
-            .rounded(cx.theme().radius)
             .when_else(selected, |this| {
-                this.border_color(cx.theme().success.mix_oklab(transparent_white(), 0.4))
-                    .bg(cx.theme().tokens.success.background.opacity(0.1))
-                    .text_color(cx.theme().success)
+                this.bg(cx.theme().primary.opacity(0.12))
+                    .text_color(crate::aurora_ui::theme::lifted(cx.theme().primary))
+                    .child(bevel::overlay(Bevel::Inset, crate::aurora_ui::tokens::BEVEL_MD))
             }, |this| {
-                this.border_color(cx.theme().border)
-                    .hover(|style| style.bg(cx.theme().input.mix_oklab(cx.theme().transparent, 0.5)))
+                this.bg(cx.theme().secondary)
+                    .hover(|style| style.bg(cx.theme().secondary_hover))
+                    .child(bevel::overlay(Bevel::Raised, crate::aurora_ui::tokens::BEVEL_MD))
             })
             .text_xl()
             .items_center()

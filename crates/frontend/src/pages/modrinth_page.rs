@@ -14,6 +14,7 @@ use ustr::Ustr;
 use strum::IntoEnumIterator;
 
 use crate::{
+    aurora_ui::{components, tokens::{ICON_HERO, SPACE_1, SPACE_2, SPACE_3}},
     component::error_alert::ErrorAlert, entity::{
         DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, ui, format_downloads
@@ -607,23 +608,20 @@ impl ModrinthSearchPage {
                         }
                     });
 
-                let item = h_flex()
-                    .rounded_lg()
-                    .px_4()
-                    .py_2()
-                    .gap_4()
+                let item = components::card(cx)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(SPACE_3)
                     .h_32()
-                    .bg(theme.background)
-                    .border_color(theme.border)
-                    .border_1()
                     .size_full()
-                    .child(image.rounded_lg().size_16().min_w_16().min_h_16())
+                    .child(components::raised(image.size(ICON_HERO).min_w(ICON_HERO).min_h(ICON_HERO)))
                     .child(
                         v_flex()
                             .id(("open-project", index))
                             .h(px(104.0))
                             .flex_grow(1.0)
-                            .gap_1()
+                            .gap(SPACE_1)
                             .overflow_hidden()
                             .cursor_pointer()
                             .hover(|style| style.underline())
@@ -635,7 +633,7 @@ impl ModrinthSearchPage {
                             })
                             .child(
                                 h_flex()
-                                    .gap_1()
+                                    .gap(SPACE_1)
                                     .items_end()
                                     .line_clamp(1)
                                     .text_lg()
@@ -655,13 +653,13 @@ impl ModrinthSearchPage {
                                     .text_decoration_0()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .gap_2p5()
+                                    .gap(SPACE_2)
                                     .children(std::iter::once(environment).chain(categories)),
                             ),
                     )
                     .child(v_flex().items_end().child(downloads).child(install_button));
 
-                div().pl_3().pt_3().child(item)
+                div().pl(SPACE_3).pt(SPACE_3).child(item)
             })
             .collect();
 
@@ -716,13 +714,13 @@ impl PrimaryAction {
 
     pub fn button_variant(&self) -> ButtonVariant {
         match self {
-            PrimaryAction::Install => ButtonVariant::Success,
-            PrimaryAction::Reinstall => ButtonVariant::Success,
-            PrimaryAction::InstallLatest => ButtonVariant::Success,
+            PrimaryAction::Install => ButtonVariant::Primary,
+            PrimaryAction::Reinstall => ButtonVariant::Primary,
+            PrimaryAction::InstallLatest => ButtonVariant::Primary,
             PrimaryAction::CheckForUpdates => ButtonVariant::Warning,
             PrimaryAction::ErrorCheckingForUpdates => ButtonVariant::Danger,
             PrimaryAction::UpToDate => ButtonVariant::Secondary,
-            PrimaryAction::Update(..) => ButtonVariant::Success,
+            PrimaryAction::Update(..) => ButtonVariant::Primary,
         }
     }
 
@@ -841,15 +839,15 @@ impl Render for ModrinthSearchPage {
             )
             .child(
                 div()
-                    .w_3()
+                    .w(SPACE_3)
                     .h_full()
-                    .py_3()
+                    .py(SPACE_3)
                     .child(Scrollbar::vertical(&scroll_handle)),
             );
 
         let mut top_bar = h_flex()
             .w_full()
-            .gap_3()
+            .gap(SPACE_3)
             .child(Input::new(&self.search_state));
 
 
@@ -867,14 +865,13 @@ impl Render for ModrinthSearchPage {
             );
         }
 
-        let theme = cx.theme();
         let content = v_flex()
             .size_full()
-            .gap_3()
-            .p_3()
+            .gap(SPACE_3)
+            .p(SPACE_3)
             .pl_0()
             .child(top_bar)
-            .child(div().size_full().rounded_lg().border_1().border_color(theme.border).child(list));
+            .child(components::well(cx).size_full().child(list));
 
         let disabled_color = cx.theme().button_foreground.opacity(0.5);
         let selection_button = |id: &'static str, selected: bool| -> Button {
@@ -1018,8 +1015,8 @@ impl Render for ModrinthSearchPage {
             .overflow_y_scrollbar()
             .w_auto()
             .min_w(px(200.0))
-            .p_3()
-            .gap_3()
+            .p(SPACE_3)
+            .gap(SPACE_3)
             .child(type_button_group)
             .when_some(loader_button_group, |this, group| this.child(group))
             .when_some(filter_version_toggle, |this, button| this.child(button))

@@ -8,6 +8,7 @@ use gpui_component::{
 use once_cell::sync::Lazy;
 use rustc_hash::FxHashSet;
 
+use crate::aurora_ui::tokens::{SPACE_2, SPACE_3};
 use crate::{entity::DataEntities, icon::PandoraIcon, pages::page::Page};
 
 pub struct SyncingPage {
@@ -100,7 +101,7 @@ impl SyncingPage {
             }
         }));
 
-        let mut base = h_flex().line_height(relative(1.0)).gap_2p5().child(checkbox);
+        let mut base = h_flex().line_height(relative(1.0)).gap(SPACE_2).child(checkbox);
 
         if is_loading {
             base = base.child(Spinner::new());
@@ -150,7 +151,7 @@ impl Page for SyncingPage {
 impl Render for SyncingPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(sync_state) = &self.sync_state else {
-            let content = v_flex().size_full().p_3().gap_3()
+            let content = v_flex().size_full().p(SPACE_3).gap(SPACE_3)
                 .child(t::instance::sync::description())
                 .child(Spinner::new().with_size(gpui_component::Size::Large));
 
@@ -161,7 +162,7 @@ impl Render for SyncingPage {
 
         let warning = cx.theme().red;
         let info = cx.theme().blue;
-        let content = v_flex().size_full().p_3().gap_3()
+        let content = v_flex().size_full().p(SPACE_3).gap(SPACE_3)
             .items_start()
             .child(t::instance::sync::description())
             .child(Button::new("open").icon(PandoraIcon::FolderOpen).label(t::instance::sync::open_folder()).on_click(move |_, window, cx| {

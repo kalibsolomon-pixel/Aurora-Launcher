@@ -131,8 +131,18 @@ Built after the UI revamp, because it must point at a published 3.0 release.
 
 ### 4. UI revamp
 
-Aurora branding and design on Pandora's GPUI frontend. Scope to be defined
-once phases 1–3 work.
+Owner decision (2026-12-07): concept C2, specified in `UI_DESIGN.md`.
+
+Done on `next`: design tokens and themes, gem-facet bevels in Aurora's
+gpui-component (buttons, inputs, selects, switches, checkboxes, menus, popovers,
+dialogs, notifications), the sidebar, the instance page (header, tabs,
+Overview, Mods), Customization, content rows, the Instances grid, Discover,
+Skins, Import, Syncing and the Quickplay page. Primary actions use the theme
+color.
+
+Not yet done: the window frame bevel, tooltips, the weekly playtime chart
+(needs per-day history), the Aurora logo artwork, and aligning library input
+padding with the token grid.
 
 ### 5. Release
 

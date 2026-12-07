@@ -720,13 +720,13 @@ impl PrimaryAction {
 
     pub fn button_variant(&self) -> ButtonVariant {
         match self {
-            PrimaryAction::Install => ButtonVariant::Success,
-            PrimaryAction::Reinstall => ButtonVariant::Success,
-            PrimaryAction::InstallLatest => ButtonVariant::Success,
+            PrimaryAction::Install => ButtonVariant::Primary,
+            PrimaryAction::Reinstall => ButtonVariant::Primary,
+            PrimaryAction::InstallLatest => ButtonVariant::Primary,
             PrimaryAction::CheckForUpdates => ButtonVariant::Warning,
             PrimaryAction::ErrorCheckingForUpdates => ButtonVariant::Danger,
             PrimaryAction::UpToDate => ButtonVariant::Secondary,
-            PrimaryAction::Update(..) => ButtonVariant::Success,
+            PrimaryAction::Update(..) => ButtonVariant::Primary,
         }
     }
 }

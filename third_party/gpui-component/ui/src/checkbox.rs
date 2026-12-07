@@ -279,7 +279,8 @@ impl RenderOnce for Checkbox {
                     .border_1()
                     .rounded(radius)
                     .when(!checked, |this| {
-                        this.bg(cx.theme().input_background())
+                        // Aurora: a sunken box needs a lighter face than the page to stay visible.
+                        this.bg(if crate::bevel::enabled(cx) { cx.theme().secondary_hover } else { cx.theme().input_background() })
                             .when(!self.disabled, |this| this.border_color(unchecked_border))
                     })
                     .styles(|styles| {

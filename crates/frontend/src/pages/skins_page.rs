@@ -10,6 +10,7 @@ use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap;
 use schema::{minecraft_profile::{SkinState, SkinVariant}, unique_bytes::UniqueBytes};
 use uuid::Uuid;
+use crate::aurora_ui::{bevel::{self, Bevel}, tokens::{BEVEL_SM, SPACE_3}};
 use crate::{
     component::{player_model_widget::PlayerModelWidget, shrinking_text::ShrinkingText}, data_asset_loader::DataAssetLoader, entity::{DataEntities, account::AccountExt}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, png_render_cache::ImageTransformation, skin_thumbnail_cache::SkinThumbnailCache, skin_renderer::determine_skin_variant,
 };
@@ -177,7 +178,6 @@ impl Render for SkinsPage {
         let secondary_hover = theme.secondary_hover;
         let radius = theme.radius;
         let list_active = theme.list_active;
-        let list_active_border = theme.list_active_border;
         let secondary_skeleton = theme.secondary_foreground.opacity(0.5);
 
         if self.pending_apply_cape && let Some((_, cape_url)) = &self.selected_cape {
@@ -362,14 +362,11 @@ impl Render for SkinsPage {
                                 .justify_center()
                                 .p(padding)
                                 .when_else(selected, |this| {
-                                    this.bg(list_active)
-                                        .pt_0()
-                                        .border_1()
-                                        .border_color(list_active_border)
+                                    this.bg(list_active).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
                                 }, |this| {
                                     this.bg(secondary)
-                                        .pt_px()
                                         .hover(|style| style.bg(secondary_hover))
+                                        .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                                 })
                                 .when(active, |this| {
                                     this.child(Icon::new(PandoraIcon::Flag).absolute().right(padding).bottom(padding))
@@ -632,9 +629,7 @@ impl Render for SkinsPage {
                     .items_center()
                     .justify_center()
                     .when_else(selected, |this| {
-                        this.bg(list_active)
-                            .border_1()
-                            .border_color(list_active_border)
+                        this.bg(list_active).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
                     }, |this| {
                         this.bg(secondary)
                             .hover(|style| style.bg(secondary_hover))
@@ -689,10 +684,10 @@ impl Render for SkinsPage {
                     }))
             })));
 
-        h_flex().p_4()
-            .gap_4()
+        h_flex().p(SPACE_3)
+            .gap(SPACE_3)
             .child(v_flex()
-                .gap_4()
+                .gap(SPACE_3)
                 .h_full()
                 .child(controls)
                 .child(self.player_model_widget.clone()))
