@@ -499,6 +499,8 @@ impl SettingsRoot {
                         .w_full()
                         .py(SPACE_2)
                         .when(inactive, |row| row.opacity(0.6))
+                        // A setting that depends on a switch sits indented under it.
+                        .when(item.active_when.is_some(), |row| row.pl(crate::aurora_ui::tokens::SPACE_6))
                         .child(v_flex()
                             .flex_1()
                             .max_w_3_5()

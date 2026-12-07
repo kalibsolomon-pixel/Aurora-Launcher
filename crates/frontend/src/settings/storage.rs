@@ -295,12 +295,15 @@ impl Render for StorageManagerView {
             v_flex()
                 .gap(SPACE_1)
                 .child(
+                    // The section's total sits in the same column as every other size.
                     h_flex()
-                        .justify_between()
+                        .gap(SPACE_3)
                         .pt(SPACE_2)
+                        .px(SPACE_2)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(t::aurora::storage_runtimes())
-                        .child(format_size(overview.runtimes_bytes)),
+                        .child(div().flex_1().child(t::aurora::storage_runtimes()))
+                        .child(div().w(SIZE_COLUMN).text_right().text_sm().child(format_size(overview.runtimes_bytes)))
+                        .child(div().w(ACTION_COLUMN).flex_none()),
                 )
                 .child(runtimes_box),
         );
