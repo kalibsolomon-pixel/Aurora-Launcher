@@ -481,12 +481,7 @@ impl Render for LauncherUI {
             let config = InterfaceConfig::get(cx);
             (config.main_page.clone(), !config.hide_skins, config.sidebar_width == ICONIZED_SIDEBAR_WIDTH, config.show_sidebar_icons)
         };
-        // On Home, the Home instance is the selected one in the sidebar.
-        let home_instance = if page_type == PageType::Home {
-            crate::pages::home::home_instance(&self.data, cx)
-        } else {
-            None
-        };
+
 
         let page_groups: &[(&'static str, &[(bool, &'static str, PandoraIcon, PageType)])] = &[
             ("Minecraft", &[
@@ -566,7 +561,7 @@ impl Render for LauncherUI {
             let mut instance_list = v_flex().gap(SPACE_1);
             for instance in instances {
                 let name = instance.name.clone();
-                let selected = page_type == PageType::InstancePage { name: name.clone() } || home_instance == Some(instance.id);
+                let selected = page_type == PageType::InstancePage { name: name.clone() };
                 let details = format!("{} · {}", instance.configuration.minecraft_version,
                     instance.configuration.loader.pretty_name());
                 instance_list = instance_list.child(components::selectable(selected, cx)
@@ -582,10 +577,9 @@ impl Render for LauncherUI {
                         .child(div().truncate().child(name.clone()))
                         .child(div().text_xs().text_color(muted).truncate().child(details)))
                     .on_click(cx.listener(move |launcher, _, window, cx| {
-                        // Choosing an instance makes it the Home instance.
+                        // The instance last opened is the one Home plays.
                         InterfaceConfig::get_mut(cx).home_instance = Some(name.clone());
-                        launcher.switch_page(PageType::Home, &[], window, cx);
-                        cx.notify();
+                        launcher.switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
                     })));
             }
 

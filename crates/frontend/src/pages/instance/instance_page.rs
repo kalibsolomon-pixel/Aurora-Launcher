@@ -10,7 +10,7 @@ use gpui_component::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    entity::{DataEntities, instance::InstanceEntry}, game_output::GameOutputRoot, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{instance::{content_subpage::InstanceContentSubpage, logs_subpage::InstanceLogsSubpage, quickplay_subpage::InstanceQuickplaySubpage, settings_subpage::InstanceSettingsSubpage}, page::Page}, root
+    entity::{DataEntities, instance::InstanceEntry}, game_output::GameOutputRoot, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{instance::{content_subpage::InstanceContentSubpage, logs_subpage::InstanceLogsSubpage, quickplay_subpage::{InstanceQuickplaySubpage, QuickplayLayout}, settings_subpage::InstanceSettingsSubpage}, page::Page}, root
 };
 
 use super::content_subpage::ContentType;
@@ -41,120 +41,128 @@ impl InstancePage {
     }
 }
 
-impl InstancePage {
-    /// The status-dependent main action: Play, Starting, Stopping, or Kill plus "start again".
-    fn status_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::aurora_ui::{components::{ActionKind, action_button}, tokens::{CONTROL_LG, SPACE_2}};
+/// An instance's status-dependent main action: Play, Starting, Stopping, or Kill plus "start again". Shared by the
+/// instance page and Home.
+pub fn status_actions(instance: &InstanceEntry, data: &DataEntities, cx: &App) -> AnyElement {
+    use crate::aurora_ui::{components::{ActionKind, action_button}, tokens::{CONTROL_LG, SPACE_2}};
 
-        let instance = self.instance.read(cx);
-        let id = instance.id;
-        let name = instance.name.clone();
-        let data = self.data.clone();
+    let id = instance.id;
+    let name = instance.name.clone();
+    let data = data.clone();
 
-        match instance.status {
-            InstanceStatus::NotRunning => action_button("start_instance", ActionKind::Primary, CONTROL_LG, cx)
-                .child(PandoraIcon::Play)
-                .child(t::aurora::play())
-                .on_click(move |_, window, cx| {
-                    root::start_instance(id, name.clone(), None, &data, window, cx);
-                })
-                .into_any_element(),
-            InstanceStatus::Launching => action_button("launching", ActionKind::Neutral, CONTROL_LG, cx)
-                .child(PandoraIcon::Loader)
-                .child(t::instance::start::starting())
-                .into_any_element(),
-            InstanceStatus::Stopping => action_button("stopping", ActionKind::Danger, CONTROL_LG, cx)
-                .child(PandoraIcon::Loader)
-                .child(t::instance::start::stopping())
+    match instance.status {
+        InstanceStatus::NotRunning => action_button("start_instance", ActionKind::Primary, CONTROL_LG, cx)
+            .child(PandoraIcon::Play)
+            .child(t::aurora::play())
+            .on_click(move |_, window, cx| {
+                root::start_instance(id, name.clone(), None, &data, window, cx);
+            })
+            .into_any_element(),
+        InstanceStatus::Launching => action_button("launching", ActionKind::Neutral, CONTROL_LG, cx)
+            .child(PandoraIcon::Loader)
+            .child(t::instance::start::starting())
+            .into_any_element(),
+        InstanceStatus::Stopping => action_button("stopping", ActionKind::Danger, CONTROL_LG, cx)
+            .child(PandoraIcon::Loader)
+            .child(t::instance::start::stopping())
+            .on_click({
+                let backend_handle = data.backend_handle.clone();
+                move |_, _, _| backend_handle.send(MessageToBackend::KillInstance { id })
+            })
+            .into_any_element(),
+        InstanceStatus::Running => h_flex()
+            .gap(SPACE_2)
+            .child(action_button("kill_instance", ActionKind::Danger, CONTROL_LG, cx)
+                .child(PandoraIcon::Close)
+                .child(t::instance::kill_instance())
                 .on_click({
                     let backend_handle = data.backend_handle.clone();
                     move |_, _, _| backend_handle.send(MessageToBackend::KillInstance { id })
-                })
-                .into_any_element(),
-            InstanceStatus::Running => h_flex()
-                .gap(SPACE_2)
-                .child(action_button("kill_instance", ActionKind::Danger, CONTROL_LG, cx)
-                    .child(PandoraIcon::Close)
-                    .child(t::instance::kill_instance())
-                    .on_click({
-                        let backend_handle = data.backend_handle.clone();
-                        move |_, _, _| backend_handle.send(MessageToBackend::KillInstance { id })
-                    }))
-                .child(action_button("start_again", ActionKind::Neutral, CONTROL_LG, cx)
-                    .child(PandoraIcon::Play)
-                    .on_click(move |_, window, cx| {
-                        let name = name.clone();
-                        let data = data.clone();
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            dialog.title(t::instance::already_running::title())
-                                .overlay_closable(false)
-                                .flex()
-                                .line_height(rems(1.2))
-                                .child(t::instance::already_running::body())
-                                .child(div().h_2())
-                                .child(t::instance::already_running::body2())
-                                .footer(h_flex()
-                                    .gap_2()
-                                    .w_full()
-                                    .child(Button::new("cancel")
-                                        .label(t::common::cancel())
-                                        .on_click(|_, window, cx| window.close_dialog(cx))
-                                        .flex_grow(1.0))
-                                    .child(Button::new("ok")
-                                        .primary()
-                                        .label(t::instance::already_running::start_anyway())
-                                        .on_click({
-                                            let name = name.clone();
-                                            let data = data.clone();
-                                            move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                root::start_instance(id, name.clone(), None, &data, window, cx);
-                                            }
-                                        })))
-                        })
-                    }))
-                .into_any_element(),
-        }
+                }))
+            .child(action_button("start_again", ActionKind::Neutral, CONTROL_LG, cx)
+                .child(PandoraIcon::Play)
+                .on_click(move |_, window, cx| {
+                    let name = name.clone();
+                    let data = data.clone();
+                    window.open_dialog(cx, move |dialog, _, _| {
+                        dialog.title(t::instance::already_running::title())
+                            .overlay_closable(false)
+                            .flex()
+                            .line_height(rems(1.2))
+                            .child(t::instance::already_running::body())
+                            .child(div().h_2())
+                            .child(t::instance::already_running::body2())
+                            .footer(h_flex()
+                                .gap_2()
+                                .w_full()
+                                .child(Button::new("cancel")
+                                    .label(t::common::cancel())
+                                    .on_click(|_, window, cx| window.close_dialog(cx))
+                                    .flex_grow(1.0))
+                                .child(Button::new("ok")
+                                    .primary()
+                                    .label(t::instance::already_running::start_anyway())
+                                    .on_click({
+                                        let name = name.clone();
+                                        let data = data.clone();
+                                        move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                            root::start_instance(id, name.clone(), None, &data, window, cx);
+                                        }
+                                    })))
+                    })
+                }))
+            .into_any_element(),
     }
+}
 
+/// An instance's version chips: Minecraft and the loader, then the installed Aurora Client and Ephemera in the theme
+/// color. Loads the mods list, which the Aurora chips need, even when the Mods tab is closed.
+pub fn instance_chips(entry: &InstanceEntry, cx: &App) -> Div {
+    use crate::aurora_ui::{components, tokens::SPACE_1};
+
+    entry.content_states.observe(ContentFolder::Mods);
+    let configuration = &entry.configuration;
+    let loader = match configuration.preferred_loader_version {
+        Some(version) => format!("{} {version}", configuration.loader.pretty_name()),
+        None => configuration.loader.pretty_name().to_owned(),
+    };
+    let managed: Vec<String> = entry.content[ContentFolder::Mods]
+        .read(cx)
+        .as_ref()
+        .map(|mods| {
+            mods.iter()
+                .filter(|summary| summary.enabled)
+                .filter_map(|summary| {
+                    let name = match summary.content_summary.id.as_deref()? {
+                        "aurora" => "Aurora",
+                        "ephemera" => "Ephemera",
+                        _ => return None,
+                    };
+                    let version = &*summary.content_summary.version_str;
+                    Some(format!("{name} {}", version.strip_prefix('v').unwrap_or(version)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut chips = h_flex()
+        .gap(SPACE_1)
+        .child(components::chip(configuration.minecraft_version.as_str().to_owned(), false, cx))
+        .child(components::chip(loader, false, cx));
+    for label in managed {
+        chips = chips.child(components::chip(label, true, cx));
+    }
+    chips
+}
+
+impl InstancePage {
     /// The header card: icon, name, version facts, Aurora-managed mods and the actions.
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::aurora_ui::{components::{self, ActionKind, action_button}, tokens::*};
 
         let entry = self.instance.read(cx).clone();
-        // The Aurora and Ephemera chips need the mods list, so load it even when the Mods tab is closed.
-        entry.content_states.observe(ContentFolder::Mods);
-        let configuration = &entry.configuration;
-        let loader = match configuration.preferred_loader_version {
-            Some(version) => format!("{} {version}", configuration.loader.pretty_name()),
-            None => configuration.loader.pretty_name().to_owned(),
-        };
-        let managed: Vec<String> = entry.content[ContentFolder::Mods]
-            .read(cx)
-            .as_ref()
-            .map(|mods| {
-                mods.iter()
-                    .filter(|summary| summary.enabled)
-                    .filter_map(|summary| {
-                        let name = match summary.content_summary.id.as_deref()? {
-                            "aurora" => "Aurora",
-                            "ephemera" => "Ephemera",
-                            _ => return None,
-                        };
-                        let version = &*summary.content_summary.version_str;
-                        Some(format!("{name} {}", version.strip_prefix('v').unwrap_or(version)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut chips = h_flex()
-            .gap(SPACE_1)
-            .child(components::chip(configuration.minecraft_version.as_str().to_owned(), false, cx))
-            .child(components::chip(loader, false, cx));
-        for label in managed {
-            chips = chips.child(components::chip(label, true, cx));
-        }
+        let chips = instance_chips(&entry, cx);
 
         let open_folder = action_button("open_dot_minecraft", ActionKind::Neutral, CONTROL_LG, cx)
             .w(CONTROL_LG)
@@ -179,7 +187,7 @@ impl InstancePage {
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(entry.name.clone()))
                 .child(chips))
             .child(open_folder)
-            .child(self.status_actions(cx))
+            .child(status_actions(&entry, &self.data, cx))
     }
 }
 
@@ -207,7 +215,6 @@ impl Render for InstancePage {
         }
 
         let entry = self.instance.read(cx);
-        let show_shader_tab = entry.configuration.show_shader_tab || matches!(self.subpage, InstanceSubpage::Shaders(_));
         let show_live_game_output = entry.live_game_output.is_some();
 
         // Update live game output
@@ -221,22 +228,21 @@ impl Render for InstancePage {
         let mut tabs = vec![
             (t::aurora::overview(), InstanceSubpageType::Quickplay),
             (t::instance::content::mods(), InstanceSubpageType::Mods),
-            (t::instance::content::resourcepacks(), InstanceSubpageType::ResourcePacks),
+            (t::aurora::resource_packs(), InstanceSubpageType::ResourcePacks),
+            (t::instance::content::shaders(), InstanceSubpageType::Shaders),
+            (t::instance::worlds(), InstanceSubpageType::Worlds),
+            (t::instance::logs::title(), InstanceSubpageType::Logs),
+            (t::settings::title(), InstanceSubpageType::Settings),
         ];
-        if show_shader_tab {
-            tabs.push((t::instance::content::shaders(), InstanceSubpageType::Shaders));
-        }
-        tabs.push((t::instance::logs::title(), InstanceSubpageType::Logs));
-        tabs.push((t::settings::title(), InstanceSubpageType::Settings));
         if show_live_game_output {
             tabs.push((t::instance::live_game_output(), InstanceSubpageType::LiveGameOutput));
         }
 
         use crate::aurora_ui::{components, tokens::SPACE_3};
         let selected = self.subpage.page_type();
-        let mut tab_strip = components::tab_strip(cx);
+        let mut tab_strip = components::page_tab_bar(cx);
         for (label, page_type) in tabs {
-            tab_strip = tab_strip.child(components::tab(label, label, page_type == selected, cx)
+            tab_strip = tab_strip.child(components::page_tab(label, label, page_type == selected, cx)
                 .on_click(move |_, _, cx| InterfaceConfig::get_mut(cx).instance_subpage = page_type));
         }
 
@@ -245,7 +251,7 @@ impl Render for InstancePage {
             .p(SPACE_3)
             .gap(SPACE_3)
             .child(self.header(cx))
-            .child(h_flex().child(tab_strip))
+            .child(tab_strip)
             .child(div().flex_1().min_h_0().child(self.subpage.clone().into_any_element()))
     }
 }
@@ -257,6 +263,7 @@ pub enum InstanceSubpageType {
     Quickplay,
     Logs,
     Mods,
+    Worlds,
     ResourcePacks,
     Shaders,
     Settings,
@@ -274,7 +281,10 @@ impl InstanceSubpageType {
     ) -> Option<InstanceSubpage> {
         Some(match self {
             InstanceSubpageType::Quickplay => InstanceSubpage::Quickplay(cx.new(|cx| {
-                InstanceQuickplaySubpage::new(instance, data, window, cx)
+                InstanceQuickplaySubpage::new(instance, data, QuickplayLayout::Overview, window, cx)
+            })),
+            InstanceSubpageType::Worlds => InstanceSubpage::Worlds(cx.new(|cx| {
+                InstanceQuickplaySubpage::new(instance, data, QuickplayLayout::Worlds, window, cx)
             })),
             InstanceSubpageType::Logs => InstanceSubpage::Logs(cx.new(|cx| {
                 InstanceLogsSubpage::new(instance, backend_handle, window, cx)
@@ -305,6 +315,7 @@ impl InstanceSubpageType {
 #[derive(Clone)]
 pub enum InstanceSubpage {
     Quickplay(Entity<InstanceQuickplaySubpage>),
+    Worlds(Entity<InstanceQuickplaySubpage>),
     Logs(Entity<InstanceLogsSubpage>),
     Mods(Entity<InstanceContentSubpage>),
     ResourcePacks(Entity<InstanceContentSubpage>),
@@ -317,6 +328,7 @@ impl InstanceSubpage {
     pub fn page_type(&self) -> InstanceSubpageType {
         match self {
             InstanceSubpage::Quickplay(_) => InstanceSubpageType::Quickplay,
+            InstanceSubpage::Worlds(_) => InstanceSubpageType::Worlds,
             InstanceSubpage::Logs(_) => InstanceSubpageType::Logs,
             InstanceSubpage::Mods(_) => InstanceSubpageType::Mods,
             InstanceSubpage::ResourcePacks(_) => InstanceSubpageType::ResourcePacks,
@@ -329,6 +341,7 @@ impl InstanceSubpage {
     pub fn into_any_element(self) -> AnyElement {
         match self {
             Self::Quickplay(entity) => entity.into_any_element(),
+            Self::Worlds(entity) => entity.into_any_element(),
             Self::Logs(entity) => entity.into_any_element(),
             Self::Mods(entity) => entity.into_any_element(),
             Self::ResourcePacks(entity) => entity.into_any_element(),

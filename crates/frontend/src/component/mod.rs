@@ -13,6 +13,7 @@ pub mod player_model;
 pub mod player_model_widget;
 pub mod path_label;
 pub mod progress_bar;
+pub mod quick_play;
 pub mod readonly_text_field;
 pub mod reorderable;
 pub mod resize_panel;

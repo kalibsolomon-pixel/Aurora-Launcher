@@ -54,6 +54,7 @@ Rules:
 | `ICON_ROW` | 32 | Instance icon in the sidebar, world or server icon in a Quick play row |
 | `ICON_LIST` | 48 | Content icon beside two lines of text (mods, resource packs, shaders) |
 | `ICON_HERO` | 56 | Instance icon in a page header |
+| `ICON_FEATURE` | 72 | Instance art in Home's hero card |
 | `CHART_HEIGHT` | 64 | The playtime chart |
 | `SCROLLBAR_GUTTER` | 12 | A scrollbar beside scrolling content |
 | `SIDEBAR_WIDTH` | 176 | Default sidebar width |
@@ -104,25 +105,31 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
 
 ## Screens
 
-- **Sidebar:** logo and name, Discover, Skins, Import, then an Instances
-  section listing every instance (selected one raised), account and settings
-  pinned to the bottom.
+- **Sidebar:** logo and name, Home, Discover, Skins, Import and Syncing, then
+  an Instances section listing every instance (the open one raised; opening
+  one also makes it the Home instance), account and settings pinned to the
+  bottom.
 - **Sidebar labels:** the Modrinth browser is **Discover** while it is the only
   content source (CurseForge stays hidden until Aurora has its own key).
 - **Home** replaces Pandora's Quickplay page and is the first sidebar entry. It
-  shows the Home instance's overview: the instance last chosen in the sidebar,
-  otherwise the most recently played one. Choosing an instance in the sidebar
-  makes it the Home instance. With no instances, Home offers Create instance
-  and Import.
-- **Instance overview:** header card with icon, name, version chips
-  (Minecraft, loader, and the installed Aurora Client and Ephemera in the theme
-  color) and the Play button; inset tab strip (Overview, Mods, Resource packs,
-  Shaders when enabled, Logs, Settings). Below, a Playtime card (total,
-  sessions, last played, and the last seven days as bars) beside a wider Quick
-  play card with a Worlds | Servers strip, a search field and raised tiles,
-  darker than the card: icon, name over one detail line (world mode and date;
-  server address, players and ping), then Play or Join. Server rows keep their
-  reorder arrows. The card is as tall as its rows and scrolls only when they
+  is the launcher's dashboard, after Aurora 2.x's Home, not an instance page:
+  a hero card with the Home instance's art (`ICON_FEATURE`), name and chips, its
+  Play button and a switcher beside it; below, a Playtime card for all
+  instances and a Quick play card of recent worlds (by last played) or servers
+  (each address once) from every instance, each row naming and launching its
+  instance. The Home instance is the one last opened or switched to, otherwise
+  the most recently played. With no instances, Home offers Create instance and
+  Import.
+- **Instance page:** header card with icon, name, version chips (Minecraft,
+  loader, and the installed Aurora Client and Ephemera in the theme color) and
+  the Play button; then the page tab bar, full width and `CONTROL_LG` tall with
+  equal tabs: Overview, Mods, Resource packs, Shaders, Worlds, Logs, Settings
+  (and live game output while it runs). Overview pairs the instance's Playtime
+  card with a Quick play card of its five most recent worlds or first five
+  servers and "Show all"; Worlds lists every world and every server in two
+  cards with search, servers keeping their reorder arrows. Quick play rows are
+  raised tiles, darker than the card: icon, name over one detail line, then
+  Play or Join. Cards are as tall as their rows and scroll only when they
   outgrow the page.
 - **Mods:** one card: title, then Check updates and Add from Modrinth on the
   right; an inset well with search, sort and Enabled first; grooved rows with

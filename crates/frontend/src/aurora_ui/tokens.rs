@@ -33,6 +33,8 @@ pub const CHART_HEIGHT: Pixels = px(64.0);
 
 /// Instance icon in a page header.
 pub const ICON_HERO: Pixels = px(56.0);
+/// Instance art in Home's hero card.
+pub const ICON_FEATURE: Pixels = px(72.0);
 
 /// Bevel band of controls up to `CONTROL_MD`, list icons, chips and swatches (shared with gpui-component).
 pub const BEVEL_SM: Pixels = gpui_component::bevel::BAND_SM;

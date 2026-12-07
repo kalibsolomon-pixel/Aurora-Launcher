@@ -1,0 +1,383 @@
+//! The play surface shared by Home and an instance's Overview and Worlds tabs: the Playtime card with its seven-day
+//! chart, and Quick play rows for worlds and servers (UI_DESIGN.md).
+
+use std::ffi::OsString;
+
+use bridge::{
+    handle::BackendHandle,
+    instance::{InstanceID, InstancePlaytime, InstanceServerSummary, InstanceWorldSummary},
+    message::{MessageToBackend, QuickPlayLaunch},
+};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    ActiveTheme as _, Colorize, Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    scroll::ScrollableElement,
+    spinner::Spinner,
+    v_flex,
+};
+
+use crate::{
+    aurora_ui::{
+        bevel,
+        components::{self, ActionKind, action_button},
+        tokens::*,
+    },
+    entity::DataEntities,
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+    png_render_cache, root,
+};
+
+/// The instance a Quick play row launches.
+#[derive(Clone)]
+pub struct LaunchTarget {
+    pub id: InstanceID,
+    pub name: SharedString,
+}
+
+/// The Playtime card: total, sessions and last played (or the running session), and the last seven days as bars.
+/// `scope` names what the numbers cover, such as "All instances".
+pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let last_played: SharedString = match playtime.last_played_unix_ms {
+        Some(unix_ms) => format_last_played(unix_ms),
+        None => t::aurora::never_played().into(),
+    };
+    let sessions: SharedString = match playtime.session_count {
+        1 => t::aurora::one_session().into(),
+        count => t::aurora::sessions(&count.to_string()).into(),
+    };
+    let summary: SharedString = if playtime.current_session_secs > 0 {
+        format!("{} \u{b7} {}", t::aurora::playing_now(), format_playtime(playtime.current_session_secs)).into()
+    } else {
+        format!(
+            "{sessions} \u{b7} {} {}",
+            t::aurora::last_played().to_lowercase(),
+            last_played.to_lowercase()
+        )
+        .into()
+    };
+    let week_secs: u64 = playtime.last_7_days_secs.iter().sum();
+
+    components::card(cx)
+        .flex()
+        .flex_col()
+        .gap(SPACE_2)
+        .child(
+            h_flex()
+                .gap(SPACE_2)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
+                .when_some(scope, |this, scope| this.child(div().text_sm().text_color(muted).child(scope)))
+                .child(div().flex_1())
+                .child(div().text_color(muted).child(PandoraIcon::Clock)),
+        )
+        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(format_playtime(playtime.total_secs)))
+        .child(div().text_sm().text_color(muted).truncate().child(summary))
+        .child(
+            h_flex()
+                .pt(SPACE_2)
+                .text_sm()
+                .text_color(muted)
+                .child(div().flex_1().child(t::aurora::last_7_days()))
+                .child(format_playtime(week_secs)),
+        )
+        .child(playtime_chart(&playtime.last_7_days_secs, cx))
+}
+
+/// Several instances' playtime as one: totals and days are summed, the latest play wins.
+pub fn combined_playtime<'a>(playtimes: impl IntoIterator<Item = &'a InstancePlaytime>) -> InstancePlaytime {
+    let mut combined = InstancePlaytime::default();
+    for playtime in playtimes {
+        combined.total_secs += playtime.total_secs;
+        combined.current_session_secs += playtime.current_session_secs;
+        combined.session_count += playtime.session_count;
+        combined.last_played_unix_ms = combined.last_played_unix_ms.max(playtime.last_played_unix_ms);
+        for (day, secs) in combined.last_7_days_secs.iter_mut().zip(playtime.last_7_days_secs) {
+            *day += secs;
+        }
+    }
+    combined
+}
+
+/// The last seven days as bars in a sunken chart, oldest on the left. A day without play has no bar, so an empty
+/// day never looks like a short session.
+fn playtime_chart(days: &[u64; 7], cx: &App) -> impl IntoElement {
+    let busiest = days.iter().copied().max().unwrap_or(0).max(1);
+    let today = chrono::Utc::now().date_naive();
+    let bars = days.iter().enumerate().map(|(index, secs)| {
+        let date = today - chrono::Duration::days((days.len() - 1 - index) as i64);
+        let label: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(*secs)).into();
+        let share = *secs as f32 / busiest as f32;
+        div()
+            .id(("playtime-day", index))
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+            .when(*secs > 0, |this| {
+                this.child(components::accent_face(cx).w_full().h(relative(share.max(0.04))))
+            })
+    });
+    components::well(cx)
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(SPACE_1)
+        .p(SPACE_1)
+        .h(CHART_HEIGHT)
+        .children(bars)
+}
+
+/// The Worlds | Servers strip of a Quick play card.
+pub fn list_tabs(
+    showing_servers: bool,
+    on_select: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Div {
+    let worlds = on_select.clone();
+    components::tab_strip(cx)
+        .child(
+            components::tab("show-worlds", t::instance::worlds(), !showing_servers, cx)
+                .on_click(move |_, window, cx| worlds(false, window, cx)),
+        )
+        .child(
+            components::tab("show-servers", t::instance::servers(), showing_servers, cx)
+                .on_click(move |_, window, cx| on_select(true, window, cx)),
+        )
+}
+
+/// A spinner while a list loads, a note when it is empty, otherwise the rows in a scroll area.
+pub fn row_list(rows: Option<Vec<AnyElement>>, id: &'static str, cx: &App) -> AnyElement {
+    match rows {
+        None => h_flex()
+            .justify_center()
+            .p(SPACE_4)
+            .child(Spinner::new().color(cx.theme().muted_foreground))
+            .into_any_element(),
+        Some(rows) if rows.is_empty() => div()
+            .p(SPACE_3)
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(t::common::no_results())
+            .into_any_element(),
+        Some(rows) => v_flex().id(id).gap(SPACE_2).children(rows).overflow_y_scrollbar().into_any_element(),
+    }
+}
+
+/// A world row with Play. With `show_instance`, the detail line names the instance the world belongs to.
+pub fn world_row(
+    key: impl Into<ElementId>,
+    target: &LaunchTarget,
+    world: &InstanceWorldSummary,
+    show_instance: bool,
+    data: &DataEntities,
+    cx: &mut App,
+) -> AnyElement {
+    let icon = match world.png_icon.as_ref() {
+        Some(png_icon) => png_render_cache::render(png_icon.clone(), cx),
+        None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into()))),
+    };
+    let detail: SharedString = if show_instance {
+        format!("{} \u{b7} {}", target.name, format_last_played(world.last_played)).into()
+    } else {
+        world.subtitle.to_string().into()
+    };
+    let (id, name, data) = (target.id, target.name.clone(), data.clone());
+    let level = world.level_path.file_name().map(|name| name.to_owned()).unwrap_or_default();
+    let play = quick_action(key, t::aurora::play_world(), cx).on_click(move |_, window, cx| {
+        root::start_instance(id, name.clone(), Some(QuickPlayLaunch::Singleplayer(level.clone())), &data, window, cx);
+    });
+    let detail = div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(detail);
+    quick_row(
+        icon,
+        world.title.to_string().into(),
+        detail.into_any_element(),
+        vec![play.into_any_element()],
+        cx,
+    )
+    .into_any_element()
+}
+
+/// Up and down arrows for a server row, when the list can be reordered.
+pub struct ServerReorder {
+    pub index: usize,
+    pub count: usize,
+    pub enabled: bool,
+    pub backend_handle: BackendHandle,
+}
+
+/// A server row with Join: address, players and ping on one line; the MOTD stays out of the compact row.
+pub fn server_row(
+    key: usize,
+    target: &LaunchTarget,
+    server: &InstanceServerSummary,
+    show_instance: bool,
+    reorder: Option<ServerReorder>,
+    data: &DataEntities,
+    cx: &mut App,
+) -> AnyElement {
+    let icon = match server.png_icon.as_ref() {
+        Some(png_icon) => png_render_cache::render(png_icon.clone(), cx),
+        None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into()))),
+    };
+
+    let theme = cx.theme();
+    let mut facts: Vec<AnyElement> = Vec::new();
+    if show_instance {
+        facts.push(div().truncate().child(target.name.clone()).into_any_element());
+    }
+    if !InterfaceConfig::get(cx).hide_server_addresses {
+        facts.push(div().truncate().child(SharedString::from(server.ip.to_string())).into_any_element());
+    }
+    if let Some(players) = server.status.as_ref().and_then(|status| status.players.as_ref()) {
+        facts.push(
+            h_flex()
+                .flex_none()
+                .gap(SPACE_1)
+                .child(div().size(SPACE_2).bg(theme.success))
+                .child(t::aurora::online(&players.online.to_string()))
+                .into_any_element(),
+        );
+    }
+    if let Some(ping) = server.ping.as_ref() {
+        let millis = ping.as_millis();
+        let color = if millis < 25 {
+            theme.success
+        } else if millis < 175 {
+            theme.warning.mix_oklab(theme.success, (millis - 25) as f32 / 150.0)
+        } else if millis < 575 {
+            theme.danger.mix_oklab(theme.warning, (millis - 175) as f32 / 400.0)
+        } else {
+            theme.danger
+        };
+        facts.push(div().flex_none().text_color(color).child(format!("{millis} ms")).into_any_element());
+    }
+    if server.status.is_none() {
+        facts.push(if server.pinging {
+            div().flex_none().child(t::instance::quickplay::pinging()).into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .text_color(theme.danger)
+                .child(t::instance::quickplay::unable_to_get_status())
+                .into_any_element()
+        });
+    }
+    let mut detail = h_flex().min_w_0().gap(SPACE_1).text_sm().text_color(theme.muted_foreground);
+    for (position, fact) in facts.into_iter().enumerate() {
+        if position > 0 {
+            detail = detail.child(div().flex_none().child("\u{b7}"));
+        }
+        detail = detail.child(fact);
+    }
+
+    let mut actions = Vec::new();
+    if let Some(reorder) = reorder {
+        let id = target.id;
+        let arrow = |button: Button, to: Option<usize>| {
+            let backend_handle = reorder.backend_handle.clone();
+            let from_index = reorder.index;
+            button
+                .ghost()
+                .compact()
+                .small()
+                .disabled(!reorder.enabled || to.is_none())
+                .on_click(move |_, _, _| {
+                    if let Some(to_index) = to {
+                        backend_handle.send(MessageToBackend::ReorderServers {
+                            id,
+                            from_index,
+                            to_index,
+                        });
+                    }
+                })
+        };
+        let up = reorder.index.checked_sub(1);
+        let down = (reorder.index + 1 < reorder.count).then_some(reorder.index + 1);
+        actions.push(arrow(Button::new(("server-up", key)).icon(PandoraIcon::ArrowUp), up).into_any_element());
+        actions.push(arrow(Button::new(("server-down", key)).icon(PandoraIcon::ArrowDown), down).into_any_element());
+    }
+
+    let (id, name, data) = (target.id, target.name.clone(), data.clone());
+    let address = OsString::from(server.ip.to_string());
+    actions.push(
+        quick_action(("join-server", key), t::aurora::join(), cx)
+            .on_click(move |_, window, cx| {
+                root::start_instance(
+                    id,
+                    name.clone(),
+                    Some(QuickPlayLaunch::Multiplayer(address.clone())),
+                    &data,
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element(),
+    );
+
+    quick_row(icon, server.name.to_string().into(), detail.into_any_element(), actions, cx).into_any_element()
+}
+
+/// One Quick play row: a raised tile, darker than its card like the mockup's rows, with the icon, the name over a
+/// detail line, then the row's actions.
+fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<AnyElement>, cx: &App) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w_full()
+        .gap(SPACE_3)
+        .p(SPACE_2)
+        .bg(cx.theme().sidebar)
+        .child(components::icon_frame(icon.size(components::icon_art_size(ICON_ROW)), ICON_ROW, cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+                .child(detail),
+        )
+        .children(actions)
+        .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM))
+}
+
+/// The theme-color Play or Join button of a Quick play row.
+fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
+    action_button(id, ActionKind::Primary, CONTROL_SM, cx)
+        .text_sm()
+        .child(PandoraIcon::Play)
+        .child(label)
+}
+
+/// "Today", "Yesterday", "3 days ago" or the date, from a Unix time in milliseconds.
+pub fn format_last_played(unix_ms: i64) -> SharedString {
+    let Some(played) = chrono::DateTime::from_timestamp_millis(unix_ms) else {
+        return t::aurora::never_played().into();
+    };
+    let days = (chrono::Utc::now().date_naive() - played.date_naive()).num_days();
+    match days {
+        ..=0 => t::aurora::today().into(),
+        1 => t::aurora::yesterday().into(),
+        2..=30 => t::aurora::days_ago(&days.to_string()).into(),
+        _ => played.format("%Y-%m-%d").to_string().into(),
+    }
+}
+
+pub fn format_playtime(total_secs: u64) -> SharedString {
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let seconds = total_secs % 60;
+
+    if hours > 0 {
+        format!("{hours}{} {minutes}{}", t::time::h(), t::time::m()).into()
+    } else if minutes > 0 {
+        format!("{minutes}{} {seconds}{}", t::time::m(), t::time::s()).into()
+    } else {
+        format!("{seconds}{}", t::time::s()).into()
+    }
+}

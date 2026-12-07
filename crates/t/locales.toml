@@ -5231,3 +5231,15 @@ en = "Home"
 en = "Welcome to Aurora Launcher"
 [aurora.welcome_desc]
 en = "Create an instance with Aurora Client, or import the ones you already have."
+[aurora.resource_packs]
+en = "Resource packs"
+[aurora.show_all]
+en = "Show all"
+[aurora.all_instances]
+en = "All instances"
+[aurora.recent]
+en = "Recent"
+[aurora.switch_instance]
+en = "Switch instance"
+[aurora.open_instance]
+en = "Open instance"

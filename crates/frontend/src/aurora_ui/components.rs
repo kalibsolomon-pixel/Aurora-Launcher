@@ -181,6 +181,36 @@ pub fn icon_art_size(size: Pixels) -> Pixels {
     size - band * 2.0
 }
 
+/// The sunken bar that holds a page's `page_tab`s: full width and `CONTROL_LG` tall, the tabs sharing it equally.
+pub fn page_tab_bar(cx: &App) -> Div {
+    well(cx).flex().flex_row().flex_none().items_center().w_full().h(CONTROL_LG).gap(SPACE_1).p(SPACE_1)
+}
+
+/// One tab in a `page_tab_bar`: raised in the theme color when selected, a raised hover otherwise.
+pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let base = if selected {
+        accent_face(cx).relative().font_weight(FontWeight::SEMIBOLD).child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+    } else {
+        let (hover_face, hover_text) = (theme.secondary, theme.foreground);
+        div()
+            .relative()
+            .text_color(theme.muted_foreground)
+            .hover(move |style| style.bg(hover_face).text_color(hover_text))
+    };
+    base.id(id)
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .h_full()
+        .px(SPACE_3)
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .child(label.into())
+}
+
 /// Gives any control (for example a gpui-component `Button`) Aurora's raised edge.
 pub fn raised(element: impl IntoElement) -> AnyElement {
     bevel::wrap(element, Bevel::Raised, BEVEL_SM)
