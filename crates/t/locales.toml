@@ -5573,3 +5573,21 @@ en = "Backup created for ${world: &str}."
 en = "Restored ${world: &str}. A pre-restore backup was saved automatically."
 [aurora.world_backups_deleted_toast]
 en = "Deleted world backup."
+[aurora.playtime_range_7d]
+en = "7d"
+[aurora.playtime_range_30d]
+en = "30d"
+[aurora.playtime_range_all]
+en = "All"
+[aurora.last_30_days]
+en = "Last 30 days"
+[aurora.all_time]
+en = "All time"
+[aurora.past_12_months]
+en = "Past 12 months"
+[aurora.server_favourite_add]
+en = "Favourite server"
+[aurora.server_favourite_remove]
+en = "Remove from favourites"
+[aurora.servers_favourites_only]
+en = "Favourites"

@@ -243,7 +243,8 @@ impl HomePage {
         let mut rows = Vec::new();
         let mut loading = false;
         if showing_servers {
-            // Servers in each instance's order, instances by recent play; an address listed twice shows once.
+            // Servers in each instance's order, instances by recent play; an address listed twice shows once,
+            // with favourite servers pinned to the top.
             let mut seen = FxHashSet::default();
             let mut servers: Vec<(LaunchTarget, InstanceServerSummary)> = Vec::new();
             for entry in instances {
@@ -256,6 +257,8 @@ impl HomePage {
                     None => loading = true,
                 }
             }
+            let config = InterfaceConfig::get(cx);
+            servers.sort_by_key(|(_, server)| !config.is_favourite_server(&server.ip));
             for (index, (target, server)) in servers.iter().take(QUICK_PLAY_ROWS).enumerate() {
                 rows.push(quick_play::server_row(index, target, server, true, None, &self.data, cx));
             }

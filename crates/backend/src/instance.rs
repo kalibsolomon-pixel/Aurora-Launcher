@@ -941,12 +941,18 @@ impl Instance {
             playtime_history::add(&mut daily, start, current_session_secs);
         }
 
+        let today = playtime_history::day_of(now_secs);
+        let today_dt = chrono::DateTime::from_timestamp(now_secs as i64, 0).unwrap_or_else(chrono::Utc::now);
+        use chrono::Datelike;
+
         InstancePlaytime {
             total_secs: stats.total_playtime_secs.saturating_add(current_session_secs),
             current_session_secs,
             last_played_unix_ms: stats.last_played_unix_ms,
             session_count: stats.session_count,
-            last_7_days_secs: playtime_history::last_days(&daily, playtime_history::day_of(now_secs)),
+            last_7_days_secs: playtime_history::last_days::<{ playtime_history::CHART_DAYS }>(&daily, today),
+            last_30_days_secs: playtime_history::last_days::<{ playtime_history::CHART_DAYS_30 }>(&daily, today),
+            last_12_months_secs: playtime_history::last_12_months(&daily, today_dt.year(), today_dt.month()),
         }
     }
 

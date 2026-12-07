@@ -6,7 +6,9 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Sizable, h_flex,
+    ActiveTheme as _, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
 };
@@ -44,6 +46,8 @@ pub struct InstanceQuickplaySubpage {
     server_search: Entity<InputState>,
     /// Which list the Overview's Quick play card shows.
     showing_servers: bool,
+    /// Filters the Worlds tab's server list to pinned favourites only.
+    favourites_only: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,6 +92,7 @@ impl InstanceQuickplaySubpage {
             world_search,
             server_search,
             showing_servers: false,
+            favourites_only: false,
             _subscriptions,
         }
     }
@@ -120,26 +125,43 @@ impl InstanceQuickplaySubpage {
         Some(rows)
     }
 
-    /// Server rows in the instance's own order. Reordering is offered only while the whole list is shown.
-    fn server_rows(&self, query: &str, limit: usize, reorderable: bool, cx: &mut App) -> Option<Vec<AnyElement>> {
+    /// Server rows with favourite servers floated to the top. Reordering is offered while the full list matches
+    /// `servers.dat` order.
+    fn server_rows(
+        &self,
+        query: &str,
+        limit: usize,
+        reorderable: bool,
+        favourites_only: bool,
+        cx: &mut App,
+    ) -> Option<Vec<AnyElement>> {
         let target = self.target(cx);
         let servers: Vec<InstanceServerSummary> = self.instance.read(cx).servers.read(cx).as_ref()?.to_vec();
         let count = servers.len();
-        let whole_list = query.is_empty() && limit >= count;
-        let matching = servers
+        let config = InterfaceConfig::get(cx);
+        let mut indexed: Vec<(usize, &InstanceServerSummary, bool)> = servers
             .iter()
             .enumerate()
             .filter(|(_, server)| query.is_empty() || server.name.to_lowercase().contains(query))
-            .take(limit);
+            .map(|(idx, server)| (idx, server, config.is_favourite_server(&server.ip)))
+            .filter(|(_, _, is_fav)| !favourites_only || *is_fav)
+            .collect();
+        indexed.sort_by_key(|(_, _, is_fav)| !*is_fav);
+
+        let visual_order_matches_raw = query.is_empty()
+            && !favourites_only
+            && limit >= count
+            && indexed.iter().enumerate().all(|(pos, (raw_idx, _, _))| pos == *raw_idx);
+
         let mut rows = Vec::new();
-        for (index, server) in matching {
+        for (raw_index, server, _) in indexed.into_iter().take(limit) {
             let reorder = reorderable.then(|| ServerReorder {
-                index,
+                index: raw_index,
                 count,
-                enabled: whole_list,
+                enabled: visual_order_matches_raw,
                 backend_handle: self.backend_handle.clone(),
             });
-            rows.push(quick_play::server_row(index, &target, server, false, reorder, &self.data, cx));
+            rows.push(quick_play::server_row(raw_index, &target, server, false, reorder, &self.data, cx));
         }
         Some(rows)
     }
@@ -159,7 +181,7 @@ impl InstanceQuickplaySubpage {
             cx,
         );
         let rows = if showing_servers {
-            self.server_rows("", OVERVIEW_ROWS, false, cx)
+            self.server_rows("", OVERVIEW_ROWS, false, false, cx)
         } else {
             self.world_rows("", OVERVIEW_ROWS, false, cx)
         };
@@ -208,7 +230,7 @@ impl InstanceQuickplaySubpage {
     }
 
     fn worlds(&self, cx: &mut Context<Self>) -> AnyElement {
-        let list_card = |title: &'static str, search: &Entity<InputState>, rows: AnyElement, cx: &App| {
+        let list_card = |header: AnyElement, search: &Entity<InputState>, rows: AnyElement, cx: &App| {
             components::card(cx)
                 .flex()
                 .flex_col()
@@ -216,21 +238,50 @@ impl InstanceQuickplaySubpage {
                 .min_w_0()
                 .max_h_full()
                 .gap(SPACE_2)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(header)
                 .child(Input::new(search).prefix(PandoraIcon::Search).small())
                 .child(v_flex().flex_shrink(1.0).min_h_0().child(rows))
         };
         let world_query = Self::query(&self.world_search, cx);
         let server_query = Self::query(&self.server_search, cx);
         let worlds = quick_play::row_list(self.world_rows(&world_query, usize::MAX, true, cx), "world-rows", cx);
-        let servers = quick_play::row_list(self.server_rows(&server_query, usize::MAX, true, cx), "server-rows", cx);
+        let servers = quick_play::row_list(
+            self.server_rows(&server_query, usize::MAX, true, self.favourites_only, cx),
+            "server-rows",
+            cx,
+        );
+
+        let worlds_header = div().font_weight(FontWeight::SEMIBOLD).child(t::instance::worlds()).into_any_element();
+        let fav_toggle = {
+            let mut btn = Button::new("servers-favourites-filter")
+                .small()
+                .compact()
+                .icon(PandoraIcon::Star)
+                .label(t::aurora::servers_favourites_only())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.favourites_only = !this.favourites_only;
+                    cx.notify();
+                }));
+            if self.favourites_only {
+                btn = btn.primary();
+            } else {
+                btn = btn.ghost();
+            }
+            btn
+        };
+        let servers_header = h_flex()
+            .gap(SPACE_2)
+            .items_center()
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::instance::servers()))
+            .child(fav_toggle)
+            .into_any_element();
 
         h_flex()
             .size_full()
             .items_start()
             .gap(SPACE_3)
-            .child(list_card(t::instance::worlds(), &self.world_search, worlds, cx))
-            .child(list_card(t::instance::servers(), &self.server_search, servers, cx))
+            .child(list_card(worlds_header, &self.world_search, worlds, cx))
+            .child(list_card(servers_header, &self.server_search, servers, cx))
             .into_any_element()
     }
 }

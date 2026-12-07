@@ -166,7 +166,7 @@ lacks. Work proceeds roughly in this order:
 6. Aurora Client update safety: a review before applying, the previous JAR kept
    for rollback, and old JAR cleanup. (Done.)
 7. World backups and restore. (Done.)
-8. Playtime ranges (7 days, 30 days, all time) and favourite servers.
+8. Playtime ranges (7 days, 30 days, all time) and favourite servers. (Done.)
 9. Instances page search, tags, pinning and `.mrpack` drag and drop; a
    screenshots gallery and game log extras (severity filter, follow tail, crash
    labels, crash folder); skin favourites, rename and preview controls; a full
@@ -252,6 +252,14 @@ Done so far:
   world row on the Worlds tab has a Backups button opening the World Backups
   modal (`crates/frontend/src/modals/world_backups.rs`) with optional labels,
   inline restore/delete confirmations, and fading status notifications.
+- Playtime ranges and favourite servers: `InstancePlaytime` carries 7-day,
+  30-day, and 12-month UTC buckets from `playtime_history.rs`, combined across
+  all instances on Home and per instance on Overview. The Playtime card has a
+  persisted `7d | 30d | All` switcher (`InterfaceConfig::playtime_range`) with
+  corresponding daily/monthly bar charts and hover tooltips. Server rows carry a
+  star toggle persisted in `InterfaceConfig::favourite_servers` by normalized
+  server address; favourites float to the top on Home, Overview, and Worlds, and
+  the Worlds tab's Servers card includes a one-click Favourites filter.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

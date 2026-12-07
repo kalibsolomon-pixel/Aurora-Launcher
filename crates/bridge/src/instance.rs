@@ -52,6 +52,10 @@ pub struct InstancePlaytime {
     pub session_count: u64,
     /// Seconds played on each of the last seven UTC days, oldest first, ending today.
     pub last_7_days_secs: [u64; 7],
+    /// Seconds played on each of the last thirty UTC days, oldest first, ending today.
+    pub last_30_days_secs: [u64; 30],
+    /// Seconds played in each of the last twelve UTC calendar months, oldest first, ending with the current month.
+    pub last_12_months_secs: [u64; 12],
 }
 
 #[derive(Debug, Clone)]

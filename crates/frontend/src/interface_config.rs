@@ -86,6 +86,11 @@ pub struct InterfaceConfig {
     pub instance_groups_closed: FxHashSet<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_subpage: InstanceSubpageType,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub playtime_range: PlaytimeRange,
+    /// Lowercased trimmed server addresses pinned as favourites across Home, Overview, and Worlds.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub favourite_servers: FxHashSet<String>,
 
     // Content
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -158,6 +163,24 @@ impl InterfaceConfig {
             self.font_size = None;
         } else {
             self.font_size = Some(font_size);
+        }
+    }
+
+    pub fn is_favourite_server(&self, ip: &str) -> bool {
+        let key = ip.trim().to_ascii_lowercase();
+        !key.is_empty() && self.favourite_servers.contains(&key)
+    }
+
+    pub fn toggle_favourite_server(&mut self, ip: &str) -> bool {
+        let key = ip.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        if !self.favourite_servers.remove(&key) {
+            self.favourite_servers.insert(key);
+            true
+        } else {
+            false
         }
     }
 
@@ -343,6 +366,8 @@ impl Default for InterfaceConfig {
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
             instance_subpage: Default::default(),
+            playtime_range: PlaytimeRange::default(),
+            favourite_servers: FxHashSet::default(),
             collapse_capes_in_skins_page: false,
             skin_list_sort_desc: false,
             skin_list_show_3d: true,
@@ -374,6 +399,15 @@ pub enum WindowBounds {
         w: f32,
         h: f32,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaytimeRange {
+    #[default]
+    Last7Days,
+    Last30Days,
+    AllTime,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
