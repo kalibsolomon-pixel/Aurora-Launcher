@@ -123,6 +123,8 @@ pub struct ContentUpdateKey {
 pub struct ModMetadataManager {
     content_library_dir: Arc<Path>,
     sources_dir: PathBuf,
+    /// Icons found on Modrinth for content without its own; see `content_artwork`.
+    artwork_dir: PathBuf,
     cached_curseforge_info_dat: PathBuf,
     by_hash: RwLock<FxHashMap<[u8; 20], Arc<ContentSummary>>>,
     content_sources: RwLock<ContentSources>,
@@ -137,6 +139,7 @@ impl ModMetadataManager {
     pub fn load(content_meta_dir: Arc<Path>, content_library_dir: Arc<Path>) -> Self {
         let legacy_sources_json = content_meta_dir.join("sources.json");
         let sources_dir = content_meta_dir.join("sources");
+        let artwork_dir = content_meta_dir.join("artwork");
         let cached_curseforge_info_dat = content_meta_dir.join("cached_curseforge_info.dat");
 
         let content_sources = if sources_dir.is_dir() {
@@ -202,6 +205,7 @@ impl ModMetadataManager {
         Self {
             content_library_dir,
             sources_dir,
+            artwork_dir,
             cached_curseforge_info_dat,
             by_hash: Default::default(),
             content_sources: RwLock::new(content_sources),
@@ -284,7 +288,7 @@ impl ModMetadataManager {
         }
 
         let filesize = metadata.as_ref().map(std::fs::Metadata::len);
-        let summary = self.load_mod_summary(actual_hash, filesize, file, extension, true);
+        let summary = self.with_artwork(actual_hash, self.load_mod_summary(actual_hash, filesize, file, extension, true));
 
         self.put(actual_hash, summary.clone());
 
@@ -306,11 +310,27 @@ impl ModMetadataManager {
             return summary.clone();
         }
 
-        let summary = self.load_mod_summary(actual_hash, Some(bytes.len() as u64), &bytes, extension, true);
+        let summary = self.with_artwork(actual_hash, self.load_mod_summary(actual_hash, Some(bytes.len() as u64), &bytes, extension, true));
 
         self.put(actual_hash, summary.clone());
 
         summary
+    }
+
+    /// Gives content without an icon of its own the artwork cached for its hash, if any.
+    fn with_artwork(&self, hash: [u8; 20], summary: Arc<ContentSummary>) -> Arc<ContentSummary> {
+        if summary.png_icon.is_some() || summary.hash != hash {
+            return summary;
+        }
+        match crate::content_artwork::cached(&self.artwork_dir, &hash) {
+            Some(icon) => Arc::new(ContentSummary { png_icon: Some(icon.into()), ..(*summary).clone() }),
+            None => summary,
+        }
+    }
+
+    /// Drops the cached summary for `hash`, so it is read again (with any new artwork) next time.
+    pub fn forget(&self, hash: &[u8; 20]) {
+        self.by_hash.write().remove(hash);
     }
 
     fn put(self: &Arc<Self>, hash: [u8; 20], summary: Arc<ContentSummary>) {
@@ -975,7 +995,7 @@ fn load_icon<R: rc_zip_sync::HasCursor>(icon_file: rc_zip_sync::EntryHandle<R>) 
     load_icon_bytes(&icon_bytes)
 }
 
-fn load_icon_bytes(icon_bytes: &[u8]) -> Option<UniqueBytes> {
+pub(crate) fn load_icon_bytes(icon_bytes: &[u8]) -> Option<UniqueBytes> {
     let Ok(mut image) = image::load_from_memory(&icon_bytes) else {
         return None;
     };

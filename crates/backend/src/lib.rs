@@ -9,6 +9,7 @@ mod backend_filesystem;
 mod backend_handler;
 mod account;
 mod arcfactory;
+mod content_artwork;
 mod aurora_mods;
 mod curseforge_manual_download;
 mod directories;

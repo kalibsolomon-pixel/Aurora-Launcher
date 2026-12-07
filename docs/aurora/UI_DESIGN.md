@@ -142,7 +142,10 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   icon, name, Managed badge for Aurora Client and Ephemera, "version · authors",
   then the update action ("Up to date" for current managed mods), delete and
   the toggle. Resource pack file names are shown without Minecraft formatting
-  codes.
+  codes. Content without artwork of its own (shader packs ship none) is
+  looked up on Modrinth by SHA-1 in the background and shows the project's
+  icon, cached under `contentmeta/artwork`; unknown files are asked about
+  again after a week.
 - **Syncing:** a header card (what syncing does, a new group field, the synced
   folder), then a card per sync group: its name with rename and delete, the
   "New instances join" switch, member chips with an inline editor (a switch per

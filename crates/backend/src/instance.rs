@@ -655,6 +655,8 @@ impl Instance {
                 content_folder,
                 content: Arc::clone(&result)
             });
+            // Content without artwork of its own (shader packs ship none) gets its Modrinth icon in the background.
+            tokio::task::spawn(crate::content_artwork::fill(backend.clone(), id, content_folder, Arc::clone(&result)));
 
             keep_alive.notify();
             if should_load {
