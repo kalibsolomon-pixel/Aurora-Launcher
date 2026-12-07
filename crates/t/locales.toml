@@ -4415,7 +4415,7 @@ ru = "Скрывать имена пользователей"
 fr = "Masquer les noms d'utilisateur"
 it = "Nascondi i nomi utente"
 [settings.general.privacy.hide_usernames_desc]
-en = "Hide usernames in the launcher"
+en = "Show a placeholder instead of account names, for streams and screenshots"
 tr = "Başlatıcıdaki kullanıcı adlarını gizle"
 ru = "Скрывать имена пользователей в лаунчере"
 hu = "Felhasználónevek elrejtése az indítóban"
@@ -4430,7 +4430,7 @@ ru = "Скрывать скины"
 fr = "Masquer les skins"
 it = "Nascondi le skin"
 [settings.general.privacy.hide_skins_desc]
-en = "Hide skins in the launcher"
+en = "Hide account skins and the Skins page"
 tr = "Başlatıcıdaki dış görünüşleri gizle"
 ru = "Скрывать скины в лаунчере"
 hu = "Kinézetek elrejtése az indítóban"
@@ -4445,7 +4445,7 @@ ru = "Скрывать адреса серверов"
 fr = "Masquer les adresses des serveurs"
 it = "Nascondi gli indirizzi dei server"
 [settings.general.privacy.hide_server_addresses_desc]
-en = "Hide server addresses in the launcher"
+en = "Show server names only, never their addresses"
 tr = "Başlatıcıdaki sunucu adreslerini gizle"
 ru = "Скрывать адреса серверов в лаунчере"
 hu = "Szerver IP-címek elrejtése az indítóban"
@@ -5666,7 +5666,7 @@ en = "Brightness"
 [aurora.launcher_updates]
 en = "Launcher updates"
 [aurora.launcher_updates_desc]
-en = "Check GitHub for a newer Aurora Launcher release."
+en = "Check GitHub for a newer Aurora Launcher release"
 [aurora.check_for_updates]
 en = "Check for updates"
 [aurora.checking_for_updates]
@@ -5676,7 +5676,7 @@ en = "Aurora Launcher is up to date."
 [aurora.launcher_shortcuts]
 en = "Launcher shortcuts"
 [aurora.launcher_shortcuts_desc]
-en = "Create a desktop or Start Menu shortcut to Aurora Launcher."
+en = "Create a desktop or Start Menu shortcut to Aurora Launcher"
 [aurora.shortcut_desktop]
 en = "Desktop shortcut"
 [aurora.shortcut_start_menu]
@@ -5835,7 +5835,7 @@ en = "Manage"
 [aurora.delete_file]
 en = "Delete"
 [aurora.instances_heading]
-en = "Instances"
+en = "Recently played"
 [aurora.instance_count]
 en = "${count: &str} in total"
 [aurora.show_all_instances]
@@ -5908,3 +5908,9 @@ en = "Your instances"
 en = "Backups"
 [aurora.change_icon]
 en = "Change icon"
+[aurora.settings_window_title]
+en = "Aurora settings"
+[aurora.proxy_host_placeholder]
+en = "proxy.example.com"
+[aurora.proxy_username_placeholder]
+en = "Username"

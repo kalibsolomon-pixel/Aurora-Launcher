@@ -323,7 +323,7 @@ fn launcher_shortcuts_buttons(backend_handle: &BackendHandle) -> AnyElement {
         let backend = backend_handle.clone();
         Button::new(id)
             .small()
-            .icon(PandoraIcon::ExternalLink)
+            .icon(PandoraIcon::Plus)
             .label(label)
             .on_click(move |_, window, cx| {
                 let (tx, rx) = tokio::sync::oneshot::channel();

@@ -119,19 +119,21 @@ impl RenderOnce for Switch {
             .color
             .map(Background::from)
             .unwrap_or(cx.theme().tokens.primary.into());
-        let unchecked_bg: Background = cx.theme().secondary_hover.into();
+        // Aurora: an off track that reads against cards, and a light thumb in both states, so on and off differ by
+        // position and track color rather than by a faint knob.
+        let unchecked_bg: Background = cx.theme().muted_foreground.opacity(0.3).into();
         let disabled_checked_bg = checked_bg.clone().opacity(0.5);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
-        let off_thumb_bg: Background = cx.theme().muted_foreground.opacity(0.85).into();
+        let off_thumb_bg: Background = cx.theme().foreground.opacity(0.85).into();
         let bevel = crate::bevel::enabled(cx);
 
         let (bg_width, bg_height) = match self.size {
             Size::XSmall | Size::Small => (px(28.), px(16.)),
-            _ => (px(36.), px(20.)),
+            _ => (px(40.), px(22.)),
         };
         let bar_width = match self.size {
             Size::XSmall | Size::Small => px(12.),
-            _ => px(16.),
+            _ => px(18.),
         };
         let inset = px(2.);
         let radius = if cx.theme().radius >= px(4.) {

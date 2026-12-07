@@ -161,7 +161,7 @@ impl Render for StorageManagerView {
                 v_flex()
                     .flex_1()
                     .child(div().text_xs().text_color(muted).child(t::aurora::storage_total()))
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).child(format_size(overview.total_bytes))),
+                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(format_size(overview.total_bytes))),
             )
             .when(busy, |row| row.child(Spinner::new().small()))
             .child(refresh);

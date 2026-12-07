@@ -200,6 +200,14 @@ impl Render for SettingsRoot {
             .p_3()
             .when(cfg!(target_os = "macos"), |this| this.pt_8())
             .gap_3()
+            .child(
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::ui::aurora_mark(cx))
+                    .child(t::aurora::settings_window_title()),
+            )
             .child(Input::new(&self.search_state).prefix(PandoraIcon::Search).w_full())
             .children(self.render_sidebar_items(cx))
             .child(div().flex_1())
@@ -213,7 +221,7 @@ impl Render for SettingsRoot {
             );
 
         let left_content = if let Some(selected_page) = self.settings.selected_page {
-            vec![(self.settings.pages[selected_page].title)().into_any_element()]
+            vec![div().text_xl().font_weight(FontWeight::SEMIBOLD).child((self.settings.pages[selected_page].title)()).into_any_element()]
         } else {
             vec![]
         };

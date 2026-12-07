@@ -609,8 +609,8 @@ impl Render for LauncherUI {
                     .child(instance_icon(&instance, ICON_SIDEBAR, cx))
                     .child(v_flex()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
-                        .child(div().text_sm().text_color(muted).truncate().child(details)))
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
+                        .child(div().text_xs().text_color(muted).truncate().child(details)))
                     .on_click(cx.listener(move |launcher, _, window, cx| {
                         // The instance last opened is the one Home plays.
                         InterfaceConfig::get_mut(cx).home_instance = Some(name.clone());
@@ -1012,7 +1012,7 @@ fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
 }
 
 /// Aurora's teal-and-violet ribbon on a bevelled square tile.
-fn aurora_mark(cx: &App) -> AnyElement {
+pub(crate) fn aurora_mark(cx: &App) -> AnyElement {
     use crate::aurora_ui::{components, tokens::{ICON_SIDEBAR, SPACE_1}};
     let tile = components::raised_face(cx)
         .flex()

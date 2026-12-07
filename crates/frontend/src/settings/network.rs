@@ -142,7 +142,7 @@ fn create_proxy_host_widget() -> SettingItemWidget {
         let mut created = false;
         let state = window.use_keyed_state("proxy-host", cx, |window, cx| {
             created = true;
-            let mut state = InputState::new(window, cx);
+            let mut state = InputState::new(window, cx).placeholder(t::aurora::proxy_host_placeholder());
             state.set_value(&backend.proxy.host, window, cx);
             state
         });
@@ -238,7 +238,7 @@ fn create_proxy_username_widget() -> SettingItemWidget {
         let mut created = false;
         let state = window.use_keyed_state("proxy-username", cx, |window, cx| {
             created = true;
-            let mut state = InputState::new(window, cx);
+            let mut state = InputState::new(window, cx).placeholder(t::aurora::proxy_username_placeholder());
             state.set_value(&backend.proxy.username, window, cx);
             state
         });

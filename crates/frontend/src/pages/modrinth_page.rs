@@ -216,7 +216,7 @@ impl ModrinthSearchPage {
             filter_loaders: Default::default(),
             filter_categories: Default::default(),
             sort_option: ModrinthSearchIndex::default(),
-            show_categories: Arc::new(AtomicBool::new(false)),
+            show_categories: Arc::new(AtomicBool::new(true)),
             show_sort_options: Arc::new(AtomicBool::new(false)),
             can_install_latest,
             specific_installed_content_by_project,

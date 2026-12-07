@@ -378,7 +378,7 @@ impl InstanceList {
             Some(last) if item.playtime.total_secs > 0 => format!(
                 "{} \u{b7} {}",
                 t::aurora::world_played(&crate::component::quick_play::format_last_played(last).to_lowercase()),
-                crate::component::quick_play::format_hours_minutes(item.playtime.total_secs),
+                t::aurora::instance_played(&crate::component::quick_play::format_hours_minutes(item.playtime.total_secs)),
             )
             .into(),
             _ => t::aurora::not_played_yet().into(),
@@ -432,8 +432,8 @@ impl InstanceList {
                 )
             ).child(h_flex()
                 .gap(SPACE_2)
-                .child(play_button.flex_1().small())
-                .child(Button::new(("view", index)).flex_1().small().label(t::instance::view()).on_click({
+                .child(play_button.flex_1())
+                .child(Button::new(("view", index)).flex_1().label(t::instance::view()).on_click({
                     let name = item.name.clone();
                     move |_, window, cx| {
                         root::switch_page(ui::PageType::InstancePage { name: name.clone() },
