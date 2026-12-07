@@ -92,6 +92,31 @@ pub enum MessageToBackend {
         conflict_resolution: AuroraConflictResolution,
         modal_action: ModalAction,
     },
+    /// Inspects a pending Aurora Client or Ephemera update (release notes, SHA-256, loader change, conflicts) before applying.
+    PreviewAuroraUpdate {
+        id: InstanceID,
+        content_id: InstanceContentID,
+        channel: tokio::sync::oneshot::Sender<Result<AuroraUpdateReview, Arc<str>>>,
+    },
+    /// Applies a reviewed Aurora Client or Ephemera update, keeping the previous JAR for rollback and pruning old cached JARs.
+    ApplyAuroraUpdate {
+        id: InstanceID,
+        content_id: InstanceContentID,
+        conflict_resolution: AuroraConflictResolution,
+        modal_action: ModalAction,
+    },
+    /// Restores the backed-up previous JAR for Aurora Client or Ephemera after an update.
+    RollbackAuroraProduct {
+        id: InstanceID,
+        product: AuroraProduct,
+        channel: tokio::sync::oneshot::Sender<Result<Arc<str>, Arc<str>>>,
+    },
+    /// Discards the stored rollback backup for Aurora Client or Ephemera without changing installed mods.
+    DiscardAuroraRollback {
+        id: InstanceID,
+        product: AuroraProduct,
+        channel: tokio::sync::oneshot::Sender<Result<(), Arc<str>>>,
+    },
     /// Enables or disables mods in an instance's `mods/` folder by exact file name.
     SetModsEnabledByFilename {
         id: InstanceID,
@@ -700,16 +725,41 @@ pub struct AuroraModConflict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuroraRollbackInfo {
+    pub product: AuroraProduct,
+    pub previous_version: Arc<str>,
+    pub updated_to_version: Arc<str>,
+    pub previous_pinned_loader: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuroraInstanceStatus {
     pub is_fabric: bool,
     pub client_installed: Option<AuroraInstalledMod>,
     pub ephemera_installed: Option<AuroraInstalledMod>,
+    /// Stored rollback backup for Aurora Client, if an update replaced an earlier JAR.
+    pub client_rollback: Option<AuroraRollbackInfo>,
+    /// Stored rollback backup for Ephemera, if an update replaced an earlier JAR.
+    pub ephemera_rollback: Option<AuroraRollbackInfo>,
     /// Enabled renderer mods (`sodium`, `iris`, `vulkanmod`, `nvidium`) currently present in `mods/`.
     pub renderer_conflicts: Vec<AuroraModConflict>,
     /// Active Ephemera conflicts (populated only when Ephemera is currently enabled).
     pub active_ephemera_conflicts: Vec<AuroraModConflict>,
     /// Active Aurora Client `breaks` conflicts (populated only when Aurora Client is currently enabled).
     pub active_client_breaks: Vec<AuroraModConflict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuroraUpdateReview {
+    pub product: AuroraProduct,
+    pub content_id: InstanceContentID,
+    pub current_version: Arc<str>,
+    pub new_version: Arc<str>,
+    pub notes: Arc<str>,
+    pub sha256: Arc<str>,
+    pub size_bytes: u64,
+    pub fabric_loader_upgrade: Option<(Arc<str>, Arc<str>)>,
+    pub conflicts: Vec<AuroraModConflict>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

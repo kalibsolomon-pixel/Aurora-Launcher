@@ -715,10 +715,23 @@ impl Render for InstanceContentSubpage {
                     .on_click({
                         cx.listener(move |page, _, window, cx| {
                             if let Some(content) = page.content.read(cx).clone() {
+                                let mut first_aurora_update = None;
                                 for summary in content.iter() {
-                                    if summary.update.can_update(page.instance_loader, page.instance_version.as_str()) {
+                                    let status = summary.update.status_if_matches(page.instance_loader, page.instance_version.as_str());
+                                    if status == bridge::instance::ContentUpdateStatus::Aurora {
+                                        first_aurora_update.get_or_insert(summary.id);
+                                    } else if summary.update.can_update(page.instance_loader, page.instance_version.as_str()) {
                                         crate::root::update_single_mod(page.instance, summary.id, summary.filename_hash, &page.updating, &page.backend_handle, window, cx);
                                     }
+                                }
+                                if let Some(aurora_id) = first_aurora_update {
+                                    crate::modals::add_aurora::open_review_aurora_update(
+                                        page.instance,
+                                        aurora_id,
+                                        page.backend_handle.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 }
                                 page.content_list.update(cx, |_, cx| cx.notify());
                             }
@@ -872,11 +885,25 @@ impl Render for InstanceContentSubpage {
         let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
             crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, cx)
         });
+        let rollback_banner = self.aurora_status.as_ref().and_then(|status| {
+            let weak = cx.entity().downgrade();
+            let on_done: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> = Arc::new(move |window, cx| {
+                let _ = weak.update(cx, |page, cx| page.refresh_aurora_status(window, cx));
+            });
+            crate::modals::add_aurora::render_rollback_banners(
+                self.instance,
+                status,
+                &self.backend_handle,
+                on_done,
+                cx,
+            )
+        });
         let bisect_panel = self.render_bisect_panel(cx);
 
         components::card(cx).flex().flex_col().gap(SPACE_2).size_full()
             .child(header)
             .when_some(conflict_banner, |this, banner| this.child(banner))
+            .when_some(rollback_banner, |this, banner| this.child(banner))
             .when_some(bisect_panel, |this, panel| this.child(panel))
             .child(div()
                 .id("content-list-area")

@@ -103,7 +103,6 @@ Done on `next`:
 
 Not yet done:
 
-- Pruning old JARs from the `aurora/jars` cache.
 - Limiting the Minecraft version list to versions with an Aurora release.
 
 ### 3. Migration and bridge release
@@ -165,7 +164,7 @@ lacks. Work proceeds roughly in this order:
    fading notifications. (Done.)
 5. Crash cause detection and Mod Bisect. (Done.)
 6. Aurora Client update safety: a review before applying, the previous JAR kept
-   for rollback, and old JAR cleanup.
+   for rollback, and old JAR cleanup. (Done.)
 7. World backups and restore.
 8. Playtime ranges (7 days, 30 days, all time) and favourite servers.
 9. Instances page search, tags, pinning and `.mrpack` drag and drop; a
@@ -229,6 +228,19 @@ Done so far:
   protects core mods (`aurora`, `fabric-api`, `fabric`), safely renames only
   validated `.jar` / `.jar.disabled` files, and is driven from a guided panel
   on the Mods tab (Play, It crashed, It worked, Undo, Keep disabled / Restore all).
+- Aurora Client update safety: clicking Update on Aurora Client or Ephemera (or
+  running "Update all") opens a Review dialog showing the version change, file
+  size, verified SHA-256, GitHub release notes, any pinned Fabric Loader change,
+  mod conflicts, and a rollback notice before anything is written. Applying an
+  update hashes and saves the previous JAR in `<instance_root>/.aurora-rollback/`
+  (`crates/aurora/src/rollback.rs`, schema 1), swaps the file first, and only
+  raises a pinned Fabric Loader after the new JAR is safely installed. Mods and
+  Instance Settings show a one-click rollback strip (which re-verifies the saved
+  backup's SHA-256 and restores the previous JAR and loader pin) plus a Discard
+  backup action. `JarCache::prune` (`crates/aurora/src/download.rs`) runs after
+  Aurora installs and updates to remove stale `.part` files and old unreferenced
+  cached JARs from `aurora/jars/` while keeping anything referenced by pending
+  updates or rollback backups.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

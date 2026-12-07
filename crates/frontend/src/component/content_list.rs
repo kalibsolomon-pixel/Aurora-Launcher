@@ -262,8 +262,7 @@ impl ContentListDelegate {
                 )
             },
             bridge::instance::ContentUpdateStatus::Aurora => {
-                // Aurora mods update straight to the verified release; there is no version picker for them.
-                let updating = self.updating.clone();
+                // Aurora mods always open a review modal (release notes, SHA-256, conflicts, rollback notice) before applying.
                 let backend_handle = self.backend_handle.clone();
                 Some(
                     Button::new(("update", element_id)).primary().icon(PandoraIcon::Download)
@@ -271,7 +270,7 @@ impl ContentListDelegate {
                         .tooltip(t::aurora::update_available())
                         .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            crate::root::update_single_mod(id, content_id, element_id, &updating, &backend_handle, window, cx);
+                            crate::modals::add_aurora::open_review_aurora_update(id, content_id, backend_handle.clone(), window, cx);
                             cx.notify();
                         }))
                 )

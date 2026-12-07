@@ -117,6 +117,31 @@ impl BackendState {
                     this.add_aurora_product(id, product, conflict_resolution, modal_action).await;
                 });
             },
+            MessageToBackend::PreviewAuroraUpdate { id, content_id, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    let result = this.preview_aurora_update(id, content_id).await.map_err(Arc::from);
+                    _ = channel.send(result);
+                });
+            },
+            MessageToBackend::ApplyAuroraUpdate { id, content_id, conflict_resolution, modal_action } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.apply_aurora_update(id, content_id, conflict_resolution, modal_action).await;
+                });
+            },
+            MessageToBackend::RollbackAuroraProduct { id, product, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.rollback_aurora_product(id, product));
+                });
+            },
+            MessageToBackend::DiscardAuroraRollback { id, product, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.discard_aurora_rollback(id, product));
+                });
+            },
             MessageToBackend::SetModsEnabledByFilename { id, file_names, enabled } => {
                 self.set_mods_enabled_by_filename(id, &file_names, enabled);
             },

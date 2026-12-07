@@ -4,8 +4,10 @@
 //! copies them into the content library and the instance like any other mod.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use aurora::{
@@ -15,13 +17,14 @@ use aurora::{
     discover::{Candidate, Discovery},
     download::JarCache,
     github::ReleaseAsset,
+    rollback::{self, RollbackEntry, RollbackProduct, SaveRollbackParams},
 };
 use bridge::{
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
-    instance::{InstanceContentID, InstanceContentSummary, InstanceID},
+    instance::{ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID},
     message::{
         AuroraAddPreview, AuroraConflictResolution, AuroraInstalledMod, AuroraInstanceStatus, AuroraModConflict,
-        AuroraProduct, EmbeddedOrRaw, MessageToFrontend,
+        AuroraProduct, AuroraRollbackInfo, AuroraUpdateReview, EmbeddedOrRaw, MessageToFrontend,
     },
     modal_action::{ModalAction, ProgressTrackerFinishType},
     safe_path::SafePath,
@@ -34,6 +37,7 @@ use ustr::Ustr;
 
 use crate::{
     BackendState,
+    instance::Instance,
     metadata::items::{
         FabricLoaderManifestMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
     },
@@ -42,6 +46,8 @@ use crate::{
 
 /// Fabric API's Modrinth project.
 const FABRIC_API_PROJECT: &str = "P7dR8mSH";
+const CACHE_PRUNE_KEEP_UNREFERENCED: usize = 4;
+const CACHE_PRUNE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 impl BackendState {
     fn aurora_jar_cache(&self) -> JarCache {
@@ -151,9 +157,13 @@ impl BackendState {
             managed_install(&client)?,
         ];
 
+        let mut keep_hashes = vec![client.jar.sha256];
         if include_ephemera {
             match self.find_aurora_release(Product::Ephemera, &environment, None, modal_action).await {
-                Ok(Discovery::Found(ephemera)) => files.push(managed_install(&ephemera)?),
+                Ok(Discovery::Found(ephemera)) => {
+                    keep_hashes.push(ephemera.jar.sha256);
+                    files.push(managed_install(&ephemera)?);
+                },
                 // Ephemera is optional; failing to add it never blocks the instance.
                 Ok(other) => self.send.send_warning(unavailable_message(Product::Ephemera, &minecraft, other)),
                 Err(error) => self.send.send_warning(format!("Ephemera was not added: {error}")),
@@ -178,6 +188,7 @@ impl BackendState {
             files: files.into(),
         };
         self.install_content(content, modal_action.clone()).await;
+        self.prune_aurora_jar_cache(&keep_hashes);
         Ok(())
     }
 }
@@ -186,6 +197,7 @@ impl BackendState {
 pub struct AuroraUpdate {
     pub product: Product,
     pub version: String,
+    pub notes: String,
     pub asset: ReleaseAsset,
     pub fabric_loader_requirement: String,
 }
@@ -232,6 +244,7 @@ impl BackendState {
                 product,
                 fabric_loader_requirement: candidate.info.requirement("fabricloader").unwrap_or("*").to_owned(),
                 version: candidate.version,
+                notes: candidate.notes,
                 asset: candidate.asset,
             })),
             Ok(Discovery::UpToDate) => ContentUpdateAction::AlreadyUpToDate,
@@ -248,6 +261,132 @@ impl BackendState {
         }
     }
 
+    /// Looks up a pending Aurora update for `content` on `instance`, ensuring the instance is stopped.
+    fn pending_aurora_update(
+        &self,
+        instance_id: InstanceID,
+        content: InstanceContentID,
+    ) -> Result<
+        (
+            Arc<AuroraUpdate>,
+            InstanceContentSummary,
+            Loader,
+            Ustr,
+            Option<Ustr>,
+            Arc<Path>,
+            PathBuf,
+        ),
+        String,
+    > {
+        let mut instance_state = self.instance_state.write();
+        let Some(instance) = instance_state.instances.get_mut(instance_id) else {
+            return Err("The instance no longer exists.".into());
+        };
+        if !instance.processes.is_empty() || !instance.closing_processes.is_empty() {
+            return Err("Close Minecraft before updating Aurora mods.".into());
+        }
+        let (loader, minecraft, pinned_loader) = {
+            let configuration = instance.configuration.get();
+            (
+                configuration.loader,
+                configuration.minecraft_version,
+                configuration.preferred_loader_version,
+            )
+        };
+        let Some((summary, _)) = instance.try_get_content(content) else {
+            return Err("The selected mod is no longer present in this instance.".into());
+        };
+        let key = ContentUpdateKey {
+            hash: summary.content_summary.hash,
+            loader,
+            version: minecraft,
+        };
+        let update = match self.mod_metadata_manager.updates.read().get(&key) {
+            Some(ContentUpdateAction::Aurora(update)) => update.clone(),
+            _ => return Err("No checked Aurora update is available for this mod.".into()),
+        };
+        Ok((
+            update,
+            summary.clone(),
+            loader,
+            minecraft,
+            pinned_loader,
+            instance.root_path.clone(),
+            instance.dot_minecraft_path.join("mods"),
+        ))
+    }
+
+    /// Inspects a pending Aurora Client or Ephemera update without mutating the instance so the user can review
+    /// release notes, SHA-256 verification, loader changes and mod conflicts before applying.
+    pub async fn preview_aurora_update(
+        &self,
+        instance_id: InstanceID,
+        content_id: InstanceContentID,
+    ) -> Result<AuroraUpdateReview, String> {
+        let (update, summary, _loader, _minecraft, pinned_loader, _root_path, mods_dir) =
+            self.pending_aurora_update(instance_id, content_id)?;
+
+        let jar = self
+            .aurora_jar_cache()
+            .acquire(&self.http_client_provider.redirecting(), &update.asset)
+            .await
+            .map_err(|error| error.to_string())?;
+        let candidate_info = aurora::jar::inspect(&jar.path).map_err(|error| error.to_string())?;
+
+        let installed = conflicts::scan_mods_dir(&mods_dir);
+        let all_conflicts = match update.product {
+            Product::Client => conflicts::find_client_conflicts(&installed, &candidate_info),
+            Product::Ephemera => conflicts::find_ephemera_conflicts(&installed, Some(&candidate_info)),
+        };
+        let user_conflicts: Vec<AuroraModConflict> = all_conflicts
+            .into_iter()
+            .filter(|conflict| conflict.kind != ConflictKind::DuplicateMod)
+            .map(to_bridge_conflict)
+            .collect();
+
+        let fabric_loader_upgrade = self
+            .planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement)
+            .await?
+            .map(|(from, to)| (Arc::from(from.as_str()), Arc::from(to.as_str())));
+
+        let current_version = summary
+            .content_summary
+            .version_str
+            .strip_prefix('v')
+            .unwrap_or(&summary.content_summary.version_str);
+
+        Ok(AuroraUpdateReview {
+            product: to_bridge_product(update.product),
+            content_id,
+            current_version: Arc::from(current_version),
+            new_version: Arc::from(update.version.as_str()),
+            notes: Arc::from(update.notes.as_str()),
+            sha256: Arc::from(hex::encode(jar.sha256)),
+            size_bytes: jar.size,
+            fabric_loader_upgrade,
+            conflicts: user_conflicts,
+        })
+    }
+
+    /// Applies a reviewed Aurora update transactionally: verifies the new JAR, backs up the previous JAR for rollback,
+    /// swaps the file, raises a pinned Fabric Loader only after the file is installed, and prunes old cached JARs.
+    pub async fn apply_aurora_update(
+        self: &Arc<Self>,
+        instance_id: InstanceID,
+        content_id: InstanceContentID,
+        conflict_resolution: AuroraConflictResolution,
+        modal_action: ModalAction,
+    ) {
+        match self
+            .try_apply_aurora_update_inner(instance_id, content_id, conflict_resolution, &modal_action)
+            .await
+        {
+            Ok(()) => modal_action.set_finished(),
+            Err(error) => modal_action.set_finished_with_error(error.into()),
+        }
+        self.send.send(MessageToFrontend::Refresh);
+    }
+
     /// Applies a checked Aurora update to one installed JAR. Returns `false` when the content has no Aurora update, so
     /// the caller handles it as usual.
     pub(crate) async fn try_apply_aurora_update(
@@ -256,83 +395,262 @@ impl BackendState {
         content: InstanceContentID,
         modal_action: &ModalAction,
     ) -> bool {
-        let pending = {
+        let is_aurora = {
             let mut instance_state = self.instance_state.write();
-            let Some(instance) = instance_state.instances.get_mut(instance) else {
-                return false;
-            };
-            let (loader, minecraft) = {
-                let configuration = instance.configuration.get();
-                (configuration.loader, configuration.minecraft_version)
-            };
-            let Some((summary, _)) = instance.try_get_content(content) else {
-                return false;
-            };
-            let key = ContentUpdateKey {
-                hash: summary.content_summary.hash,
-                loader,
-                version: minecraft,
-            };
-            match self.mod_metadata_manager.updates.read().get(&key) {
-                Some(ContentUpdateAction::Aurora(update)) => (update.clone(), summary.clone(), loader, minecraft),
-                _ => return false,
-            }
-        };
-        let (update, summary, loader, minecraft) = pending;
-
-        match self.aurora_update_install(instance, &update, &summary).await {
-            Ok(file) => {
-                let content = ContentInstall {
-                    target: InstallTarget::Instance(instance),
-                    loader,
-                    minecraft_version: minecraft,
-                    files: [file].into(),
+            instance_state.instances.get_mut(instance).is_some_and(|inst| {
+                let (loader, minecraft) = {
+                    let configuration = inst.configuration.get();
+                    (configuration.loader, configuration.minecraft_version)
                 };
-                self.install_content(content, modal_action.clone()).await;
-            },
-            Err(error) => modal_action.set_finished_with_error(error.into()),
+                inst.try_get_content(content).is_some_and(|(summary, _)| {
+                    let key = ContentUpdateKey {
+                        hash: summary.content_summary.hash,
+                        loader,
+                        version: minecraft,
+                    };
+                    matches!(
+                        self.mod_metadata_manager.updates.read().get(&key),
+                        Some(ContentUpdateAction::Aurora(_))
+                    )
+                })
+            })
+        };
+        if !is_aurora {
+            return false;
+        }
+        if let Err(error) = self
+            .try_apply_aurora_update_inner(instance, content, AuroraConflictResolution::KeepConflicts, modal_action)
+            .await
+        {
+            modal_action.set_finished_with_error(error.into());
         }
         true
     }
 
-    /// Re-verifies the update's JAR and raises a pinned Fabric Loader it needs. The old file is replaced only after the
-    /// new one is in place, keeping its disabled state.
-    async fn aurora_update_install(
-        &self,
-        instance: InstanceID,
-        update: &AuroraUpdate,
-        old: &InstanceContentSummary,
-    ) -> Result<ContentInstallFile, String> {
+    async fn try_apply_aurora_update_inner(
+        self: &Arc<Self>,
+        instance_id: InstanceID,
+        content_id: InstanceContentID,
+        conflict_resolution: AuroraConflictResolution,
+        modal_action: &ModalAction,
+    ) -> Result<(), String> {
+        let (update, old, loader, minecraft, pinned_loader, root_path, mods_dir) =
+            self.pending_aurora_update(instance_id, content_id)?;
+
+        // 1. Re-verify the candidate JAR against GitHub's SHA-256 before touching any file in the instance.
         let jar = self
             .aurora_jar_cache()
             .acquire(&self.http_client_provider.redirecting(), &update.asset)
             .await
             .map_err(|error| error.to_string())?;
-        self.raise_pinned_fabric_loader(instance, update).await?;
+        let candidate_info = aurora::jar::inspect(&jar.path).map_err(|error| error.to_string())?;
 
-        let mut path = old.path.with_file_name(format!("{}-{}.jar", update.product.mod_id(), update.version));
-        if !old.enabled {
-            path.add_extension("disabled");
+        // Re-check that the instance was not launched while downloading/verifying.
+        let _ = self.pending_aurora_update(instance_id, content_id)?;
+
+        // 2. Plan Fabric Loader upgrade without mutating configuration yet.
+        let planned_loader_upgrade = self
+            .planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement)
+            .await?;
+
+        // 3. Optionally disable conflicting user mods before swapping.
+        if conflict_resolution == AuroraConflictResolution::DisableConflicts {
+            let installed = conflicts::scan_mods_dir(&mods_dir);
+            let all_conflicts = match update.product {
+                Product::Client => conflicts::find_client_conflicts(&installed, &candidate_info),
+                Product::Ephemera => conflicts::find_ephemera_conflicts(&installed, Some(&candidate_info)),
+            };
+            for conflict in &all_conflicts {
+                if conflict.kind != ConflictKind::DuplicateMod {
+                    set_mod_enabled_in_dir(&mods_dir, &conflict.file_name, false)?;
+                }
+            }
         }
-        Ok(ContentInstallFile {
+
+        // 4. Compute destination path and save a SHA-256-verified rollback backup of the current JAR.
+        let mut target_path = old.path.with_file_name(format!("{}-{}.jar", update.product.mod_id(), update.version));
+        if !old.enabled {
+            target_path.add_extension("disabled");
+        }
+        let previous_file_name = old
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("The installed mod filename is invalid.")?
+            .to_owned();
+        let updated_file_name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("The updated mod filename is invalid.")?
+            .to_owned();
+        let previous_version = old
+            .content_summary
+            .version_str
+            .strip_prefix('v')
+            .unwrap_or(&old.content_summary.version_str)
+            .to_owned();
+
+        rollback::save_backup(
+            &root_path,
+            &old.path,
+            SaveRollbackParams {
+                product: update.product,
+                previous_version: previous_version.clone(),
+                updated_to_version: update.version.clone(),
+                previous_file_name,
+                previous_enabled: old.enabled,
+                updated_file_name,
+                previous_pinned_loader: pinned_loader.map(|v| v.to_string()),
+                loader_was_changed: planned_loader_upgrade.is_some(),
+            },
+        )
+        .map_err(|err| format!("Could not save rollback backup: {err}"))?;
+
+        // 5. Install the verified JAR (replaces old only after copy succeeds).
+        let file = ContentInstallFile {
             replace_old: Some(old.path.clone()),
-            path: ContentInstallPath::Raw(path.into()),
+            path: ContentInstallPath::Raw(target_path.clone().into()),
             download: ContentDownload::File { path: jar.path },
             content_source: ContentSource::Manual,
             reason: ContentInstallReason::Update,
-        })
+        };
+        let content = ContentInstall {
+            target: InstallTarget::Instance(instance_id),
+            loader,
+            minecraft_version: minecraft,
+            files: [file].into(),
+        };
+        self.install_content(content, modal_action.clone()).await;
+
+        if !target_path.is_file() {
+            if old.path.is_file() {
+                let _ = rollback::discard(&root_path, update.product);
+            }
+            return Err(format!(
+                "Updating {} to {} did not complete; your previous JAR was preserved.",
+                update.product.display_name(),
+                update.version
+            ));
+        }
+
+        // 6. Raise pinned Fabric Loader only after the new JAR is safely in place.
+        if let Some((from, to)) = planned_loader_upgrade {
+            if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                instance
+                    .configuration
+                    .modify(|configuration| configuration.preferred_loader_version = Some(to));
+            }
+            self.send.send_info(format!(
+                "Fabric Loader changed from {from} to {to} for {} {}",
+                update.product.display_name(),
+                update.version,
+            ));
+        }
+
+        self.send.send_success(format!(
+            "Updated {} to {}. Previous {} kept for rollback.",
+            update.product.display_name(),
+            update.version,
+            previous_version,
+        ));
+        self.prune_aurora_jar_cache(&[jar.sha256]);
+        Ok(())
     }
 
-    /// An unpinned instance already launches the latest stable loader. A pinned one that is too old moves to the newest
-    /// stable loader the update accepts.
-    async fn raise_pinned_fabric_loader(&self, instance: InstanceID, update: &AuroraUpdate) -> Result<(), String> {
-        self.raise_pinned_fabric_loader_for(
-            instance,
-            update.product,
-            &update.version,
-            update.fabric_loader_requirement.as_str(),
-        )
-        .await
+    /// Restores the saved previous JAR for `product` on `instance_id` after verifying its SHA-256.
+    pub fn rollback_aurora_product(
+        self: &Arc<Self>,
+        instance_id: InstanceID,
+        product: AuroraProduct,
+    ) -> Result<Arc<str>, Arc<str>> {
+        let product = from_bridge_product(product);
+        let (root_path, mods_dir) = {
+            let state = self.instance_state.read();
+            let Some(instance) = state.instances.get(instance_id) else {
+                return Err(Arc::from("The instance no longer exists."));
+            };
+            if !instance.processes.is_empty() || !instance.closing_processes.is_empty() {
+                return Err(Arc::from(format!(
+                    "Close Minecraft before rolling back {}.",
+                    product.display_name()
+                )));
+            }
+            (instance.root_path.clone(), instance.dot_minecraft_path.join("mods"))
+        };
+
+        let applied = rollback::apply_rollback(&root_path, &mods_dir, product)
+            .map_err(|err| Arc::<str>::from(err.to_string()))?;
+
+        let mut loader_note = String::new();
+        if let Some(prev_loader) = applied.restore_pinned_loader {
+            if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                instance
+                    .configuration
+                    .modify(|configuration| configuration.preferred_loader_version = prev_loader.as_deref().map(Ustr::from));
+                self.send.send(instance.create_modify_message());
+            }
+            if let Some(prev) = prev_loader {
+                loader_note = format!(" Pinned Fabric Loader restored to {prev}.");
+            }
+        }
+
+        tokio::task::spawn(Instance::load_content(self.clone(), instance_id, ContentFolder::Mods));
+        Ok(Arc::from(format!(
+            "Rolled back {} from {} to {}.{}",
+            product.display_name(),
+            applied.removed_version,
+            applied.restored_version,
+            loader_note,
+        )))
+    }
+
+    /// Removes the stored rollback backup for `product` without changing installed mods.
+    pub fn discard_aurora_rollback(&self, instance_id: InstanceID, product: AuroraProduct) -> Result<(), Arc<str>> {
+        let root_path = {
+            let state = self.instance_state.read();
+            let Some(instance) = state.instances.get(instance_id) else {
+                return Err(Arc::from("The instance no longer exists."));
+            };
+            instance.root_path.clone()
+        };
+        rollback::discard(&root_path, from_bridge_product(product))
+            .map(|_| ())
+            .map_err(|err| Arc::<str>::from(err.to_string()))
+    }
+
+    /// Prunes stale `.part` files and old unreferenced JARs from `aurora/jars/`, preserving any JAR referenced by
+    /// pending updates, rollback backups, or `extra_keep`.
+    pub(crate) fn prune_aurora_jar_cache(&self, extra_keep: &[[u8; 32]]) {
+        let cache = self.aurora_jar_cache();
+        let mut keep: HashSet<[u8; 32]> = extra_keep.iter().copied().collect();
+        for action in self.mod_metadata_manager.updates.read().values() {
+            if let ContentUpdateAction::Aurora(update) = action {
+                keep.insert(update.asset.sha256);
+            }
+        }
+        let instance_roots: Vec<Arc<Path>> = self
+            .instance_state
+            .read()
+            .instances
+            .iter()
+            .map(|inst| inst.root_path.clone())
+            .collect();
+
+        tokio::task::spawn_blocking(move || {
+            for root in &instance_roots {
+                for sha in rollback::referenced_sha256s(root) {
+                    keep.insert(sha);
+                }
+            }
+            let report = cache.prune(&keep, CACHE_PRUNE_KEEP_UNREFERENCED, CACHE_PRUNE_MAX_AGE);
+            if report.removed_files > 0 {
+                log::info!(
+                    "Pruned {} old Aurora JAR cache file(s) ({} bytes freed)",
+                    report.removed_files,
+                    report.freed_bytes
+                );
+            }
+        });
     }
 
     async fn planned_fabric_loader_upgrade(
@@ -387,13 +705,15 @@ impl BackendState {
         Ok(())
     }
 
-    /// Read-only inspection of Aurora Client, Ephemera, and any active conflicts in an instance's `mods/` folder.
+    /// Read-only inspection of Aurora Client, Ephemera, rollback backups, and any active conflicts in an instance's
+    /// `mods/` folder.
     pub fn get_aurora_instance_status(&self, instance_id: InstanceID) -> Option<AuroraInstanceStatus> {
-        let (is_fabric, mods_dir) = {
+        let (is_fabric, root_path, mods_dir) = {
             let mut instance_state = self.instance_state.write();
             let instance = instance_state.instances.get_mut(instance_id)?;
             (
                 instance.configuration.get().loader == Loader::Fabric,
+                instance.root_path.clone(),
                 instance.dot_minecraft_path.join("mods"),
             )
         };
@@ -403,11 +723,22 @@ impl BackendState {
             .map(to_bridge_conflict)
             .collect();
         let (active_ephemera, active_breaks) = conflicts::find_active_conflicts(&installed);
+        let rollbacks = rollback::load(&root_path).unwrap_or_default();
+        let client_rollback = rollbacks
+            .iter()
+            .find(|e| e.product == RollbackProduct::Client)
+            .map(to_bridge_rollback);
+        let ephemera_rollback = rollbacks
+            .iter()
+            .find(|e| e.product == RollbackProduct::Ephemera)
+            .map(to_bridge_rollback);
 
         Some(AuroraInstanceStatus {
             is_fabric,
             client_installed: find_installed_product(&installed, Product::Client),
             ephemera_installed: find_installed_product(&installed, Product::Ephemera),
+            client_rollback,
+            ephemera_rollback,
             renderer_conflicts,
             active_ephemera_conflicts: active_ephemera.into_iter().map(to_bridge_conflict).collect(),
             active_client_breaks: active_breaks.into_iter().map(to_bridge_conflict).collect(),
@@ -583,6 +914,7 @@ impl BackendState {
             )
         };
         self.send.send_success(summary);
+        self.prune_aurora_jar_cache(&[candidate.jar.sha256]);
         Ok(())
     }
 
@@ -824,6 +1156,19 @@ fn to_bridge_conflict(conflict: ModConflict) -> AuroraModConflict {
         reason: Arc::from(conflict.reason.as_str()),
         is_renderer_conflict: conflict.kind == ConflictKind::RendererConflict,
         is_declared_break: conflict.kind == ConflictKind::DeclaredBreak,
+    }
+}
+
+fn to_bridge_rollback(entry: &RollbackEntry) -> AuroraRollbackInfo {
+    AuroraRollbackInfo {
+        product: to_bridge_product(entry.product.into()),
+        previous_version: Arc::from(entry.previous_version.as_str()),
+        updated_to_version: Arc::from(entry.updated_to_version.as_str()),
+        previous_pinned_loader: if entry.loader_was_changed {
+            entry.previous_pinned_loader.as_deref().map(Arc::from)
+        } else {
+            None
+        },
     }
 }
 

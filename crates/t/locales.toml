@@ -5493,3 +5493,41 @@ en = "No single crashing mod found"
 en = "The crash could not be narrowed to one mod (it may be a multi-mod interaction, config, or graphics driver issue). Your original mod states have been restored."
 [aurora.bisect_close]
 en = "Close"
+[aurora.update_review_title]
+en = "Review ${product: &str} update"
+[aurora.update_review_loading]
+en = "Verifying update release..."
+[aurora.update_review_error]
+en = "Could not review update"
+[aurora.update_review_versions]
+en = "${from: &str} → ${to: &str}"
+[aurora.update_review_verified]
+en = "SHA-256 verified (${digest: &str}…)"
+[aurora.update_review_rollback_note]
+en = "Your current JAR will be saved so you can roll back in one click if needed."
+[aurora.update_review_notes_heading]
+en = "Release notes"
+[aurora.update_review_conflicts_heading]
+en = "Conflicts with enabled mods"
+[aurora.update_review_apply]
+en = "Update ${product: &str}"
+[aurora.update_review_disable_and_apply]
+en = "Disable conflicting & update"
+[aurora.update_review_keep_and_apply]
+en = "Update anyway"
+[aurora.updating_product]
+en = "Updating ${product: &str}"
+[aurora.update_product_error]
+en = "Could not update ${product: &str}"
+[aurora.rollback_banner_text]
+en = "${product: &str} updated to ${current: &str} · previous ${previous: &str} kept for rollback"
+[aurora.rollback_button]
+en = "Roll back to ${version: &str}"
+[aurora.rollback_discard]
+en = "Discard backup"
+[aurora.rollback_confirm_title]
+en = "Roll back ${product: &str} to ${version: &str}?"
+[aurora.rollback_confirm_body]
+en = "This restores the verified ${version: &str} JAR into your mods folder and removes ${current: &str}. Your other mods and config are untouched."
+[aurora.rollback_confirm_loader]
+en = "Pinned Fabric Loader will also be restored to ${loader: &str}."

@@ -14,6 +14,7 @@ pub mod github;
 pub mod jar;
 pub mod performance;
 pub mod readiness;
+pub mod rollback;
 pub mod versions;
 
 /// A mod that Aurora Launcher manages.

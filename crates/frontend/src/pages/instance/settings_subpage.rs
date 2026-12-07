@@ -789,6 +789,21 @@ impl InstanceSettingsSubpage {
         {
             section = section.child(banner);
         }
+        if let Some(status) = status {
+            let weak = cx.entity().downgrade();
+            let on_done: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> = Arc::new(move |window, cx| {
+                let _ = weak.update(cx, |page, cx| page.refresh_aurora_status(window, cx));
+            });
+            if let Some(rollback) = crate::modals::add_aurora::render_rollback_banners(
+                instance_id,
+                status,
+                &self.backend_handle,
+                on_done,
+                cx,
+            ) {
+                section = section.child(rollback);
+            }
+        }
 
         Some(crate::labelled(t::aurora::mods_section(), section).into_any_element())
     }

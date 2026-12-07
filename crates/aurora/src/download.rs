@@ -4,9 +4,11 @@
 //! verified download. Remote names never choose local paths.
 
 use std::{
+    collections::HashSet,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime},
 };
 
 use sha1::Sha1;
@@ -23,6 +25,12 @@ pub struct VerifiedJar {
     pub size: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub removed_files: usize,
+    pub freed_bytes: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct JarCache {
     dir: PathBuf,
@@ -31,6 +39,79 @@ pub struct JarCache {
 impl JarCache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
+    }
+
+    /// Removes stale `.part` temp files and old unreferenced cached JARs while preserving anything in `keep_hashes`.
+    ///
+    /// Keeps up to `max_unreferenced_jars` newest unreferenced JARs younger than `max_age`. Never follows symlinks
+    /// and never touches files that do not match the cache naming convention (`<64-hex>.jar` or `.<64-hex>-*.part`).
+    pub fn prune(
+        &self,
+        keep_hashes: &HashSet<[u8; 32]>,
+        max_unreferenced_jars: usize,
+        max_age: Duration,
+    ) -> PruneReport {
+        let mut report = PruneReport::default();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return report;
+        };
+        let now = SystemTime::now();
+        let stale_part_age = Duration::from_secs(60 * 60);
+        let mut unreferenced: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            let len = meta.len();
+
+            if name.starts_with('.') && name.ends_with(".part") {
+                if age >= stale_part_age && std::fs::remove_file(&path).is_ok() {
+                    report.removed_files += 1;
+                    report.freed_bytes += len;
+                }
+                continue;
+            }
+
+            let Some(hex_digest) = name.strip_suffix(".jar") else {
+                continue;
+            };
+            if hex_digest.len() != 64 {
+                continue;
+            }
+            let mut digest = [0u8; 32];
+            if hex::decode_to_slice(hex_digest, &mut digest).is_err() {
+                continue;
+            }
+            if keep_hashes.contains(&digest) {
+                continue;
+            }
+            unreferenced.push((path, modified, len));
+        }
+
+        // Newest unreferenced JARs first so we keep the most recent ones up to `max_unreferenced_jars`.
+        unreferenced.sort_by(|a, b| b.1.cmp(&a.1));
+        for (index, (path, modified, len)) in unreferenced.into_iter().enumerate() {
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if index >= max_unreferenced_jars || age >= max_age {
+                if std::fs::remove_file(&path).is_ok() {
+                    report.removed_files += 1;
+                    report.freed_bytes += len;
+                }
+            }
+        }
+
+        report
     }
 
     /// Returns the verified JAR for `asset`, downloading it when the cache has no intact copy.
@@ -299,5 +380,46 @@ pub(crate) mod tests {
         assert!(check_url("http://127.0.0.1:8080/a.jar").is_ok());
         assert!(check_url("http://github.com/a.jar").is_err());
         assert!(check_url("file:///C:/a.jar").is_err());
+    }
+
+    #[test]
+    fn prunes_excess_unreferenced_jars_while_keeping_referenced_and_foreign_files() {
+        let dir = temp_dir("prune");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = JarCache::new(&dir);
+
+        let keep_hash: [u8; 32] = Sha256::digest(b"keep-me").into();
+        let extra1: [u8; 32] = Sha256::digest(b"extra-1").into();
+        let extra2: [u8; 32] = Sha256::digest(b"extra-2").into();
+        let extra3: [u8; 32] = Sha256::digest(b"extra-3").into();
+
+        let keep_path = dir.join(format!("{}.jar", hex::encode(keep_hash)));
+        let extra1_path = dir.join(format!("{}.jar", hex::encode(extra1)));
+        let extra2_path = dir.join(format!("{}.jar", hex::encode(extra2)));
+        let extra3_path = dir.join(format!("{}.jar", hex::encode(extra3)));
+        let foreign = dir.join("readme.txt");
+        let active_part = dir.join(format!(".{}-1-0.part", hex::encode(extra1)));
+
+        std::fs::write(&keep_path, b"keep-me").unwrap();
+        std::fs::write(&extra1_path, b"extra-1").unwrap();
+        std::fs::write(&extra2_path, b"extra-2").unwrap();
+        std::fs::write(&extra3_path, b"extra-3").unwrap();
+        std::fs::write(&foreign, b"do not touch").unwrap();
+        std::fs::write(&active_part, b"in-flight").unwrap();
+
+        let mut keep = HashSet::new();
+        keep.insert(keep_hash);
+
+        let report = cache.prune(&keep, 1, Duration::from_secs(3600));
+        assert_eq!(report.removed_files, 2);
+        assert_eq!(report.freed_bytes, 14);
+        assert!(keep_path.exists());
+        assert!(foreign.exists());
+        assert!(active_part.exists());
+
+        let remaining_extras = [&extra1_path, &extra2_path, &extra3_path].into_iter().filter(|p| p.exists()).count();
+        assert_eq!(remaining_extras, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
