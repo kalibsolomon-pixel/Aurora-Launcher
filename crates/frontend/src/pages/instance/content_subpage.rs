@@ -930,7 +930,7 @@ impl Render for InstanceContentSubpage {
                 .min_h_0()
                 .w_full()
                 .bg(cx.theme().tab_bar)
-                .child(List::new(&self.content_list).search_placeholder(t::common::search()))
+                .child(List::new(&self.content_list).search_placeholder(t::common::search()).boxed_search())
                 .child(filter_bar_controls)
                 .child(bevel::overlay(bevel::Bevel::Inset, BEVEL_SM))
                 .on_click({

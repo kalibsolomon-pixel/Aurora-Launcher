@@ -4373,7 +4373,7 @@ tr = "Oyunun canlı günlük çıktısının nerede gösterileceği"
 ru = "Где показывать логи игры в реальном времени"
 hu = "Hol jelenjen meg a játék élő kimenete"
 [settings.general.general.live_game_output_display.tab_on_instance_page]
-en = "Tab on Instance Page"
+en = "Tab on instance page"
 tr = "Profil Sayfasında Sekme"
 de = "Tab auf der Instanzseite"
 hu = "Fül a példány oldalon"
@@ -5318,7 +5318,7 @@ en = "Rename group"
 [aurora.sync_delete]
 en = "Delete group (members keep a copy of what it shared)"
 [aurora.sync_new_join]
-en = "New instances join"
+en = "Add new instances automatically"
 [aurora.sync_done]
 en = "Done"
 [aurora.sync_edit_members]
@@ -5904,3 +5904,7 @@ en = "World"
 en = "Server"
 [aurora.sidebar_your_instances]
 en = "Your instances"
+[aurora.world_backups_short]
+en = "Backups"
+[aurora.change_icon]
+en = "Change icon"

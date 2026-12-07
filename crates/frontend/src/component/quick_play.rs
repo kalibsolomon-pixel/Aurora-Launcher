@@ -609,6 +609,7 @@ pub fn world_row(
                 .compact()
                 .small()
                 .icon(PandoraIcon::Archive)
+                .label(t::aurora::world_backups_short())
                 .tooltip(t::aurora::world_backups_button())
                 .on_click(move |_, window, cx| {
                     crate::modals::world_backups::open_world_backups_modal(

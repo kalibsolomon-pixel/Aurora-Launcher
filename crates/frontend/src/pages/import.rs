@@ -167,6 +167,7 @@ fn source_tile(
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().truncate().text_sm().text_color(muted).child(detail)),
         )
+        .child(div().flex_none().text_color(muted).child(PandoraIcon::ChevronRight))
 }
 
 impl ImportPage {

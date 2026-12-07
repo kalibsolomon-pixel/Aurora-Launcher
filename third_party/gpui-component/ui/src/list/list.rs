@@ -48,6 +48,8 @@ struct ListOptions {
     size: Size,
     scrollbar_visible: bool,
     search_placeholder: Option<SharedString>,
+    /// Aurora: draw the search as a boxed field, like a page's own search, instead of a bare strip.
+    boxed_search: bool,
     max_height: Option<Length>,
     paddings: EdgesRefinement<DefiniteLength>,
 }
@@ -59,6 +61,7 @@ impl Default for ListOptions {
             scrollbar_visible: true,
             max_height: None,
             search_placeholder: None,
+            boxed_search: false,
             paddings: EdgesRefinement::default(),
         }
     }
@@ -655,7 +658,17 @@ where
             .size_full()
             .relative()
             .overflow_hidden()
-            .when_some(query_input, |this, input| {
+            .when_some(query_input.clone().filter(|_| self.options.boxed_search), |this, input| {
+                this.child(
+                    div().pb_2().child(
+                        Input::new(&input)
+                            .with_size(self.options.size)
+                            .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
+                            .cleanable(true),
+                    ),
+                )
+            })
+            .when_some(query_input.filter(|_| !self.options.boxed_search), |this, input| {
                 this.child(
                     div()
                         .map(|this| match self.options.size {
@@ -731,6 +744,12 @@ where
     /// Sets the placeholder text for the search input.
     pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.options.search_placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Aurora: draws the search input as a boxed field above the rows.
+    pub fn boxed_search(mut self) -> Self {
+        self.options.boxed_search = true;
         self
     }
 }

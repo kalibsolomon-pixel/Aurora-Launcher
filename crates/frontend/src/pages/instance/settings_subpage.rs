@@ -1358,7 +1358,7 @@ impl Render for InstanceSettingsSubpage {
                 t::common::icon(),
                 {
                     let mut row = h_flex().gap_2()
-                        .child(Button::new("icon").icon(crate::icon::PandoraIcon::Plus).label(t::instance::select_icon()).on_click({
+                        .child(Button::new("icon").icon(crate::icon::PandoraIcon::Image).label(t::aurora::change_icon()).on_click({
                             let entity = cx.entity();
                             move |_, window, cx| {
                                 let entity = entity.clone();

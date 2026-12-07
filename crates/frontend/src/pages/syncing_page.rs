@@ -646,10 +646,12 @@ impl SyncingPage {
                             .child(div().truncate().text_sm().child(label))
 
                     )
-                    .child(div().truncate().text_xs().text_color(muted).child(SharedString::from(path.to_string())))
-                    .when_some(status.filter(|(_, is_warning)| !is_warning), |this, (status, _)| {
-                        this.child(div().truncate().text_xs().text_color(muted).child(status))
-                    }),
+                    .child(div().truncate().text_xs().text_color(muted).child(
+                        match status.filter(|(_, is_warning)| !is_warning) {
+                            Some((status, _)) => SharedString::from(format!("{path} \u{b7} {status}")),
+                            None => SharedString::from(path.to_string()),
+                        },
+                    )),
             )
             .child(if busy {
                 Spinner::new().small().into_any_element()
