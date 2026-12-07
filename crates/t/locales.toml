@@ -2065,7 +2065,7 @@ ru = "Загрузчик"
 fr = "Chargeur"
 it = "Loader"
 [instance.loader_version]
-en = "${loader: &str} Version"
+en = "${loader: &str} version"
 tr = "${loader: &str} Sürümü"
 pl = "Wersja ${loader: &str}"
 de = "${loader: &str} Version"
@@ -2507,7 +2507,7 @@ ru = "Добавить команду-обёртку"
 fr = "Ajouter une commande de lancement"
 it = "Aggiungi comando wrapper"
 [instance.jvm_flags]
-en = "Add JVM Flags"
+en = "Add JVM flags"
 tr = "JVM Bayrakları Ekle"
 pl = "Dodaj flagi JVM"
 de = "JVM-Argumente hinzufügen"
@@ -2517,7 +2517,7 @@ ru = "Добавить флаги JVM"
 fr = "Ajouter des options JVM"
 it = "Aggiungi flag JVM"
 [instance.jvm_binary]
-en = "Override JVM Binary"
+en = "Use a custom Java executable"
 tr = "JVM Çalıştırılabilir Dosyasını Geçersiz Kıl"
 pl = "Nadpisz plik wykonywalny JVM"
 de = "JVM Binary überschreiben"
@@ -2527,7 +2527,7 @@ ru = "Переопределить исполняемый файл JVM"
 fr = "Remplacer le fichier binaire de la JVM"
 it = "Sovrascrivi il binario JVM"
 [instance.select_jvm_binary]
-en = "Select JVM Binary"
+en = "Select Java executable"
 tr = "JVM Çalıştırılabilir Dosyasını Seç"
 pl = "Wybierz plik wykonywalny JVM"
 de = "JVM Binary auswählen"
@@ -2547,7 +2547,7 @@ ru = "Использовать системный GLFW"
 fr = "Utiliser la bibliothèque GLFW du système"
 it = "Utilizza la libreria GLFW di sistema"
 [instance.select_glfw_lib]
-en = "Select GLFW Library"
+en = "Select GLFW library"
 tr = "GLFW Kitaplığı Seç"
 pl = "Wybierz bibliotekę GLFW"
 de = "GLFW Bibiliothek auswählen"
@@ -4583,23 +4583,23 @@ en = "Maximum memory"
 [settings.java.defaults.memory_max_desc]
 en = "Default maximum memory in MiB"
 [settings.java.defaults.enable_jvm_flags]
-en = "Default JVM Flags"
+en = "Default JVM flags"
 [settings.java.defaults.enable_jvm_flags_desc]
 en = "Apply default JVM flags to instances"
 [settings.java.defaults.jvm_flags]
-en = "JVM Flags"
+en = "JVM flags"
 [settings.java.defaults.jvm_flags_desc]
 en = "Default JVM flags to apply to every instance"
 [settings.java.defaults.enable_jvm_binary]
-en = "Default JVM Binary"
+en = "Default Java executable"
 [settings.java.defaults.enable_jvm_binary_desc]
 en = "Default JVM binary for instances"
 [settings.java.defaults.jvm_binary]
-en = "JVM Binary"
+en = "Java executable"
 [settings.java.defaults.jvm_binary_desc]
 en = "Path to the default Java executable"
 [settings.java.defaults.select_jvm_binary]
-en = "Select JVM Binary"
+en = "Select Java executable"
 
 [settings.network]
 en = "Network"

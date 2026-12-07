@@ -1324,9 +1324,7 @@ impl Render for InstanceSettingsSubpage {
 
         let mut basic_content = v_flex()
             .gap(SPACE_4)
-            .size_full()
-            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
-            .overflow_y_scrollbar()
+            .w_full()
             .child(crate::labelled(
                 t::instance::instance_name(),
                 h_flex()
@@ -1471,9 +1469,7 @@ impl Render for InstanceSettingsSubpage {
 
         let runtime_content = v_flex()
             .gap(SPACE_4)
-            .size_full()
-            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
-            .overflow_y_scrollbar()
+            .w_full()
             .child(self.render_performance(cx))
             .child(v_flex()
                 .gap_1()
@@ -1661,9 +1657,7 @@ impl Render for InstanceSettingsSubpage {
 
         let actions_content = v_flex()
             .gap(SPACE_4)
-            .size_full()
-            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
-            .overflow_y_scrollbar()
+            .w_full()
             .child(crate::labelled(
                 t::instance::folder(),
                 self.instance_root_label.button("relocate").on_click({
@@ -1767,7 +1761,8 @@ impl Render for InstanceSettingsSubpage {
                 }
             }));
 
-        // Three cards, each under a short heading.
+        // Three cards, each under a short heading, as tall as their content; the page scrolls as one, so nothing is
+        // clipped inside a column.
         let column = |title: &'static str, content, cx: &App| {
             components::card(cx)
                 .flex()
@@ -1775,16 +1770,18 @@ impl Render for InstanceSettingsSubpage {
                 .gap(SPACE_2)
                 .flex_1()
                 .min_w_0()
-                .min_h_0()
-                .h_full()
                 .child(components::section_title(title, cx).px_0().pt_0())
-                .child(div().flex_1().min_h_0().child(content))
+                .child(content)
         };
-        h_flex()
-            .size_full()
-            .gap(SPACE_3)
-            .child(column(t::aurora::settings_column_instance(), basic_content, cx))
-            .child(column(t::aurora::settings_column_game(), runtime_content, cx))
-            .child(column(t::aurora::settings_column_manage(), actions_content, cx))
+        div().id("instance-settings-scroll").size_full().overflow_y_scrollbar().child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(SPACE_3)
+                .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
+                .child(column(t::aurora::settings_column_instance(), basic_content, cx))
+                .child(column(t::aurora::settings_column_game(), runtime_content, cx))
+                .child(column(t::aurora::settings_column_manage(), actions_content, cx)),
+        )
     }
 }
