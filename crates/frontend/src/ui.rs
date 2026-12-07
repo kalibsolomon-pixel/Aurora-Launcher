@@ -647,18 +647,7 @@ impl Render for LauncherUI {
                     let name = instance.name.clone();
                     let active = page_type == PageType::InstancePage { name: name.clone() };
 
-                    let size = window.rem_size().as_f32().round() as u32;
-                    let size_px = px(size as f32);
-                    let icon = if let Some(icon) = instance.icon.clone() {
-                        let transform = png_render_cache::ImageTransformation::Resize { width: size, height: size };
-                        png_render_cache::render_with_transform(icon, transform, cx)
-                            .rounded(cx.theme().radius).size(size_px).min_w(size_px).min_h(size_px).into_any_element()
-                    } else {
-                        let icon_path = instance.configuration.instance_fallback_icon
-                            .map(|s| s.as_str())
-                            .unwrap_or("icons/box.svg");
-                        Icon::default().path(icon_path).size(size_px).min_w(size_px).min_h(size_px).into_any_element()
-                    };
+                    let icon = instance_icon(instance, crate::aurora_ui::tokens::ICON_ROW, cx);
 
                     group = group.child(div()
                         .id(name.clone())
@@ -961,13 +950,45 @@ pub fn instance_icon(instance: &InstanceEntry, size: Rems, cx: &mut App) -> AnyE
         let transform = png_render_cache::ImageTransformation::Resize { width: pixels, height: pixels };
         png_render_cache::render_with_transform(icon, transform, cx).size_full().into_any_element()
     } else if let Some(icon_path) = instance.configuration.instance_fallback_icon {
-        Icon::default().path(icon_path.as_str()).size(px(size_px * 0.55)).into_any_element()
+        embedded_icon_art(icon_path.as_str(), px(size_px), cx)
     } else {
         // No icon of its own: a block picked from the instance's name.
         let block = crate::aurora_ui::block_art::Block::for_name(&instance.name);
         crate::aurora_ui::block_art::block_art(block, cx).into_any_element()
     };
     components::icon_frame(icon, size, cx)
+}
+
+/// How an instance icon that is a Material Symbol is stored in `instance_fallback_icon`: `symbol:<name>`. Anything
+/// else there is one of the bundled SVG icons.
+pub const SYMBOL_ICON_PREFIX: &str = "symbol:";
+
+/// The art of a chosen icon inside a frame `frame` wide: a Material Symbol in the theme color, or a bundled SVG.
+pub fn embedded_icon_art(path: &str, frame: Pixels, cx: &App) -> AnyElement {
+    match path.strip_prefix(SYMBOL_ICON_PREFIX) {
+        Some(name) => div()
+            .size_full()
+            .p(frame * 0.08)
+            .child(symbols::icon(Some(name), crate::aurora_ui::theme::lifted(cx.theme().primary)))
+            .into_any_element(),
+        None => Icon::default().path(SharedString::from(path.to_owned())).size(frame * 0.55).into_any_element(),
+    }
+}
+
+/// A chosen icon (an image or an embedded icon) in its frame, as a preview `size` wide.
+pub fn icon_choice_preview(icon: &bridge::message::EmbeddedOrRaw, size: Rems, cx: &mut App) -> AnyElement {
+    use crate::aurora_ui::components;
+
+    let size_px = size.0 * cx.theme().font_size.as_f32();
+    let art = match icon {
+        bridge::message::EmbeddedOrRaw::Embedded(path) => embedded_icon_art(path, px(size_px), cx),
+        bridge::message::EmbeddedOrRaw::Raw(data) => {
+            let pixels = size_px.round() as u32;
+            let transform = png_render_cache::ImageTransformation::Resize { width: pixels, height: pixels };
+            png_render_cache::render_with_transform(data.clone(), transform, cx).size_full().into_any_element()
+        },
+    };
+    components::icon_frame(art, size, cx)
 }
 
 /// The Modrinth browser is "Discover" while it is the only content source, and "Modrinth" beside CurseForge.

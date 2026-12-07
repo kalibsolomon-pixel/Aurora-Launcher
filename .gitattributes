@@ -1,2 +1,3 @@
 vendor/** -text
 crates/t/src/lib.rs text eol=lf
+crates/symbols/data/symbols_data.rs -text

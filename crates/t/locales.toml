@@ -5257,3 +5257,17 @@ en = "Fri"
 en = "Sat"
 [aurora.weekday_sun]
 en = "Sun"
+[aurora.search_icons]
+en = "Search over 4,000 icons"
+[aurora.icons_none]
+en = "No icons match. Try another word, such as sword, server or tools."
+[aurora.icons_suggested]
+en = "Suggested icons. Search or pick a category to find more."
+[aurora.icons_first]
+en = "First ${count: &str} matches. Add a word to narrow them."
+[aurora.icons_count]
+en = "${count: &str} icons"
+[aurora.all_categories]
+en = "All"
+[aurora.default_icon]
+en = "Use default block"

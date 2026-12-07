@@ -168,8 +168,11 @@ pub(crate) mod tests {
         ])
     }
 
+    /// Writes `bytes` to `name` in a folder of its own, so tests running in parallel never share a file.
     pub(crate) fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("aurora-crate-test-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let call = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("aurora-crate-test-{}-{call}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
@@ -178,7 +181,6 @@ pub(crate) mod tests {
 
     pub(crate) fn remove_temp(path: &std::path::Path) {
         std::fs::remove_file(path).unwrap();
-        // The shared directory is removed once the last test file is gone.
         _ = std::fs::remove_dir(path.parent().unwrap());
     }
 

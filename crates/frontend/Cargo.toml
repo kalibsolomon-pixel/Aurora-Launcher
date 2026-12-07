@@ -8,6 +8,7 @@ t.workspace = true
 chrono.workspace = true
 ftree.workspace = true
 gpui.workspace = true
+symbols = { path = "../symbols" }
 gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-component-assets.workspace = true

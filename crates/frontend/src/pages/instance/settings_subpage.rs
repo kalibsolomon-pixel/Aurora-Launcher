@@ -5,7 +5,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, Icon, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
 };
 use schema::{fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration, LwjglLibraryPath, UpdateChannel}, loader::Loader, version_manifest::MinecraftVersionManifest};
 use strum::IntoEnumIterator;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
 	component::{horizontal_sections::HorizontalSections, named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, path_label::PathLabel},
 	entity::{DataEntities, account::{AccountEntries, AccountExt}, instance::InstanceEntry, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, TypelessFrontendMetadataResult}},
-	icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList, png_render_cache,
+	icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList,
 };
 
 #[derive(PartialEq, Eq)]
@@ -756,17 +756,10 @@ impl Render for InstanceSettingsSubpage {
         let jvm_flags_enabled = self.jvm_flags_enabled;
         let jvm_binary_enabled = self.jvm_binary_enabled;
 
-        let icon_element: Option<AnyElement> = self.icon.clone().map(|icon| match icon {
-            EmbeddedOrRaw::Embedded(path) => {
-                Icon::default().path(path).size_8().min_w_8().min_h_8().into_any_element()
-            },
-            EmbeddedOrRaw::Raw(data) => {
-                let radius = theme_radius;
-                let transform = png_render_cache::ImageTransformation::Resize { width: 32, height: 32 };
-                png_render_cache::render_with_transform(data, transform, cx)
-                    .rounded(radius).size_8().min_w_8().min_h_8().into_any_element()
-            },
-        });
+        let icon_element: Option<AnyElement> = self
+            .icon
+            .clone()
+            .map(|icon| crate::ui::icon_choice_preview(&icon, crate::aurora_ui::tokens::ICON_ROW, cx));
 
         let mut basic_content = v_flex()
             .gap_4()
@@ -808,10 +801,10 @@ impl Render for InstanceSettingsSubpage {
                                 let entity = entity.clone();
                                 crate::modals::select_icon::open_select_icon(Box::new(move |icon, cx| {
                                     cx.update_entity(&entity, |this, _| {
-                                        this.icon = Some(icon.clone());
+                                        this.icon = icon.clone();
                                         this.backend_handle.send(MessageToBackend::SetInstanceIcon {
                                             id: this.instance_id,
-                                            icon: Some(icon),
+                                            icon,
                                         });
                                     });
                                 }), window, cx);

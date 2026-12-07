@@ -167,6 +167,10 @@ faint guides mark the busiest day and half of it; weekday names run along the
 bottom with "Today" last. The Playtime and Quick play cards are as tall as the
 taller of the two, and the chart grows to fill its card.
 
+Instance icons: a custom PNG, any of Google's Material Symbols (over 4,000,
+searchable by name, tag and Minecraft words, filterable by category, stored as
+`symbol:<name>` and drawn in the theme color), one of the bundled icons, or
+the default block. Icons chosen in Aurora 2.x come across with the importer.
 Instances without their own icon or a chosen fallback icon show original
 16 by 16 pixel block art (grass, stone, sand, nether, planks, end, snow, moss),
 picked by a stable hash of the instance name and painted texel by texel so it

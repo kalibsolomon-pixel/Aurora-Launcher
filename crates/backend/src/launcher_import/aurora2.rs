@@ -257,6 +257,7 @@ fn import_instances(backend: &BackendState, job: &ImportFromOtherLauncherJob, re
     let history = std::fs::read(job.root.join("launcher").join("gameplay-history.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<GameplayHistory>(&bytes).ok());
+    let icons = read_icons(&job.root);
 
     let all_tracker = modal_action.push_tracker("Importing instances".into());
     all_tracker.set_total(job.paths.len());
@@ -274,7 +275,8 @@ fn import_instances(backend: &BackendState, job: &ImportFromOtherLauncherJob, re
             if source.parent() != Some(job.root.join("instances").as_path()) {
                 return Err("it is outside the 2.x data directory".into());
             }
-            import_instance(backend, source, record, history.as_ref(), &|done, total| {
+            let icon = icons.get(&record.id).map(String::as_str);
+            import_instance(backend, source, record, history.as_ref(), icon, &|done, total| {
                 tracker.set_total(total);
                 tracker.set_count(done);
             })
@@ -297,10 +299,15 @@ fn import_instance(
     source: &Path,
     record: &InstanceRecord,
     history: Option<&GameplayHistory>,
+    icon: Option<&str>,
     progress: &dyn Fn(usize, usize),
 ) -> Result<(), String> {
     let name = &record.display_name;
-    let configuration = configuration(record)?;
+    let mut configuration = configuration(record)?;
+    // A 2.x icon is a Material Symbol name; a custom icon.png, copied below, still takes precedence.
+    if let Some(icon) = icon {
+        configuration.instance_fallback_icon = Some(format!("symbol:{icon}").as_str().into());
+    }
     let configuration_bytes = serde_json::to_vec(&configuration).map_err(|_| format!("{name}'s settings could not be saved"))?;
 
     let sanitized = sanitize_filename::sanitize_with_options(name, sanitize_filename::Options { windows: true, ..Default::default() });
@@ -393,6 +400,37 @@ fn configuration(record: &InstanceRecord) -> Result<InstanceConfiguration, Strin
     Ok(configuration)
 }
 
+/// The Material Symbol each 2.x instance chose (`launcher/instance-icons.json`), by instance id. Names that are not
+/// plain symbol names are dropped; a missing or unreadable file means no icons.
+fn read_icons(root: &Path) -> HashMap<String, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IconDocument {
+        schema_version: u32,
+        #[serde(default)]
+        icons: HashMap<String, String>,
+    }
+
+    let Some(document) = std::fs::read(root.join("launcher").join("instance-icons.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<IconDocument>(&bytes).ok())
+    else {
+        return HashMap::new();
+    };
+    if document.schema_version != 1 {
+        return HashMap::new();
+    }
+    document
+        .icons
+        .into_iter()
+        .filter(|(id, name)| {
+            valid_instance_id(id)
+                && (1..=64).contains(&name.len())
+                && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+        .collect()
+}
+
 fn stats(history: &GameplayHistory, id: &str) -> InstanceStats {
     let sessions: Vec<&Session> = history.sessions.iter().filter(|session| session.instance == id).collect();
     let archived: u64 = history.archive.iter().filter(|day| day.instance == id).map(|day| day.duration_ms).sum();
@@ -483,6 +521,22 @@ mod tests {
         assert_eq!(stats.last_played_unix_ms, Some(200_000));
         assert_eq!(stats.daily_playtime_secs, std::collections::BTreeMap::from([(0, 90), (1, 9)]));
         assert_eq!(super::stats(&history, "missing"), InstanceStats::default());
+    }
+
+    #[test]
+    fn reads_only_valid_2x_icons() {
+        let root = std::env::temp_dir().join(format!("aurora2-icons-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("launcher")).unwrap();
+        std::fs::write(
+            root.join("launcher").join("instance-icons.json"),
+            r#"{"schemaVersion":1,"icons":{"311ec473933d43d09d5904b9fa17c763":"auto_graph","000a4fb7dcf8473cb55b8047a312c3df":"../x","a/b":"speed"}}"#,
+        )
+        .unwrap();
+        let icons = read_icons(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons["311ec473933d43d09d5904b9fa17c763"], "auto_graph");
+        assert!(read_icons(&root).is_empty());
     }
 
     #[test]

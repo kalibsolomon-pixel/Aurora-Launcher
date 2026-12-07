@@ -3,11 +3,11 @@ use std::sync::Arc;
 use bridge::{handle::BackendHandle, message::{EmbeddedOrRaw, MessageToBackend}, modal_action::ModalAction};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Selectable, WindowExt, alert::Alert, button::{Button, ButtonGroup, ButtonVariants}, checkbox::Checkbox, dialog::Dialog, h_flex, input::{Input, InputEvent, InputState}, select::{Select, SelectState}, skeleton::Skeleton, v_flex
+    ActiveTheme, Selectable, WindowExt, alert::Alert, button::{Button, ButtonGroup, ButtonVariants}, checkbox::Checkbox, dialog::Dialog, h_flex, input::{Input, InputEvent, InputState}, select::{Select, SelectState}, skeleton::Skeleton, v_flex
 };
 use schema::{loader::Loader, version_manifest::{MinecraftVersionManifest, MinecraftVersionType}};
 
-use crate::{entity::{instance::InstanceEntries, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState}}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList, png_render_cache};
+use crate::{entity::{instance::InstanceEntries, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState}}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList};
 
 struct CreateInstanceModalState {
     metadata: Entity<FrontendMetadata>,
@@ -316,21 +316,12 @@ impl CreateInstanceModalState {
                     let entity = entity.clone();
                     crate::modals::select_icon::open_select_icon(Box::new(move |icon, cx| {
                         cx.update_entity(&entity, |this, _| {
-                            this.icon = Some(icon);
+                            this.icon = icon;
                         });
                     }), window, cx);
                 }
             })).when_some(self.icon.clone(), |this, icon| {
-                let icon = match icon {
-                    EmbeddedOrRaw::Embedded(path) => {
-                        Icon::default().path(path).size_8().min_w_8().min_h_8().into_any_element()
-                    },
-                    EmbeddedOrRaw::Raw(data) => {
-                        let transform = png_render_cache::ImageTransformation::Resize { width: 32, height: 32 };
-                        png_render_cache::render_with_transform(data, transform, cx)
-                            .rounded(cx.theme().radius).size_8().min_w_8().min_h_8().into_any_element()
-                    },
-                };
+                let icon = crate::ui::icon_choice_preview(&icon, crate::aurora_ui::tokens::ICON_ROW, cx);
 
                 this.child(icon)
             }));
