@@ -109,9 +109,8 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   the frontend observes the registry after it and re-applies Aurora's tint.
 - Bevels are painted by `aurora_ui::bevel` as a canvas overlay. Library
   controls (buttons, inputs, selects, switches) get square geometry and theme
-  colors everywhere, and full bevels where Aurora screens wrap them; bevelling
-  them everywhere needs a patched gpui-component (vendored files are
-  checksum-locked).
+  colors everywhere. Aurora owns gpui-component in `third_party/gpui-component`,
+  so those controls can be bevelled at the source.
 
 Pandora keeps total playtime only. The weekly bar chart in the mockup needs
 per-day history, which is a later addition; until then the Playtime card shows

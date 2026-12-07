@@ -1,8 +1,8 @@
 # Aurora Launcher
 
 Aurora Launcher is a Minecraft launcher for [Aurora Client](https://github.com/kalibsolomon-pixel/Aurora-Client)
-and [Ephemera](https://github.com/kalibsolomon-pixel/Ephemera). It is a fork of
-[Pandora Launcher](https://github.com/Moulberry/PandoraLauncher) by Moulberry.
+and [Ephemera](https://github.com/kalibsolomon-pixel/Ephemera). It is built on
+[Pandora Launcher](https://github.com/Moulberry/PandoraLauncher) by Moulberry and maintained independently.
 
 Work in progress. See [docs/aurora/FORK_PLAN.md](docs/aurora/FORK_PLAN.md) for the roadmap.
 
@@ -37,3 +37,4 @@ Release builds read these optional compile-time variables:
 ## License
 
 MIT. Aurora Launcher keeps Pandora Launcher's copyright notice; see [LICENSE](LICENSE).
+`third_party/gpui-component` is Apache-2.0; see its README.

@@ -10,12 +10,12 @@ and updates, then revamps the UI.
 
 - `main` stays on Aurora 2.x until `next` is ready to replace it.
 - `legacy-2.x` archives the final 2.x code and carries the bridge release.
-- `next` is built on Pandora's history. The `upstream` remote tracks
-  `Moulberry/PandoraLauncher` `master`. Merge upstream; never rebase or squash it,
-  so later upstream fixes keep merging cleanly.
-- Keep Aurora behavior in its own crate (`crates/aurora`) and keep edits to
-  upstream crates small and named so merge conflicts stay contained. The UI
-  revamp in phase 4 is the deliberate exception.
+- `next` is built on Pandora's history. Aurora is maintained as an independent
+  product from here (owner decision, 2026-12-07): Pandora is the base, nothing is
+  merged from it, and the `upstream` remote has been removed.
+- Product logic not tied to a Pandora subsystem lives in `crates/aurora`;
+  Pandora's crates are changed freely where Aurora needs it.
+- `third_party/gpui-component` is Aurora's own copy of the UI component library.
 
 ## Decisions
 
@@ -29,7 +29,8 @@ and updates, then revamps the UI.
 
 ### 0. Fork setup (done)
 
-`legacy-2.x` branch, `upstream` remote, `next` branch, this plan, `AGENTS.md`.
+`legacy-2.x` branch, `next` branch, this plan, `AGENTS.md`. (The `upstream` remote
+used at the start was removed when Aurora became independent.)
 
 ### 1. Identity and ownership
 
@@ -64,8 +65,9 @@ Left for later phases:
 - Flatpak metadata (`package/flatpak`) and CI (`.github/workflows`, branch and
   signing secrets): release phase.
 - Internal names (`Pandora*` types, the `pandora_launcher` crate directory, the
-  `.pandora.` instance metadata prefix and the Java `LaunchWrapper` class) stay
-  as they are to keep upstream merges simple.
+  `.pandora.` instance metadata prefix and the Java `LaunchWrapper` class) can now
+  be renamed whenever convenient; the `.pandora.` prefix needs a migration because
+  it is stored in instance folders.
 
 ### 2. Aurora Client and Ephemera
 

@@ -1,6 +1,6 @@
 # Agent operating guide
 
-Aurora Launcher is a fork of [Pandora Launcher](https://github.com/Moulberry/PandoraLauncher)
+Aurora Launcher is an independent product built on [Pandora Launcher](https://github.com/Moulberry/PandoraLauncher)
 (MIT): native Rust with a GPUI frontend. The roadmap and owner decisions are in
 `docs/aurora/FORK_PLAN.md`. The archived 2.x launcher is on the `legacy-2.x` branch.
 
@@ -12,17 +12,21 @@ Aurora Launcher is a fork of [Pandora Launcher](https://github.com/Moulberry/Pan
   `Co-authored-by` or similar trailers.
 - Before committing, check the effective Git author and committer and use the
   owner's repository identity.
-- Keep Pandora's MIT copyright notice and upstream commit history intact.
+- Keep Pandora's MIT copyright notice, the Apache notices in `third_party/`, and the
+  inherited Pandora history intact.
 
-## Working with upstream
+## Maintaining the code
 
-- `upstream` is `Moulberry/PandoraLauncher` `master`. Bring upstream changes in
-  with merges; never rebase, squash or rewrite upstream history.
-- Put Aurora-specific behavior in `crates/aurora`. Keep edits to upstream crates
-  small and focused so upstream merges stay easy. The planned UI revamp is the
-  deliberate exception.
-- Format new Aurora code with `rustfmt.toml`, but never reformat upstream files
-  wholesale; upstream is not rustfmt-clean and mass formatting breaks merges.
+- Aurora is maintained independently (owner decision, 2026-12-07). Pandora is the
+  base, not an upstream: changes are not merged from Pandora, and Pandora's code is
+  Aurora's to change, rename and restructure.
+- Product logic that is not tied to a Pandora subsystem (release discovery,
+  verification, compatibility) belongs in `crates/aurora`.
+- `third_party/gpui-component` is Aurora's own copy of gpui-component; change it
+  there. Never edit `vendor/`: it is `cargo vendor` output and its files are
+  checksum-locked.
+- Format code you write or substantially rewrite with `rustfmt.toml`. Reformat an
+  inherited file only as its own commit, never mixed with behavior changes.
 - Add a dependency only when implemented behavior needs it.
 
 ## Identity

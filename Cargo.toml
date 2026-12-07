@@ -3,6 +3,7 @@ resolver = "3"
 members = ["crates/backend", "crates/bridge", "crates/reqwest_client", "crates/frontend", "crates/pandora_launcher", "crates/nbt", "crates/schema", "crates/auth", "crates/aurora"]
 
 default-members = ["crates/pandora_launcher"]
+exclude = ["third_party"]
 
 [workspace.package]
 edition = "2024"
@@ -48,8 +49,10 @@ ftree = { path = "crates/ftree"}
 futures = "0.3.31"
 gpui = { git = "https://github.com/zed-industries/zed" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
-gpui-component = { git = "https://github.com/longbridge/gpui-component.git", rev = "ff3eb1128ac1058f1bb88e777744ce1237aa3b79" }
-gpui-component-assets = { git = "https://github.com/longbridge/gpui-component.git", rev = "ff3eb1128ac1058f1bb88e777744ce1237aa3b79" }
+# Aurora maintains its own copy of gpui-component (originally longbridge/gpui-component at ff3eb112, as vendored by
+# Pandora Launcher), so it can carry Aurora's square, bevelled controls. See third_party/gpui-component/README.md.
+gpui-component = { path = "third_party/gpui-component/ui" }
+gpui-component-assets = { path = "third_party/gpui-component/assets" }
 hex = { version = "0.4.3", features = ["serde"] }
 image = "0.25.8"
 indexmap = { version = "2.12.0", features = ["serde"] }
