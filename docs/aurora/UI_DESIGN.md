@@ -113,10 +113,13 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
 
 - **Shell:** pages sit in a centred column at most `CONTENT_MAX` (72 rem) wide,
   so wide windows keep content in the middle; cards have `SPACE_4` padding.
-- **Sidebar:** 190 to 280 px wide (scaled with the font). Each page has a
+- **Sidebar:** 240 to 320 px wide (scaled with the font), so the account
+  name fits in full. Each page has a
   `CONTROL_LG` row with a Material Symbol in a raised tile, filled with the
   theme color when the page is open; instances show their art at
-  `ICON_SIDEBAR`; the footer has the account and symbol buttons. Logo and name,
+  `ICON_SIDEBAR`; Settings and Report bug are symbol buttons beside the logo,
+  and the footer holds only the account (an iconized sidebar stacks all three
+  in the footer). Logo and name,
   Home, Discover, Skins, Import and Syncing, then
   an Instances section listing every instance (the open one raised; opening
   one also makes it the Home instance), account and settings pinned to the

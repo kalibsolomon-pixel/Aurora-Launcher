@@ -1327,6 +1327,7 @@ impl Render for InstanceSettingsSubpage {
         let mut basic_content = v_flex()
             .gap(SPACE_4)
             .size_full()
+            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
             .overflow_y_scrollbar()
             .child(crate::labelled(
                 t::instance::instance_name(),
@@ -1473,6 +1474,7 @@ impl Render for InstanceSettingsSubpage {
         let runtime_content = v_flex()
             .gap(SPACE_4)
             .size_full()
+            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
             .overflow_y_scrollbar()
             .child(self.render_performance(cx))
             .child(v_flex()
@@ -1490,12 +1492,14 @@ impl Render for InstanceSettingsSubpage {
                 .child(h_flex()
                     .gap_1()
                     .child(v_flex()
-                        .w_full()
+                        .flex_1()
+                        .min_w_0()
                         .gap_1()
                         .child(NumberInput::new(&self.memory_min_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))
                         .child(NumberInput::new(&self.memory_max_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))
                     )
                     .child(v_flex()
+                        .flex_none()
                         .gap_1()
                         .line_height(px(24.0))
                         .child(t::common::min())
@@ -1660,6 +1664,7 @@ impl Render for InstanceSettingsSubpage {
         let actions_content = v_flex()
             .gap(SPACE_4)
             .size_full()
+            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
             .overflow_y_scrollbar()
             .child(crate::labelled(
                 t::instance::folder(),
