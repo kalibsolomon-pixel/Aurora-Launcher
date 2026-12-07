@@ -5381,3 +5381,53 @@ en = "Height"
 en = "Start in fullscreen"
 [aurora.window_help]
 en = "Leave the size empty for the game's default. Sizes run from 100 to 7680."
+[aurora.mods_section]
+en = "Aurora & Ephemera"
+[aurora.client_name]
+en = "Aurora Client"
+[aurora.ephemera_name]
+en = "Ephemera"
+[aurora.add_client]
+en = "Add Aurora Client"
+[aurora.add_ephemera]
+en = "Add Ephemera"
+[aurora.adding_product]
+en = "Adding ${product: &str}"
+[aurora.add_product_error]
+en = "Could not add ${product: &str}"
+[aurora.checking_release]
+en = "Finding the latest compatible ${product: &str} release..."
+[aurora.product_disabled]
+en = "${product: &str} ${version: &str} (disabled)"
+[aurora.enable]
+en = "Enable"
+[aurora.ephemera_conflict_hint]
+en = "${names: &str} is enabled. Adding Ephemera will offer to disable it."
+[aurora.conflict_dialog_title]
+en = "Conflicts with ${product: &str} ${version: &str}"
+[aurora.conflict_dialog_body]
+en = "These enabled mods conflict with ${product: &str}. Disabling them renames their files to .disabled and keeps them in your mods folder."
+[aurora.conflict_disable_and_install]
+en = "Disable conflicting mods & install"
+[aurora.conflict_keep_and_install]
+en = "Keep enabled & install anyway"
+[aurora.conflict_will_install_fabric_api]
+en = "Fabric API will also be installed from Modrinth."
+[aurora.conflict_will_raise_loader]
+en = "Pinned Fabric Loader will change from ${from: &str} to ${to: &str}."
+[aurora.active_ephemera_conflict]
+en = "Ephemera conflicts with ${names: &str} — running two renderers crashes Minecraft."
+[aurora.active_client_breaks]
+en = "Aurora Client conflicts with ${names: &str}."
+[aurora.disable_conflicting]
+en = "Disable conflicting"
+[aurora.disable_ephemera]
+en = "Disable Ephemera"
+[aurora.enable_ephemera_conflict_title]
+en = "Ephemera conflicts with ${names: &str}"
+[aurora.enable_ephemera_conflict_body]
+en = "Running Ephemera alongside ${names: &str} crashes Minecraft. Disable the conflicting renderer mods to switch to Ephemera?"
+[aurora.disable_and_enable_ephemera]
+en = "Disable conflicting & enable Ephemera"
+[aurora.enable_anyway]
+en = "Enable anyway"

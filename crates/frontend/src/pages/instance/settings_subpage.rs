@@ -1,7 +1,10 @@
 use std::{path::Path, sync::Arc};
 
 use bridge::{
-    handle::BackendHandle, instance::InstanceID, message::{EmbeddedOrRaw, MessageToBackend}, meta::MetadataRequest
+    handle::BackendHandle,
+    instance::{ContentFolder, InstanceID},
+    message::{AuroraInstanceStatus, AuroraProduct, EmbeddedOrRaw, MessageToBackend},
+    meta::MetadataRequest,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -84,6 +87,8 @@ pub struct InstanceSettingsSubpage {
     _observe_loader_version_subscription: Option<Subscription>,
     _loader_version_retry_task: Task<()>,
     _select_file_task: Task<()>,
+    aurora_status: Option<AuroraInstanceStatus>,
+    _aurora_status_task: Task<()>,
 }
 
 impl InstanceSettingsSubpage {
@@ -122,6 +127,9 @@ impl InstanceSettingsSubpage {
         let system_libraries = entry.configuration.system_libraries.clone().unwrap_or_default();
 
         let instance_root_label = PathLabel::new(entry.root_path.clone(), true);
+
+        let mods_content = entry.content[ContentFolder::Mods].clone();
+        entry.content_states.observe(ContentFolder::Mods);
 
         let icon = if let Some(raw) = entry.icon.clone() {
             Some(EmbeddedOrRaw::Raw(raw))
@@ -192,6 +200,11 @@ impl InstanceSettingsSubpage {
                 });
             }
         }).detach();
+
+        cx.observe_in(&mods_content, window, |page, _, window, cx| {
+            page.refresh_aurora_status(window, cx);
+        })
+        .detach();
 
         let loader_version_select_state = cx.new(|cx| {
             let mut select_state = SelectState::new(SearchableVec::new(vec![]), None, window, cx).searchable(true);
@@ -298,9 +311,12 @@ impl InstanceSettingsSubpage {
             _observe_loader_version_subscription: None,
             _loader_version_retry_task: Task::ready(()),
             _select_file_task: Task::ready(()),
+            aurora_status: None,
+            _aurora_status_task: Task::ready(()),
         };
         page.update_minecraft_versions(window, cx);
         page.update_loader_versions(window, cx);
+        page.refresh_aurora_status(window, cx);
         page
     }
 }
@@ -569,6 +585,7 @@ impl InstanceSettingsSubpage {
                 loader: self.loader,
             });
             self.update_loader_versions(window, cx);
+            self.refresh_aurora_status(window, cx);
             cx.notify();
         }
     }
@@ -591,6 +608,189 @@ impl InstanceSettingsSubpage {
             id: self.instance_id,
             loader_version: value,
         });
+    }
+
+    fn refresh_aurora_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loader != Loader::Fabric {
+            self.aurora_status = None;
+            self._aurora_status_task = Task::ready(());
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::GetAuroraInstanceStatus {
+            id: self.instance_id,
+            channel: tx,
+        });
+        self._aurora_status_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(status) = rx.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, _, cx| {
+                this.aurora_status = status;
+                cx.notify();
+            });
+        });
+    }
+
+    fn render_aurora_mods(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::aurora_ui::{components, tokens::{SPACE_1, SPACE_2}};
+
+        if self.loader != Loader::Fabric {
+            return None;
+        }
+        let status = self.aurora_status.as_ref();
+        let muted = cx.theme().muted_foreground;
+        let instance_id = self.instance_id;
+
+        let client_row = match status.and_then(|s| s.client_installed.as_ref()) {
+            Some(installed) if installed.enabled => h_flex()
+                .gap(SPACE_2)
+                .items_center()
+                .child(components::chip(
+                    format!("{} {}", t::aurora::client_name(), installed.version.trim_start_matches('v')),
+                    true,
+                    cx,
+                ))
+                .into_any_element(),
+            Some(installed) => {
+                let file_name = installed.file_name.clone();
+                let backend = self.backend_handle.clone();
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .flex_wrap()
+                    .child(div().text_sm().text_color(muted).child(t::aurora::product_disabled(
+                        t::aurora::client_name(),
+                        installed.version.trim_start_matches('v'),
+                    )))
+                    .child(
+                        Button::new("enable_aurora_client")
+                            .small()
+                            .compact()
+                            .label(t::aurora::enable())
+                            .on_click(move |_, _, _| {
+                                backend.send(MessageToBackend::SetModsEnabledByFilename {
+                                    id: instance_id,
+                                    file_names: vec![file_name.clone()],
+                                    enabled: true,
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            },
+            None => {
+                let backend = self.backend_handle.clone();
+                Button::new("add_aurora_client")
+                    .small()
+                    .icon(PandoraIcon::Plus)
+                    .label(t::aurora::add_client())
+                    .on_click(move |_, window, cx| {
+                        crate::modals::add_aurora::open_add_aurora_product(
+                            instance_id,
+                            AuroraProduct::Client,
+                            backend.clone(),
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element()
+            },
+        };
+
+        let ephemera_row = match status.and_then(|s| s.ephemera_installed.as_ref()) {
+            Some(installed) if installed.enabled => h_flex()
+                .gap(SPACE_2)
+                .items_center()
+                .child(components::chip(
+                    format!("{} {}", t::aurora::ephemera_name(), installed.version.trim_start_matches('v')),
+                    true,
+                    cx,
+                ))
+                .into_any_element(),
+            Some(installed) => {
+                let file_name = installed.file_name.clone();
+                let renderer_conflicts = status.map(|s| s.renderer_conflicts.clone()).unwrap_or_default();
+                let backend = self.backend_handle.clone();
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .flex_wrap()
+                    .child(div().text_sm().text_color(muted).child(t::aurora::product_disabled(
+                        t::aurora::ephemera_name(),
+                        installed.version.trim_start_matches('v'),
+                    )))
+                    .child(
+                        Button::new("enable_ephemera")
+                            .small()
+                            .compact()
+                            .label(t::aurora::enable())
+                            .on_click(move |_, window, cx| {
+                                if renderer_conflicts.is_empty() {
+                                    backend.send(MessageToBackend::SetModsEnabledByFilename {
+                                        id: instance_id,
+                                        file_names: vec![file_name.clone()],
+                                        enabled: true,
+                                    });
+                                } else {
+                                    crate::modals::add_aurora::open_enable_ephemera_conflict_dialog(
+                                        instance_id,
+                                        file_name.clone(),
+                                        renderer_conflicts.clone(),
+                                        backend.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                    )
+                    .into_any_element()
+            },
+            None => {
+                let backend = self.backend_handle.clone();
+                let mut col = v_flex().gap(SPACE_1).child(
+                    Button::new("add_ephemera")
+                        .small()
+                        .icon(PandoraIcon::Plus)
+                        .label(t::aurora::add_ephemera())
+                        .on_click(move |_, window, cx| {
+                            crate::modals::add_aurora::open_add_aurora_product(
+                                instance_id,
+                                AuroraProduct::Ephemera,
+                                backend.clone(),
+                                window,
+                                cx,
+                            );
+                        }),
+                );
+                if let Some(status) = status
+                    && !status.renderer_conflicts.is_empty()
+                {
+                    let mut names = Vec::new();
+                    for conflict in &status.renderer_conflicts {
+                        if !names.iter().any(|n: &String| n == conflict.display_name.as_ref()) {
+                            names.push(conflict.display_name.to_string());
+                        }
+                    }
+                    col = col.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t::aurora::ephemera_conflict_hint(&names.join(", "))),
+                    );
+                }
+                col.into_any_element()
+            },
+        };
+
+        let mut section = v_flex().gap(SPACE_2).child(client_row).child(ephemera_row);
+        if let Some(status) = status
+            && let Some(banner) =
+                crate::modals::add_aurora::render_conflict_banners(instance_id, status, &self.backend_handle, cx)
+        {
+            section = section.child(banner);
+        }
+
+        Some(crate::labelled(t::aurora::mods_section(), section).into_any_element())
     }
 
     pub fn on_memory_step(
@@ -1031,6 +1231,7 @@ impl Render for InstanceSettingsSubpage {
                 t::instance::version(),
                 version_content,
             ))
+            .when_some(self.render_aurora_mods(cx), |this, section| this.child(section))
             .child(crate::labelled(
                 t::instance::update_channel::label(),
                 Select::new(&self.update_channel_select_state).w_full()

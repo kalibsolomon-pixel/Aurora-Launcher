@@ -1,7 +1,10 @@
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 use bridge::{
-    handle::BackendHandle, install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget}, instance::{ContentFolder, InstanceContentSummary, InstanceID}
+    handle::BackendHandle,
+    install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget},
+    instance::{ContentFolder, InstanceContentSummary, InstanceID},
+    message::{AuroraInstanceStatus, AuroraProduct, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -30,6 +33,8 @@ pub struct InstanceContentSubpage {
     needs_update_check: bool,
     update_count: usize,
 
+    aurora_status: Option<AuroraInstanceStatus>,
+    _aurora_status_task: Task<()>,
     _add_from_file_task: Option<Task<()>>,
 }
 
@@ -178,11 +183,11 @@ impl InstanceContentSubpage {
             SelectState::new(NamedDropdown::new(items), Some(IndexPath::new(row)), window, cx)
         });
 
-        let content_list = cx.new(move |cx| {
+        let content_list = cx.new(|cx| {
             ListState::new(content_list_delegate, window, cx).selectable(false).searchable(true)
         });
 
-        cx.observe(&content, |page, content, cx| {
+        cx.observe_in(&content, window, |page, content, window, cx| {
             if let Some(new_content) = content.read(cx) {
                 let (needs_update_check, update_count) = calculate_update_count(page.instance_loader, page.instance_version, new_content);
                 page.needs_update_check = needs_update_check;
@@ -196,6 +201,7 @@ impl InstanceContentSubpage {
                 cx.notify();
             });
 
+            page.refresh_aurora_status(window, cx);
             cx.notify();
         }).detach();
 
@@ -226,7 +232,7 @@ impl InstanceContentSubpage {
             cx.notify();
         }).detach();
 
-        Self {
+        let mut page = Self {
             content_type,
             instance: instance_id,
             instance_loader,
@@ -240,8 +246,34 @@ impl InstanceContentSubpage {
             sort_dropdown,
             needs_update_check,
             update_count,
+            aurora_status: None,
+            _aurora_status_task: Task::ready(()),
             _add_from_file_task: None,
+        };
+        page.refresh_aurora_status(window, cx);
+        page
+    }
+
+    fn refresh_aurora_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.content_type, ContentType::Mods) || self.instance_loader != Loader::Fabric {
+            self.aurora_status = None;
+            self._aurora_status_task = Task::ready(());
+            return;
         }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::GetAuroraInstanceStatus {
+            id: self.instance,
+            channel: tx,
+        });
+        self._aurora_status_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(status) = rx.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, _, cx| {
+                this.aurora_status = status;
+                cx.notify();
+            });
+        });
     }
 
     fn install_paths(&self, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
@@ -358,15 +390,68 @@ impl Render for InstanceContentSubpage {
                             .on_click(cx.listener(InstanceContentSubpage::add_from_file))
                     },
                 })
-                .dropdown_menu(move |this, window, _| {
-                    let mr = PopupMenuItem::new(t::instance::content::install::from_modrinth())
+                .dropdown_menu({
+                    let show_aurora_items =
+                        matches!(self.content_type, ContentType::Mods) && self.instance_loader == Loader::Fabric;
+                    let client_enabled = self
+                        .aurora_status
+                        .as_ref()
+                        .and_then(|s| s.client_installed.as_ref())
+                        .is_some_and(|m| m.enabled);
+                    let ephemera_enabled = self
+                        .aurora_status
+                        .as_ref()
+                        .and_then(|s| s.ephemera_installed.as_ref())
+                        .is_some_and(|m| m.enabled);
+                    let backend_client = self.backend_handle.clone();
+                    let backend_ephemera = self.backend_handle.clone();
+                    let instance_id = self.instance;
+
+                    move |this, window, _| {
+                        let mr = PopupMenuItem::new(t::instance::content::install::from_modrinth())
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_modrinth));
-                    let cf = PopupMenuItem::new(t::instance::content::install::from_curseforge())
+                        let cf = PopupMenuItem::new(t::instance::content::install::from_curseforge())
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_curseforge));
-                    let file = PopupMenuItem::new(t::instance::content::install::from_file())
+                        let file = PopupMenuItem::new(t::instance::content::install::from_file())
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_file));
 
-                    this.item(mr).when(schema::curseforge::curseforge_enabled(), |this| this.item(cf)).item(file)
+                        let mut menu = this
+                            .item(mr)
+                            .when(schema::curseforge::curseforge_enabled(), |this| this.item(cf))
+                            .item(file);
+                        if show_aurora_items && (!client_enabled || !ephemera_enabled) {
+                            menu = menu.separator();
+                            if !client_enabled {
+                                let backend = backend_client.clone();
+                                menu = menu.item(PopupMenuItem::new(t::aurora::add_client()).on_click(
+                                    move |_, window, cx| {
+                                        crate::modals::add_aurora::open_add_aurora_product(
+                                            instance_id,
+                                            AuroraProduct::Client,
+                                            backend.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ));
+                            }
+                            if !ephemera_enabled {
+                                let backend = backend_ephemera.clone();
+                                menu = menu.item(PopupMenuItem::new(t::aurora::add_ephemera()).on_click(
+                                    move |_, window, cx| {
+                                        crate::modals::add_aurora::open_add_aurora_product(
+                                            instance_id,
+                                            AuroraProduct::Ephemera,
+                                            backend.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ));
+                            }
+                        }
+                        menu
+                    }
                 }));
 
         let filter_bar_controls = h_flex()
@@ -407,8 +492,13 @@ impl Render for InstanceContentSubpage {
             .top(SPACE_1)
             .right(SPACE_3);
 
+        let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
+            crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, cx)
+        });
+
         components::card(cx).flex().flex_col().gap(SPACE_2).size_full()
             .child(header)
+            .when_some(conflict_banner, |this, banner| this.child(banner))
             .child(div()
                 .id("content-list-area")
                 .relative()

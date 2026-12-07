@@ -98,6 +98,28 @@ impl BackendState {
                     this.create_aurora_instance(name, version, include_ephemera, icon, modal_action).await;
                 });
             },
+            MessageToBackend::GetAuroraInstanceStatus { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.get_aurora_instance_status(id));
+                });
+            },
+            MessageToBackend::PreviewAddAuroraProduct { id, product, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    let result = this.preview_add_aurora_product(id, product).await.map_err(Arc::from);
+                    _ = channel.send(result);
+                });
+            },
+            MessageToBackend::AddAuroraProduct { id, product, conflict_resolution, modal_action } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.add_aurora_product(id, product, conflict_resolution, modal_action).await;
+                });
+            },
+            MessageToBackend::SetModsEnabledByFilename { id, file_names, enabled } => {
+                self.set_mods_enabled_by_filename(id, &file_names, enabled);
+            },
             MessageToBackend::DeleteInstance { id } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     let result = std::fs::remove_dir_all(&instance.root_path);
@@ -362,37 +384,52 @@ impl BackendState {
                 self.start_instance(id, quick_play, live_game_output, modal_action).await
             },
             MessageToBackend::SetContentEnabled { id, content_ids: mod_ids, enabled } => {
-                let mut instance_state = self.instance_state.write();
-                let Some(instance) = instance_state.instances.get_mut(id) else {
-                    return;
-                };
+                let (mods_dir, newly_enabled_mods, cannot_modify_while_running) = {
+                    let mut instance_state = self.instance_state.write();
+                    let Some(instance) = instance_state.instances.get_mut(id) else {
+                        return;
+                    };
 
-                let mut cannot_modify_while_running = false;
+                    let mods_dir = instance.dot_minecraft_path.join("mods");
+                    let mut newly_enabled_mods = Vec::new();
+                    let mut cannot_modify_while_running = false;
 
-                for mod_id in mod_ids {
-                    if let Some((instance_mod, folder)) = instance.try_get_content(mod_id) {
-                        if instance_mod.enabled == enabled {
-                            continue;
+                    for mod_id in mod_ids {
+                        if let Some((instance_mod, folder)) = instance.try_get_content(mod_id) {
+                            if instance_mod.enabled == enabled {
+                                continue;
+                            }
+
+                            if folder == ContentFolder::Mods && !instance.processes.is_empty() {
+                                cannot_modify_while_running = true;
+                                continue;
+                            }
+
+                            let mut new_path = instance_mod.path.to_path_buf();
+                            if instance_mod.enabled {
+                                new_path.add_extension("disabled");
+                            } else {
+                                new_path.set_extension("");
+                            };
+
+                            if std::fs::rename(&instance_mod.path, &new_path).is_ok()
+                                && folder == ContentFolder::Mods
+                                && enabled
+                                && let Some(name) = new_path.file_name().and_then(|name| name.to_str())
+                            {
+                                newly_enabled_mods.push(name.to_owned());
+                            }
                         }
-
-                        if folder == ContentFolder::Mods && !instance.processes.is_empty() {
-                            cannot_modify_while_running = true;
-                            continue;
-                        }
-
-                        let mut new_path = instance_mod.path.to_path_buf();
-                        if instance_mod.enabled {
-                            new_path.add_extension("disabled");
-                        } else {
-                            new_path.set_extension("");
-                        };
-
-                        let _ = std::fs::rename(&instance_mod.path, new_path);
                     }
-                }
+
+                    (mods_dir, newly_enabled_mods, cannot_modify_while_running)
+                };
 
                 if cannot_modify_while_running {
                     self.send.send_warning("Cannot modify mods folder while instance is running");
+                }
+                if !newly_enabled_mods.is_empty() {
+                    self.warn_post_enable_aurora_conflicts(&mods_dir, &newly_enabled_mods);
                 }
             },
             MessageToBackend::SetContentChildEnabled { id, content_id: mod_id, child_id, child_name, child_filename, disabled_default, enabled } => {

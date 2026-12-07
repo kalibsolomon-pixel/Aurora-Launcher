@@ -74,6 +74,30 @@ pub enum MessageToBackend {
         icon: Option<EmbeddedOrRaw>,
         modal_action: ModalAction,
     },
+    /// Inspects Aurora Client / Ephemera status and active mod conflicts on an instance.
+    GetAuroraInstanceStatus {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Option<AuroraInstanceStatus>>,
+    },
+    /// Discovers and verifies the newest compatible release of an Aurora product and previews mod conflicts.
+    PreviewAddAuroraProduct {
+        id: InstanceID,
+        product: AuroraProduct,
+        channel: tokio::sync::oneshot::Sender<Result<AuroraAddPreview, Arc<str>>>,
+    },
+    /// Adds Aurora Client or Ephemera to an existing Fabric instance with the chosen conflict policy.
+    AddAuroraProduct {
+        id: InstanceID,
+        product: AuroraProduct,
+        conflict_resolution: AuroraConflictResolution,
+        modal_action: ModalAction,
+    },
+    /// Enables or disables mods in an instance's `mods/` folder by exact file name.
+    SetModsEnabledByFilename {
+        id: InstanceID,
+        file_names: Vec<Arc<str>>,
+        enabled: bool,
+    },
     DeleteInstance {
         id: InstanceID,
     },
@@ -595,4 +619,58 @@ pub struct GameOutputMsg {
     pub time: i64,
     pub level: GameOutputLogLevel,
     pub text: Arc<[Arc<str>]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuroraProduct {
+    Client,
+    Ephemera,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuroraConflictResolution {
+    /// Safely disable conflicting mods (`.disabled`) before installing.
+    DisableConflicts,
+    /// Leave conflicting renderer mods enabled and install anyway (duplicate same-product JARs are still disabled).
+    KeepConflicts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuroraInstalledMod {
+    pub version: Arc<str>,
+    pub file_name: Arc<str>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuroraModConflict {
+    pub file_name: Arc<str>,
+    pub mod_id: Arc<str>,
+    pub display_name: Arc<str>,
+    pub reason: Arc<str>,
+    pub is_renderer_conflict: bool,
+    pub is_declared_break: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuroraInstanceStatus {
+    pub is_fabric: bool,
+    pub client_installed: Option<AuroraInstalledMod>,
+    pub ephemera_installed: Option<AuroraInstalledMod>,
+    /// Enabled renderer mods (`sodium`, `iris`, `vulkanmod`, `nvidium`) currently present in `mods/`.
+    pub renderer_conflicts: Vec<AuroraModConflict>,
+    /// Active Ephemera conflicts (populated only when Ephemera is currently enabled).
+    pub active_ephemera_conflicts: Vec<AuroraModConflict>,
+    /// Active Aurora Client `breaks` conflicts (populated only when Aurora Client is currently enabled).
+    pub active_client_breaks: Vec<AuroraModConflict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuroraAddPreview {
+    pub product: AuroraProduct,
+    pub version: Arc<str>,
+    /// Conflicts with currently enabled mods (renderer conflicts and declared `breaks`).
+    pub conflicts: Vec<AuroraModConflict>,
+    pub will_install_fabric_api: bool,
+    pub fabric_loader_upgrade: Option<(Arc<str>, Arc<str>)>,
 }

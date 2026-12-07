@@ -30,6 +30,8 @@ pub enum Incompatibility {
     FabricApi(String),
     #[error("it depends on {0}, which Aurora Launcher does not manage")]
     UnknownDependency(String),
+    #[error("it breaks {0} {1}")]
+    Breaks(String, String),
 }
 
 /// Requirements every Aurora product must declare, so compatibility is never assumed.
@@ -58,6 +60,21 @@ pub fn check(info: &ModInfo, environment: &Environment) -> Result<(), Incompatib
             },
             "minecraft" | "java" | "fabricloader" | "fabric-api" | "fabric" => {},
             other => return Err(Incompatibility::UnknownDependency(other.to_owned())),
+        }
+    }
+    for broken in &info.breaks {
+        let requirement = &broken.requirement;
+        let builtin = match broken.mod_id.as_str() {
+            "minecraft" => Some(environment.minecraft),
+            "java" => Some(java.as_str()),
+            "fabricloader" => environment.fabric_loader,
+            "fabric-api" | "fabric" => environment.fabric_api,
+            _ => None,
+        };
+        if let Some(value) = builtin
+            && versions::satisfies(value, requirement) != Ok(false)
+        {
+            return Err(Incompatibility::Breaks(broken.mod_id.clone(), requirement.clone()));
         }
     }
     if let Some(major) = info.mixin_java_majors.iter().copied().find(|major| *major > environment.java_major) {
@@ -159,5 +176,15 @@ mod tests {
         let mut server = info(CLIENT);
         server.environment = Some("server".into());
         assert_eq!(check(&server, &env("26.3", None, None)), Err(Incompatibility::ServerOnly));
+
+        let mut breaks_mc = info(CLIENT);
+        breaks_mc.breaks.push(Dependency {
+            mod_id: "minecraft".into(),
+            requirement: ">=26.3".into(),
+        });
+        assert_eq!(
+            check(&breaks_mc, &env("26.3", None, None)),
+            Err(Incompatibility::Breaks("minecraft".into(), ">=26.3".into()))
+        );
     }
 }

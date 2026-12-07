@@ -103,9 +103,6 @@ Done on `next`:
 
 Not yet done:
 
-- Adding Aurora Client or Ephemera to an existing Fabric instance, including
-  2.x's Ephemera conflict handling (Sodium, Iris, VulkanMod, Nvidium) and the
-  Client's `breaks` list.
 - Pruning old JARs from the `aurora/jars` cache.
 - Limiting the Minecraft version list to versions with an Aurora release.
 
@@ -163,7 +160,7 @@ lacks. Work proceeds roughly in this order:
    smooth gameplay depends partly on what the launcher sets. Per-instance window
    resolution and fullscreen. (Done.)
 3. Ephemera renderer conflict handling (Sodium, Iris, VulkanMod, Nvidium), and
-   adding Aurora Client or Ephemera to an existing Fabric instance.
+   adding Aurora Client or Ephemera to an existing Fabric instance. (Done.)
 4. Play readiness: why Play won't work and the fix, shown as the launcher's
    fading notifications.
 5. Crash cause detection and Mod Bisect.
@@ -196,6 +193,20 @@ Done so far:
 - Game window: width and height (100 to 7680, both needed) feed Mojang's
   custom resolution arguments, and fullscreen adds `--fullscreen`. The 2.x
   importer carries the mode, window size and fullscreen across.
+- Ephemera conflicts and adding Aurora/Ephemera: `crates/aurora/src/conflicts.rs`
+  and `jar::inspect_installed` inspect installed Fabric mods (including
+  `provides`, `breaks` and nested Jar-in-Jar entries) for Ephemera's conflicting
+  renderers (`sodium`, `iris`, `vulkanmod`, `nvidium`), Aurora Client's `breaks`
+  list (in both directions) and duplicate copies. Existing Fabric instances can
+  add Aurora Client or Ephemera from Instance Settings or the Mods tab's Add
+  menu; the release JAR is SHA-256 verified before any existing mod is touched,
+  Fabric API is added when missing, pinned Fabric Loader is raised if needed,
+  and conflicts prompt to safely rename conflicting JARs to `.disabled` (with an
+  option to keep renderer mods enabled for Ephemera). Installing a conflicting
+  renderer mod into an instance with Ephemera automatically disables Ephemera to
+  `.disabled` and notifies the user; toggling a conflicting mod on warns
+  immediately, and Mods and Settings show inline conflict banners with one-click
+  disable actions.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

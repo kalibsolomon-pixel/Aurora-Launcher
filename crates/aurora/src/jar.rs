@@ -9,6 +9,8 @@ use crate::{Error, invalid};
 const MAX_ENTRIES: usize = 4096;
 const MAX_METADATA_BYTES: u64 = 256 * 1024;
 const MAX_MIXIN_CONFIGS: usize = 64;
+const MAX_NESTED_JARS: usize = 64;
+const MAX_NESTED_JAR_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
@@ -100,6 +102,146 @@ pub fn inspect(path: &Path) -> Result<ModInfo, Error> {
         breaks: dependencies(metadata.breaks)?,
         mixin_java_majors,
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NestedModInfo {
+    pub id: String,
+    pub version: String,
+    pub provides: Vec<String>,
+}
+
+/// Fabric metadata read from an installed mod JAR in `mods/` for conflict and dependency checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledModInfo {
+    pub id: String,
+    pub version: String,
+    pub name: Option<String>,
+    pub environment: Option<String>,
+    pub provides: Vec<String>,
+    pub breaks: Vec<Dependency>,
+    pub nested: Vec<NestedModInfo>,
+}
+
+impl InstalledModInfo {
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(&self.id)
+    }
+
+    /// Returns the version of `mod_id` provided by this JAR (top-level `id`, `provides`, or a nested Jar-in-Jar).
+    pub fn provides_mod(&self, mod_id: &str) -> Option<&str> {
+        if self.id == mod_id || self.provides.iter().any(|provided| provided == mod_id) {
+            return Some(&self.version);
+        }
+        self.nested.iter().find_map(|nested| {
+            (nested.id == mod_id || nested.provides.iter().any(|provided| provided == mod_id))
+                .then_some(nested.version.as_str())
+        })
+    }
+
+    /// Every Fabric mod id declared by this JAR (top-level, `provides`, and nested Jar-in-Jar entries).
+    pub fn all_mod_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.id.as_str()).chain(self.provides.iter().map(String::as_str)).chain(
+            self.nested.iter().flat_map(|nested| {
+                std::iter::once(nested.id.as_str()).chain(nested.provides.iter().map(String::as_str))
+            }),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct NestedJarEntry {
+    file: String,
+}
+
+#[derive(Deserialize)]
+struct InstalledFabricModJson {
+    id: String,
+    version: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(default)]
+    provides: Vec<String>,
+    #[serde(default)]
+    breaks: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    jars: Vec<NestedJarEntry>,
+}
+
+/// Reads Fabric metadata from an arbitrary installed mod JAR without rejecting missing mixin configs.
+/// Returns `None` for non-Fabric archives or unreadable files so user folders can be scanned safely.
+pub fn inspect_installed(path: &Path) -> Option<InstalledModInfo> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    if archive.len() > MAX_ENTRIES {
+        return None;
+    }
+    let metadata: InstalledFabricModJson = parse_json(&read_entry(&mut archive, "fabric.mod.json").ok()?).ok()?;
+    let breaks = dependencies_lossy(metadata.breaks);
+
+    let mut nested = Vec::new();
+    for entry in metadata.jars.iter().take(MAX_NESTED_JARS) {
+        if let Some(info) = read_nested_jar(&mut archive, &entry.file) {
+            nested.push(info);
+        }
+    }
+
+    Some(InstalledModInfo {
+        id: metadata.id,
+        version: metadata.version,
+        name: metadata.name,
+        environment: metadata.environment,
+        provides: metadata.provides,
+        breaks,
+        nested,
+    })
+}
+
+fn read_nested_jar(archive: &mut zip::ZipArchive<std::fs::File>, entry_name: &str) -> Option<NestedModInfo> {
+    let entry = archive.by_name(entry_name).ok()?;
+    if entry.size() == 0 || entry.size() > MAX_NESTED_JAR_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    entry.take(MAX_NESTED_JAR_BYTES).read_to_end(&mut bytes).ok()?;
+    let mut inner = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    if inner.len() > MAX_ENTRIES {
+        return None;
+    }
+    let inner_meta = inner.by_name("fabric.mod.json").ok()?;
+    if inner_meta.size() > MAX_METADATA_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    inner_meta.take(MAX_METADATA_BYTES).read_to_string(&mut text).ok()?;
+    let parsed: InstalledFabricModJson = parse_json(&text).ok()?;
+    Some(NestedModInfo {
+        id: parsed.id,
+        version: parsed.version,
+        provides: parsed.provides,
+    })
+}
+
+fn dependencies_lossy(map: serde_json::Map<String, serde_json::Value>) -> Vec<Dependency> {
+    map.into_iter()
+        .filter_map(|(mod_id, value)| {
+            let requirement = match value {
+                serde_json::Value::String(requirement) => requirement,
+                serde_json::Value::Array(alternatives) => alternatives
+                    .into_iter()
+                    .filter_map(|alternative| match alternative {
+                        serde_json::Value::String(requirement) => Some(requirement),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" or "),
+                _ => return None,
+            };
+            (!requirement.is_empty()).then_some(Dependency { mod_id, requirement })
+        })
+        .collect()
 }
 
 fn read_entry(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<String, Error> {
@@ -232,5 +374,36 @@ pub(crate) mod tests {
             assert!(inspect(&path).is_err(), "{name}");
             remove_temp(&path);
         }
+    }
+
+    #[test]
+    fn inspects_installed_mod_with_provides_breaks_and_nested_jars() {
+        let nested_bytes =
+            jar_bytes(&[("fabric.mod.json", r#"{"id":"sodium","version":"0.6.13","provides":["indium"]}"#)]);
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        writer
+            .write_all(
+                br#"{"id":"bundle","version":"1.0.0","name":"Shader Bundle","provides":["iris"],"breaks":{"ephemera":"*"},"jars":[{"file":"META-INF/jars/sodium.jar"}]}"#,
+            )
+            .unwrap();
+        writer
+            .start_file("META-INF/jars/sodium.jar", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&nested_bytes).unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        let path = write_temp("bundle.jar", &bytes);
+        let info = inspect_installed(&path).unwrap();
+        remove_temp(&path);
+
+        assert_eq!(info.display_name(), "Shader Bundle");
+        assert_eq!(info.provides_mod("bundle"), Some("1.0.0"));
+        assert_eq!(info.provides_mod("iris"), Some("1.0.0"));
+        assert_eq!(info.provides_mod("sodium"), Some("0.6.13"));
+        assert_eq!(info.provides_mod("indium"), Some("0.6.13"));
+        assert_eq!(info.provides_mod("nvidium"), None);
+        assert_eq!(info.breaks.len(), 1);
+        assert_eq!(info.breaks[0].mod_id, "ephemera");
     }
 }

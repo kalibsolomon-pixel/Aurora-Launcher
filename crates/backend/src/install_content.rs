@@ -221,9 +221,12 @@ impl BackendState {
             instance_lock_guard = Some(self.instance_state.write());
         }
 
+        let mut post_install_mods: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> = None;
+
         if let Some(dot_minecraft_dir) = dot_minecraft_dir {
             let mods_dir = dot_minecraft_dir.join("mods");
             let mut cannot_modify_while_running = false;
+            let mut installed_mod_paths = Vec::new();
 
             for install in files {
                 let Some(install_path) = install.install_path else {
@@ -242,6 +245,9 @@ impl BackendState {
 
                 match crate::fs::fastcopy(&install.from, &target_path, true, true) {
                     Ok(()) => {
+                        if target_path.starts_with(&mods_dir) {
+                            installed_mod_paths.push(target_path.clone());
+                        }
                         if let Some(replace) = install.replace {
                             self.replace_aux_path(&replace, &install.mod_summary, &target_path);
                             if matches!(install.mod_summary.extra, ContentType::ShaderPack) {
@@ -263,10 +269,16 @@ impl BackendState {
 
             if cannot_modify_while_running {
                 self.send.send_warning("Cannot modify mods folder while instance is running");
+            } else if !installed_mod_paths.is_empty() {
+                post_install_mods = Some((mods_dir, installed_mod_paths));
             }
         }
 
         drop(instance_lock_guard);
+
+        if let Some((mods_dir, installed_mod_paths)) = post_install_mods {
+            self.handle_post_install_aurora_conflicts(&mods_dir, &installed_mod_paths);
+        }
     }
 
     async fn install_into_content_library(

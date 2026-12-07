@@ -5,6 +5,7 @@
 //! is verified against it before its `fabric.mod.json` is read, and only verified JARs are handed to the launcher.
 
 pub mod compat;
+pub mod conflicts;
 pub mod discover;
 pub mod download;
 pub mod github;
