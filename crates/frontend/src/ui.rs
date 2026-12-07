@@ -978,7 +978,7 @@ fn nav_symbol(page: &PageType) -> &'static str {
         PageType::Curseforge { .. } => "construction",
         PageType::Skins => "checkroom",
         PageType::Import => "download",
-        PageType::Syncing => "sync",
+        PageType::Syncing => "autorenew",
     }
 }
 

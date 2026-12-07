@@ -322,6 +322,8 @@ impl InstanceQuickplaySubpage {
                         )
                         .child(div().text_sm().text_color(muted).truncate().child(label)),
                 )
+                .child(div().flex_1())
+                .child(div().flex_none().text_color(muted).child(PandoraIcon::ChevronRight))
                 .on_click(move |_, _, cx| InterfaceConfig::get_mut(cx).instance_subpage = subpage)
         });
 

@@ -15,7 +15,7 @@ use schema::{content::ContentSource, loader::Loader, text_component::FlatTextCom
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{aurora_ui::{components, tokens::{ICON_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_6}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
+use crate::{aurora_ui::{components, tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_6}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
 
 #[derive(Clone)]
 struct ContentEntryChild {
@@ -134,7 +134,7 @@ impl ContentListDelegate {
         let (desc1, desc2) = create_descriptions(summary.content_summary.name.clone(),
             summary.content_summary.version_str.clone(), summary.content_summary.authors.clone(),
             summary.content_summary.rich_description.clone(),
-            summary.filename.clone(), cx.theme().muted_foreground,
+            summary.filename.clone(), Some(summary.modified_unix_ms), cx.theme().muted_foreground,
             managed.then(|| components::chip(t::aurora::managed_badge(), true, cx)));
 
         let id = self.id;
@@ -385,10 +385,10 @@ impl ContentListDelegate {
         let mut item_content = h_flex()
             .relative()
             .gap(SPACE_3)
-            .py(SPACE_3)
+            .py(SPACE_2)
             .pl(SPACE_3)
             .when_some(expander, |this, expander| this.child(expander))
-            .child(components::icon_frame(icon.size_full().grayscale(!summary.enabled), ICON_LIST, cx))
+            .child(components::icon_frame(icon.size_full().grayscale(!summary.enabled), ROW_ICON, cx))
             .when(!summary.enabled, |this| this.line_through())
             .line_height(rems(1.2))
             .child(desc1)
@@ -512,7 +512,7 @@ impl ContentListDelegate {
 
         let (desc1, desc2) = create_descriptions(summary.name.clone(),
             summary.version_str.clone(), summary.authors.clone(), summary.rich_description.clone(),
-            child.path.clone(), cx.theme().muted_foreground, None);
+            child.path.clone(), None, cx.theme().muted_foreground, None);
 
         let mut item_content = h_flex()
             .relative()
@@ -551,7 +551,7 @@ impl ContentListDelegate {
                     })
                     .px(SPACE_2)
             )
-            .child(components::icon_frame(icon.size_full().grayscale(!visually_enabled), ICON_LIST, cx))
+            .child(components::icon_frame(icon.size_full().grayscale(!visually_enabled), ROW_ICON, cx))
             .line_height(rems(1.2))
             .child(desc1.when(!visually_enabled, |this| this.line_through()))
             .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
@@ -906,12 +906,15 @@ impl ListDelegate for ContentListDelegate {
     }
 }
 
+/// Content icons: big enough to recognize, small enough that a list shows a dozen rows.
+const ROW_ICON: Rems = rems(2.5);
+
 /// The height of a row's second line.
 const DETAIL_LINE: Rems = rems(1.25);
 
 /// The text beside a content icon: the name (with an optional badge) over "version, authors". Content without a
 /// name shows its file name, and resource packs without authors show their rich description instead.
-fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, filename: Arc<str>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
+fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, filename: Arc<str>, modified_ms: Option<u64>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
     if name.is_none() && authors.is_empty() {
         if let Some(rich_description) = rich_description {
             let styled_text = super::create_styled_text(&*rich_description);
@@ -932,6 +935,9 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         // Nothing but a file: a readable name over the file name (or its version, when known).
         let detail = if !version.is_empty() {
             SharedString::from(version)
+        } else if let Some(added) = modified_ms.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64)) {
+            let added = added.with_timezone(&chrono::Local).format("%b %-d, %Y").to_string();
+            t::aurora::file_added(&added).into()
         } else {
             match filename.rsplit_once('.') {
                 Some((_, extension)) if !extension.is_empty() && extension.len() <= 5 => {

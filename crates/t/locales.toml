@@ -5920,3 +5920,5 @@ en = "${kind: &str} file"
 en = "Folder"
 [aurora.more_tags]
 en = "+${count: &str} more"
+[aurora.file_added]
+en = "Added ${date: &str}"
