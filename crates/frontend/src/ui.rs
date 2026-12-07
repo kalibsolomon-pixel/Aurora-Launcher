@@ -754,7 +754,14 @@ impl Render for LauncherUI {
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
             .child(crate::aurora_ui::components::icon_frame(account_head.size_full(), crate::aurora_ui::tokens::ICON_SIDEBAR, cx))
-            .when(!iconized_sidebar, |this| this.child(div().min_w_0().flex_1().truncate().child(account_name)))
+            .when(!iconized_sidebar, |this| {
+                this.child(div().min_w_0().flex_1().truncate().child(account_name)).child(
+                    div()
+                        .flex_none()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(PandoraIcon::ChevronsUpDown),
+                )
+            })
             .on_click({
                 let data = self.data.clone();
                 move |_, window, cx| {

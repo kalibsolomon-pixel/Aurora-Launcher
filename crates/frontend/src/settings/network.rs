@@ -34,19 +34,19 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::network::launcher_proxy::protocol,
                         description: t::settings::network::launcher_proxy::protocol_desc,
-                        widget: dependent(create_proxy_protocol_widget(), |backend| backend.proxy.enabled),
+                        widget: super::dependent(create_proxy_protocol_widget(), |backend| backend.proxy.enabled),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::network::launcher_proxy::host,
                         description: t::settings::network::launcher_proxy::host_desc,
-                        widget: dependent(create_proxy_host_widget(), |backend| backend.proxy.enabled),
+                        widget: super::dependent(create_proxy_host_widget(), |backend| backend.proxy.enabled),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::network::launcher_proxy::port,
                         description: t::settings::network::launcher_proxy::port_desc,
-                        widget: dependent(create_proxy_port_widget(), |backend| backend.proxy.enabled),
+                        widget: super::dependent(create_proxy_port_widget(), |backend| backend.proxy.enabled),
                         ..Default::default()
                     },
                     SettingItem {
@@ -68,13 +68,13 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::network::launcher_proxy::username,
                         description: t::settings::network::launcher_proxy::username_desc,
-                        widget: dependent(create_proxy_username_widget(), |backend| backend.proxy.enabled && backend.proxy.auth_enabled),
+                        widget: super::dependent(create_proxy_username_widget(), |backend| backend.proxy.enabled && backend.proxy.auth_enabled),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::network::launcher_proxy::password,
                         description: t::settings::network::launcher_proxy::password_desc,
-                        widget: dependent(create_proxy_password_widget(), |backend| backend.proxy.enabled && backend.proxy.auth_enabled),
+                        widget: super::dependent(create_proxy_password_widget(), |backend| backend.proxy.enabled && backend.proxy.auth_enabled),
                         ..Default::default()
                     },
                 ].into(),
@@ -85,17 +85,6 @@ pub(super) fn create_page() -> SettingPage {
     }
 }
 
-
-/// Dims a proxy setting while the switch it depends on is off, so it reads as not in use.
-fn dependent(widget: SettingItemWidget, active: fn(&schema::backend_config::BackendConfig) -> bool) -> SettingItemWidget {
-    let SettingItemWidget::Backend(render) = widget else {
-        return widget;
-    };
-    SettingItemWidget::Backend(Rc::new(move |backend, window, cx| {
-        let element = render(backend, window, cx);
-        div().opacity(if active(backend) { 1.0 } else { 0.4 }).child(element).into_any_element()
-    }))
-}
 
 fn create_proxy_protocol_widget() -> SettingItemWidget {
     SettingItemWidget::Backend(Rc::new(|backend, window, cx| {

@@ -17,7 +17,7 @@ use gpui_component::{
 use crate::{
     aurora_ui::{
         components,
-        tokens::{SPACE_1, SPACE_2, SPACE_3},
+        tokens::{CONTROL_SM, SPACE_1, SPACE_2, SPACE_3},
     },
     entity::DataEntities,
     icon::PandoraIcon,
@@ -183,6 +183,7 @@ impl Render for StorageManagerView {
                     Button::new("prune-temp")
                         .small()
                         .compact()
+                        .w_full()
                         .label(t::aurora::storage_clean_temp())
                         .disabled(busy || overview.temp_bytes == 0)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -207,6 +208,7 @@ impl Render for StorageManagerView {
                     Button::new("prune-metadata")
                         .small()
                         .compact()
+                        .w_full()
                         .label(t::aurora::storage_clear_metadata())
                         .disabled(busy || overview.metadata_cache_bytes == 0)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -231,6 +233,7 @@ impl Render for StorageManagerView {
                     Button::new("prune-aurora-cache")
                         .small()
                         .compact()
+                        .w_full()
                         .label(t::aurora::storage_prune_aurora())
                         .disabled(busy || overview.aurora_jar_cache_bytes == 0)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -264,9 +267,10 @@ impl Render for StorageManagerView {
                         .gap(SPACE_2)
                         .items_center()
                         .child(div().flex_1().text_sm().truncate().child(rt.name.to_string()))
-                        .child(div().text_xs().text_color(muted).child(format_size(rt.size_bytes)))
+                        .child(div().w(SIZE_COLUMN).text_right().text_sm().text_color(muted).child(format_size(rt.size_bytes)))
                         .child(
                             Button::new(("remove-runtime", idx))
+                                .w(ACTION_COLUMN)
                                 .small()
                                 .compact()
                                 .danger()
@@ -320,10 +324,11 @@ impl Render for StorageManagerView {
                         .gap(SPACE_1)
                         .child(
                             h_flex()
-                                .justify_between()
-                                .gap(SPACE_2)
+                                .gap(SPACE_3)
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()
@@ -331,10 +336,13 @@ impl Render for StorageManagerView {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .w(SIZE_COLUMN)
+                                        .text_right()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
                                         .child(format_size(inst.total_bytes)),
-                                ),
+                                )
+                                .child(div().w(ACTION_COLUMN).flex_none()),
                         )
                         .child(div().text_xs().text_color(muted).child(breakdown)),
                 );
@@ -357,14 +365,20 @@ impl Render for StorageManagerView {
     }
 }
 
+/// Width of the size column, so figures line up down the list.
+const SIZE_COLUMN: Rems = rems(6.0);
+/// Width of the action column; rows without an action keep the space.
+const ACTION_COLUMN: Rems = rems(7.5);
+
 fn stat_row(label: &'static str, bytes: u64, action: Option<AnyElement>, muted: Hsla) -> AnyElement {
     h_flex()
         .w_full()
-        .gap(SPACE_2)
+        .min_h(CONTROL_SM)
+        .gap(SPACE_3)
         .items_center()
         .child(div().flex_1().text_sm().child(label))
-        .child(div().text_xs().text_color(muted).child(format_size(bytes)))
-        .when_some(action, |this, btn| this.child(btn))
+        .child(div().w(SIZE_COLUMN).text_right().text_sm().text_color(muted).child(format_size(bytes)))
+        .child(h_flex().w(ACTION_COLUMN).flex_none().justify_end().children(action))
         .into_any_element()
 }
 

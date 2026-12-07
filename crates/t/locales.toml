@@ -5870,3 +5870,5 @@ en = "${count: &str} members"
 en = "Discard"
 [aurora.bisect_tooltip]
 en = "Find the mod causing a crash by turning mods off in halves"
+[aurora.settings_dev_build]
+en = "Development build"

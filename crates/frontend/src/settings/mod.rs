@@ -182,13 +182,14 @@ impl SettingsRoot {
 
 impl Render for SettingsRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = option_env!("PANDORA_RELEASE_VERSION").unwrap_or("Dev");
+        let release = option_env!("PANDORA_RELEASE_VERSION");
+        let version = release.map_or_else(|| t::aurora::settings_dev_build().to_string(), |version| version.to_string());
         let version_string = if let Some(git_rev) = option_env!("GIT_REVISION") {
-            SharedString::new(format!("{} ({})", version, git_rev))
+            SharedString::new(format!("{version} \u{b7} {git_rev}"))
         } else {
             version.into()
         };
-        let version_icon = if version == "Dev" {
+        let version_icon = if release.is_none() {
             PandoraIcon::GitBranch
         } else {
             PandoraIcon::Rocket
@@ -202,7 +203,14 @@ impl Render for SettingsRoot {
             .child(Input::new(&self.search_state).prefix(PandoraIcon::Search).w_full())
             .children(self.render_sidebar_items(cx))
             .child(div().flex_1())
-            .child(h_flex().text_sm().gap_2().child(version_icon.clone()).child(version_string.clone()));
+            .child(
+                h_flex()
+                    .text_xs()
+                    .gap_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(version_icon.clone())
+                    .child(version_string.clone()),
+            );
 
         let left_content = if let Some(selected_page) = self.settings.selected_page {
             vec![(self.settings.pages[selected_page].title)().into_any_element()]
@@ -552,6 +560,17 @@ enum SettingItemWidget {
     Backend(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
     Any(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
     FullWidth(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
+}
+
+/// Dims a setting while the switch it depends on is off, so it reads as not in use.
+fn dependent(widget: SettingItemWidget, active: fn(&BackendConfig) -> bool) -> SettingItemWidget {
+    let SettingItemWidget::Backend(render) = widget else {
+        return widget;
+    };
+    SettingItemWidget::Backend(Rc::new(move |backend, window, cx| {
+        let element = render(backend, window, cx);
+        div().opacity(if active(backend) { 1.0 } else { 0.4 }).child(element).into_any_element()
+    }))
 }
 
 struct SettingItem {
