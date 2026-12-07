@@ -284,6 +284,12 @@ impl SidebarItem for SidebarMenuItem {
                             .bg(cx.theme().tokens.sidebar_accent)
                             .text_color(cx.theme().sidebar_accent_foreground)
                     })
+                    .when(is_active && crate::bevel::enabled(cx), |this| {
+                        this.relative().bg(crate::bevel::raised_face(cx)).child(crate::bevel::overlay(
+                            crate::bevel::Bevel::Raised,
+                            crate::bevel::BAND_SM,
+                        ))
+                    })
                     .when_some(self.icon.clone(), |this, icon| this.child(icon))
                     .when(is_collapsed, |this| {
                         this.justify_center().when(is_active, |this| {

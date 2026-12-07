@@ -50,6 +50,15 @@ impl LauncherRoot {
 
 static RENDER_CUSTOM_TITLEBAR: AtomicBool = AtomicBool::new(true);
 
+/// The window frame's bevel, painted over the window's edges when Aurora draws its own title bar and the window is
+/// neither maximized nor fullscreen (UI_DESIGN.md, `BEVEL_FRAME`).
+pub(crate) fn window_frame(window: &Window) -> impl IntoElement {
+    use crate::aurora_ui::{bevel, tokens::BEVEL_FRAME};
+
+    let framed = should_render_custom_titlebar() && !window.is_maximized() && !window.is_fullscreen();
+    div().absolute().top_0().left_0().size_full().when(framed, |this| this.child(bevel::overlay(bevel::Bevel::Raised, BEVEL_FRAME)))
+}
+
 pub(crate) fn should_render_custom_titlebar() -> bool {
     RENDER_CUSTOM_TITLEBAR.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -84,7 +93,9 @@ impl Render for LauncherRoot {
 
         v_flex()
             .size_full()
+            .relative()
             .child(self.ui.clone())
+            .child(window_frame(window))
             .children(sheet_layer)
             .children(dialog_layer)
             .children(notification_layer)

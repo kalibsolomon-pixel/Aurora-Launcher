@@ -3,8 +3,8 @@
 //! corner diagonals. Components paint it when [`crate::Theme::bevel`] is on.
 
 use gpui::{
-    AnyElement, App, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled, Window, canvas, div,
-    hsla, point, px,
+    AnyElement, App, Background, BoxShadow, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled,
+    Window, canvas, div, hsla, linear_color_stop, linear_gradient, point, px,
 };
 
 use crate::ActiveTheme;
@@ -15,6 +15,14 @@ pub const BAND_SM: Pixels = px(2.0);
 pub const BAND_MD: Pixels = px(3.0);
 /// A bevel never takes more than this share of an element's shorter side, so small controls keep a flat face.
 pub const MAX_SHARE: f32 = 0.22;
+
+/// Width of the scrollbar gutter: one 12 px padding step, so a scrollbar sits inside a container's padding instead
+/// of over its content.
+pub const SCROLLBAR_GUTTER: Pixels = px(12.0);
+/// Resting scrollbar thumb, centred in the gutter.
+pub const SCROLLBAR_THUMB: Pixels = px(4.0);
+/// Hovered or dragged scrollbar thumb, centred in the gutter.
+pub const SCROLLBAR_THUMB_ACTIVE: Pixels = px(6.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bevel {
@@ -39,6 +47,25 @@ impl Bevel {
 /// Whether the active theme draws bevels.
 pub fn enabled(cx: &App) -> bool {
     cx.theme().bevel
+}
+
+/// The face of a raised panel or selected item: a vertical gradient with the lighter tone on top.
+pub fn raised_face(cx: &App) -> Background {
+    let theme = cx.theme();
+    let (top, bottom) =
+        if theme.is_dark() { (theme.secondary_hover, theme.secondary) } else { (theme.secondary, theme.secondary_hover) };
+    linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0))
+}
+
+/// The soft shadow raised panels cast down and to the right.
+pub fn drop_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.45),
+        offset: point(px(3.0), px(4.0)),
+        blur_radius: px(7.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
 }
 
 /// An overlay that paints the bevel over its parent's edges. The parent must be `relative()`; add the overlay as the

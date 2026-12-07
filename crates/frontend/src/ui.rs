@@ -69,7 +69,7 @@ impl PageType {
                 if installing_for.is_some() {
                     t::instance::content::install::from_modrinth().into()
                 } else {
-                    t::modrinth::name().into()
+                    modrinth_label().into()
                 }
             },
             PageType::Curseforge { installing_for } => {
@@ -491,11 +491,11 @@ impl Render for LauncherUI {
             ("Minecraft", &[
                 (show_quickplay_page, t::quickplay::title(), PandoraIcon::Rocket, PageType::Quickplay),
                 (true, t::instance::title(), PandoraIcon::Box, PageType::Instances),
-                (show_skins, t::skins::title(), PandoraIcon::FaceSlightlySmiling, PageType::Skins),
             ]),
             (t::instance::content::title(), &[
-                (true, t::modrinth::name(), PandoraIcon::CircleCheck, PageType::Modrinth { installing_for: None }),
+                (true, modrinth_label(), PandoraIcon::Compass, PageType::Modrinth { installing_for: None }),
                 (schema::curseforge::curseforge_enabled(), t::curseforge::name(), PandoraIcon::Anvil, PageType::Curseforge { installing_for: None }),
+                (show_skins, t::skins::title(), PandoraIcon::FaceSlightlySmiling, PageType::Skins),
             ]),
             (t::instance::sync::files(), &[
                 (true, t::import::label(), PandoraIcon::Download, PageType::Import),
@@ -964,4 +964,9 @@ pub fn instance_icon(instance: &InstanceEntry, size: Pixels, cx: &mut App) -> An
             .into_any_element()
     };
     crate::aurora_ui::components::raised(icon)
+}
+
+/// The Modrinth browser is "Discover" while it is the only content source, and "Modrinth" beside CurseForge.
+fn modrinth_label() -> &'static str {
+    if schema::curseforge::curseforge_enabled() { t::modrinth::name() } else { t::aurora::discover() }
 }

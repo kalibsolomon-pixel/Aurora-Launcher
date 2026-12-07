@@ -12,6 +12,7 @@ use gpui_component::{
 };
 
 use crate::{
+    aurora_ui::{components::{self, ActionKind, action_button}, tokens::*},
     entity::{DataEntities, instance::InstanceEntry}, icon::PandoraIcon, interface_config::InterfaceConfig, png_render_cache, root,
 };
 
@@ -24,6 +25,8 @@ pub struct InstanceQuickplaySubpage {
     server_list: Entity<ListState<ServersListDelegate>>,
     worlds_serial: AtomicOptionSerial,
     servers_serial: AtomicOptionSerial,
+    /// Which list the Quick play card shows.
+    showing_servers: bool,
 }
 
 impl InstanceQuickplaySubpage {
@@ -105,6 +108,7 @@ impl InstanceQuickplaySubpage {
             server_list,
             worlds_serial: AtomicOptionSerial::default(),
             servers_serial: AtomicOptionSerial::default(),
+            showing_servers: false,
         }
     }
 }
@@ -128,65 +132,125 @@ impl Render for InstanceQuickplaySubpage {
                 .send_with_serial(MessageToBackend::RequestLoadServers { id: instance_id }, &self.servers_serial);
         }
 
-        use crate::aurora_ui::{components, tokens::*};
-
-        let total_playtime = format_playtime(playtime.total_secs);
-        let current_session = if playtime.current_session_secs > 0 {
-            format_playtime(playtime.current_session_secs)
-        } else {
-            t::instance::current_session::not_running().into()
-        };
+        let muted = theme.muted_foreground;
         let last_played: SharedString = match playtime.last_played_unix_ms {
             Some(unix_ms) => format_last_played(unix_ms),
             None => t::aurora::never_played().into(),
         };
-        let muted = theme.muted_foreground;
-        let stat = |label: &'static str, value: SharedString| {
-            v_flex()
-                .flex_1()
-                .gap(SPACE_1)
-                .child(div().text_sm().text_color(muted).child(label))
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(value))
+        let sessions: SharedString = match playtime.session_count {
+            1 => t::aurora::one_session().into(),
+            count => t::aurora::sessions(&count.to_string()).into(),
         };
+        let summary: SharedString = if playtime.current_session_secs > 0 {
+            format!("{} \u{b7} {}", t::aurora::playing_now(), format_playtime(playtime.current_session_secs)).into()
+        } else {
+            format!("{sessions} \u{b7} {} {}", t::aurora::last_played().to_lowercase(), last_played.to_lowercase()).into()
+        };
+        let week_secs: u64 = playtime.last_7_days_secs.iter().sum();
 
         let playtime_card = components::card(cx)
             .flex()
             .flex_col()
+            .flex_1()
+            .min_w_0()
             .gap(SPACE_2)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
             .child(h_flex()
-                .gap(SPACE_3)
-                .child(stat(t::instance::total_playtime(), total_playtime))
-                .child(stat(t::instance::current_session(), current_session.into()))
-                .child(stat(t::aurora::last_played(), last_played)));
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
+                .child(div().text_color(muted).child(PandoraIcon::Clock)))
+            .child(div().text_2xl().font_weight(FontWeight::BOLD).child(format_playtime(playtime.total_secs)))
+            .child(div().text_sm().text_color(muted).truncate().child(summary))
+            .child(h_flex()
+                .pt(SPACE_2)
+                .text_sm()
+                .text_color(muted)
+                .child(div().flex_1().child(t::aurora::last_7_days()))
+                .child(format_playtime(week_secs)))
+            .child(playtime_chart(&playtime.last_7_days_secs, cx));
 
-        let list_card = |title: &'static str, list: AnyElement| {
-            components::card(cx)
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(SPACE_2)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(components::well(cx).flex().flex_col().flex_1().min_h_0().text_sm().child(list))
+        let showing_servers = self.showing_servers;
+        let list_tabs = components::tab_strip(cx)
+            .child(components::tab("show-worlds", t::instance::worlds(), !showing_servers, cx)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.showing_servers = false;
+                    cx.notify();
+                })))
+            .child(components::tab("show-servers", t::instance::servers(), showing_servers, cx)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.showing_servers = true;
+                    cx.notify();
+                })));
+        let list = if showing_servers {
+            List::new(&self.server_list).search_placeholder(t::common::search()).into_any_element()
+        } else {
+            List::new(&self.world_list).search_placeholder(t::common::search()).into_any_element()
         };
 
-        v_flex()
+        let quick_play_card = components::card(cx)
+            .flex()
+            .flex_col()
+            .flex_grow(1.6)
+            .flex_basis(relative(0.0))
+            .min_w_0()
+            .h_full()
+            .gap(SPACE_2)
+            .child(h_flex()
+                .gap(SPACE_2)
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
+                .child(list_tabs))
+            .child(components::well(cx).flex().flex_col().flex_1().min_h_0().child(list));
+
+        h_flex()
             .size_full()
+            .items_start()
             .gap(SPACE_3)
             .child(playtime_card)
-            .child(h_flex()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .gap(SPACE_3)
-                .child(list_card(t::instance::worlds(), List::new(&self.world_list)
-                    .search_placeholder(t::common::search())
-                    .into_any_element()))
-                .child(list_card(t::instance::servers(), List::new(&self.server_list)
-                    .search_placeholder(t::common::search())
-                    .into_any_element())))
+            .child(quick_play_card)
     }
+}
+
+/// The last seven days as bars in a sunken chart, oldest on the left. A day without play has no bar, so an empty
+/// day never looks like a short session.
+fn playtime_chart(days: &[u64; 7], cx: &App) -> impl IntoElement {
+    let busiest = days.iter().copied().max().unwrap_or(0).max(1);
+    let today = chrono::Utc::now().date_naive();
+    let bars = days.iter().enumerate().map(|(index, secs)| {
+        let date = today - chrono::Duration::days((days.len() - 1 - index) as i64);
+        let label: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(*secs)).into();
+        let share = *secs as f32 / busiest as f32;
+        div()
+            .id(("playtime-day", index))
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+            .when(*secs > 0, |this| this.child(components::accent_face(cx).w_full().h(relative(share.max(0.04)))))
+    });
+    components::well(cx).flex().flex_row().items_end().gap(SPACE_1).p(SPACE_1).h(CHART_HEIGHT).children(bars)
+}
+
+/// One Quick play row: icon, name over a detail line, then the row's actions, above a groove.
+fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<AnyElement>) -> Div {
+    h_flex()
+        .relative()
+        .w_full()
+        .gap(SPACE_2)
+        .px(SPACE_2)
+        .py(SPACE_2)
+        .child(components::raised(icon.size(ICON_ROW).flex_none()))
+        .child(v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+            .child(detail))
+        .children(actions)
+        .child(components::groove().absolute().bottom_0().left_0())
+}
+
+/// The theme-color Play or Join button of a Quick play row.
+fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
+    action_button(id, ActionKind::Primary, CONTROL_SM, cx).text_sm().child(PandoraIcon::Play).child(label)
 }
 
 /// "Today", "Yesterday", "3 days ago" or the date, from a Unix time in milliseconds.
@@ -264,41 +328,32 @@ impl ListDelegate for WorldsListDelegate {
             gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into())))
         };
 
-        let description = v_flex().child(SharedString::from(summary.title.clone())).child(
-            div()
-                .text_color(Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.5,
-                    a: 1.0,
-                })
-                .child(SharedString::from(summary.subtitle.clone())),
-        );
-
         let id = self.id;
         let name = self.name.clone();
         let data = self.data.clone();
         let target = summary.level_path.file_name().unwrap().to_owned();
-        let item = ListItem::new(ix).p_1().child(
-            h_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .child(Button::new(ix).primary().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
-                            root::start_instance(
-                                id,
-                                name.clone(),
-                                Some(QuickPlayLaunch::Singleplayer(target.clone())),
-                                &data,
-                                window,
-                                cx,
-                            );
-                        }))
-                        .px_2(),
-                )
-                .child(icon.size_16().min_w_16().min_h_16())
-                .child(description),
-        );
+        let play = quick_action(("play-world", ix.row), t::aurora::play_world(), cx)
+            .on_click(move |_, window, cx| {
+                root::start_instance(
+                    id,
+                    name.clone(),
+                    Some(QuickPlayLaunch::Singleplayer(target.clone())),
+                    &data,
+                    window,
+                    cx,
+                );
+            });
+        let detail = div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .truncate()
+            .child(SharedString::from(summary.subtitle.clone()));
+        let item = ListItem::new(ix).p_0().child(quick_row(
+            icon,
+            SharedString::from(summary.title.clone()),
+            detail.into_any_element(),
+            vec![play.into_any_element()],
+        ));
 
         Some(item)
     }
@@ -366,72 +421,47 @@ impl ListDelegate for ServersListDelegate {
             gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into())))
         };
 
-        let ip_text: SharedString = if hide_server_addresses {
-            "".into()
-        } else {
-            format!("({})", summary.ip).into()
-        };
+        // Address, players and ping on one line; the MOTD stays out of the compact row.
         let theme = cx.theme();
-        let description = v_flex()
-            .min_w_0()
-            .w(px(542.0))
-            .max_w(px(542.0))
-            .gap_2()
-            .line_height(rems(1.0))
-            .overflow_x_hidden()
-            .child(h_flex()
-                .gap_2()
-                .child(SharedString::from(summary.name.clone()))
-                .child(div()
-                    .flex_1()
-                    .text_color(theme.muted_foreground)
-                    .child(ip_text))
-                .when_some(summary.status.as_ref(), |this, status| {
-                    if let Some(players) = &status.players {
-                        this.child(div()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{}/{}", players.online, players.max)))
-                    } else {
-                        this.child(div()
-                            .text_color(theme.muted_foreground)
-                            .child("???"))
-                    }
-                })
-                .when_some(summary.ping.as_ref(), |this, ping| {
-                    let millis = ping.as_millis();
-
-                    let color = if millis < 25 {
-                        theme.success
-                    } else if millis < 175 {
-                        theme.warning.mix_oklab(theme.success, (millis-25) as f32 / 150.0)
-                    } else if millis < 575 {
-                        theme.danger.mix_oklab(theme.warning, (millis-175) as f32 / 400.0)
-                    } else {
-                        theme.danger
-                    };
-
-                    this.child(div().text_color(color).child(format!("{}ms", millis)))
-                })
-                .when(summary.status.is_none() && summary.pinging, |this| {
-                    this.child(t::instance::quickplay::pinging())
-                })
-            )
-            .when_some(summary.status.as_ref(), |this, status| {
-                this.child(div()
-                    .whitespace_nowrap()
-                    .line_clamp(2)
-                    .h(rems(2.0))
-                    .text_2xl()
-                    .font_family("Minecraft Default")
-                    .child(crate::component::create_styled_text(&status.description, false)))
-            })
-            .when(summary.status.is_none() && !summary.pinging, |this| {
-                this.child(div()
-                    .whitespace_nowrap()
-                    .text_color(theme.danger)
-                    .h(rems(2.0))
-                    .child(t::instance::quickplay::unable_to_get_status()))
+        let mut facts: Vec<AnyElement> = Vec::new();
+        if !hide_server_addresses {
+            facts.push(div().truncate().child(SharedString::from(summary.ip.to_string())).into_any_element());
+        }
+        if let Some(players) = summary.status.as_ref().and_then(|status| status.players.as_ref()) {
+            facts.push(h_flex()
+                .flex_none()
+                .gap(SPACE_1)
+                .child(div().size(SPACE_2).bg(theme.success))
+                .child(t::aurora::online(&players.online.to_string()))
+                .into_any_element());
+        }
+        if let Some(ping) = summary.ping.as_ref() {
+            let millis = ping.as_millis();
+            let color = if millis < 25 {
+                theme.success
+            } else if millis < 175 {
+                theme.warning.mix_oklab(theme.success, (millis-25) as f32 / 150.0)
+            } else if millis < 575 {
+                theme.danger.mix_oklab(theme.warning, (millis-175) as f32 / 400.0)
+            } else {
+                theme.danger
+            };
+            facts.push(div().flex_none().text_color(color).child(format!("{millis} ms")).into_any_element());
+        }
+        if summary.status.is_none() {
+            facts.push(if summary.pinging {
+                div().flex_none().child(t::instance::quickplay::pinging()).into_any_element()
+            } else {
+                div().flex_none().text_color(theme.danger).child(t::instance::quickplay::unable_to_get_status()).into_any_element()
             });
+        }
+        let mut detail = h_flex().min_w_0().gap(SPACE_1).text_sm().text_color(theme.muted_foreground);
+        for (index, fact) in facts.into_iter().enumerate() {
+            if index > 0 {
+                detail = detail.child(div().flex_none().child("\u{b7}"));
+            }
+            detail = detail.child(fact);
+        }
 
         let id = self.id;
         let name = self.name.clone();
@@ -440,6 +470,7 @@ impl ListDelegate for ServersListDelegate {
         let row_index = ix.row;
 
         let move_up = Button::new(("server-up", row_index))
+            .ghost()
             .compact()
             .small()
             .icon(PandoraIcon::ArrowUp)
@@ -453,6 +484,7 @@ impl ListDelegate for ServersListDelegate {
             }));
 
         let move_down = Button::new(("server-down", row_index))
+            .ghost()
             .compact()
             .small()
             .icon(PandoraIcon::ArrowDown)
@@ -465,34 +497,24 @@ impl ListDelegate for ServersListDelegate {
                 delegate.reorder_servers(row_index, row_index + 1, cx);
             }));
 
-        let item = ListItem::new(ix)
-            .p_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .child(Button::new(ix).primary().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
-                                root::start_instance(
-                                    id,
-                                    name.clone(),
-                                    Some(QuickPlayLaunch::Multiplayer(target.clone())),
-                                    &data,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .px_2(),
-                    )
-                    .child(icon.size_16().min_w_16().min_h_16())
-                    .child(description)
-                    .child(v_flex()
-                        .gap_1()
-                        .child(move_up)
-                        .child(move_down)
-                        .px_2(),
-                    ),
-            );
+        let join = quick_action(("join-server", row_index), t::aurora::join(), cx)
+            .on_click(move |_, window, cx| {
+                root::start_instance(
+                    id,
+                    name.clone(),
+                    Some(QuickPlayLaunch::Multiplayer(target.clone())),
+                    &data,
+                    window,
+                    cx,
+                );
+            });
+
+        let item = ListItem::new(ix).p_0().child(quick_row(
+            icon,
+            SharedString::from(summary.name.clone()),
+            detail.into_any_element(),
+            vec![move_up.into_any_element(), move_down.into_any_element(), join.into_any_element()],
+        ));
 
         Some(item)
     }

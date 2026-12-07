@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet, hash::{DefaultHasher, Hash, Hasher}, io::Read, path::Path, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}
+    collections::{BTreeMap, HashSet}, hash::{DefaultHasher, Hash, Hasher}, io::Read, path::Path, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}
 };
 
 use anyhow::Context;
@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use ustr::Ustr;
 
-use crate::{BackendState, BackendStateFileWatching, WatchTarget, fs::{FolderChanges, IoOrSerializationError}, id_slab::{GetId, Id}, launcher_import, mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager}, persistent::Persistent, server_list_pinger::{PingResult, ServerListPinger}};
+use crate::{BackendState, BackendStateFileWatching, WatchTarget, fs::{FolderChanges, IoOrSerializationError}, id_slab::{GetId, Id}, launcher_import, mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager}, persistent::Persistent, playtime_history, server_list_pinger::{PingResult, ServerListPinger}};
 
 #[derive(Debug)]
 pub struct Instance {
@@ -37,6 +37,7 @@ pub struct Instance {
     pub processes: Vec<PandoraProcess>,
     pub closing_processes: Vec<(PandoraProcess, Instant)>,
     session_started_at: Option<Instant>,
+    session_started_unix_ms: Option<i64>,
 
     pub worlds_state: BridgeDataLoadState,
     dirty_worlds: FolderChanges,
@@ -60,6 +61,9 @@ pub struct InstanceStats {
     pub session_count: u64,
     #[serde(default)]
     pub last_played_unix_ms: Option<i64>,
+    /// Seconds played per UTC day (days since the Unix epoch); see `playtime_history`.
+    #[serde(default)]
+    pub daily_playtime_secs: BTreeMap<u64, u64>,
 }
 
 #[derive(Debug)]
@@ -791,6 +795,7 @@ impl Instance {
             processes: Vec::new(),
             closing_processes: Vec::new(),
             session_started_at: None,
+            session_started_unix_ms: None,
 
             worlds_state: BridgeDataLoadState::default(),
             dirty_worlds: FolderChanges::all_dirty(),
@@ -899,6 +904,7 @@ impl Instance {
 
             self.session_started_at = Some(Instant::now());
             let now = unix_time_ms_now();
+            self.session_started_unix_ms = now;
             self.stats.modify(|stats| {
                 stats.session_count = stats.session_count.saturating_add(1);
                 stats.last_played_unix_ms = now;
@@ -909,8 +915,13 @@ impl Instance {
             };
 
             let elapsed = started_at.elapsed().as_secs();
+            let started_unix_ms = self.session_started_unix_ms.take();
             self.stats.modify(|stats| {
                 stats.total_playtime_secs = stats.total_playtime_secs.saturating_add(elapsed);
+                if let Some(start) = started_unix_ms.and_then(|ms| u64::try_from(ms / 1000).ok()) {
+                    playtime_history::add(&mut stats.daily_playtime_secs, start, elapsed);
+                    playtime_history::prune(&mut stats.daily_playtime_secs, playtime_history::day_of(start + elapsed));
+                }
             });
         }
     }
@@ -921,10 +932,19 @@ impl Instance {
             .map(|started_at| started_at.elapsed().as_secs())
             .unwrap_or(0);
 
+        // The running session counts toward the chart as it is played, not only once it ends.
+        let mut daily = stats.daily_playtime_secs;
+        let now_secs = unix_time_ms_now().and_then(|ms| u64::try_from(ms / 1000).ok()).unwrap_or(0);
+        if let Some(start) = self.session_started_unix_ms.and_then(|ms| u64::try_from(ms / 1000).ok()) {
+            playtime_history::add(&mut daily, start, current_session_secs);
+        }
+
         InstancePlaytime {
             total_secs: stats.total_playtime_secs.saturating_add(current_session_secs),
             current_session_secs,
             last_played_unix_ms: stats.last_played_unix_ms,
+            session_count: stats.session_count,
+            last_7_days_secs: playtime_history::last_days(&daily, playtime_history::day_of(now_secs)),
         }
     }
 

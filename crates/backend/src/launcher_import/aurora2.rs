@@ -21,7 +21,7 @@ use schema::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{BackendState, account::BackendAccount, instance::InstanceStats};
+use crate::{BackendState, account::BackendAccount, instance::InstanceStats, playtime_history};
 
 /// Registry schemas this importer understands; 2.8.x writes 6.
 const SUPPORTED_SCHEMAS: std::ops::RangeInclusive<u32> = 4..=6;
@@ -155,6 +155,9 @@ struct Session {
 #[serde(rename_all = "camelCase")]
 struct DayTotal {
     instance: String,
+    /// The UTC day (days since the Unix epoch) the archived time belongs to.
+    #[serde(default)]
+    day: Option<u64>,
     duration_ms: u64,
 }
 
@@ -395,10 +398,24 @@ fn stats(history: &GameplayHistory, id: &str) -> InstanceStats {
     let archived: u64 = history.archive.iter().filter(|day| day.instance == id).map(|day| day.duration_ms).sum();
     let played: u64 = sessions.iter().map(|session| session.duration_ms).sum::<u64>() + archived;
     let last_played = sessions.iter().map(|session| session.ended_at.unwrap_or(session.started_at)).max();
+
+    // 2.x buckets by UTC day too, so its history carries over as is; the next session prunes old days.
+    let mut daily_playtime_secs = std::collections::BTreeMap::new();
+    for day in history.archive.iter().filter(|day| day.instance == id) {
+        if let Some(index) = day.day {
+            *daily_playtime_secs.entry(index).or_default() += day.duration_ms / 1000;
+        }
+    }
+    for session in &sessions {
+        playtime_history::add(&mut daily_playtime_secs, session.started_at, session.duration_ms / 1000);
+    }
+    daily_playtime_secs.retain(|_, secs| *secs > 0);
+
     InstanceStats {
         total_playtime_secs: played / 1000,
         session_count: sessions.len() as u64,
         last_played_unix_ms: last_played.map(|seconds| seconds.saturating_mul(1000) as i64),
+        daily_playtime_secs,
     }
 }
 
@@ -464,6 +481,7 @@ mod tests {
         assert_eq!(stats.total_playtime_secs, 100);
         assert_eq!(stats.session_count, 2);
         assert_eq!(stats.last_played_unix_ms, Some(200_000));
+        assert_eq!(stats.daily_playtime_secs, std::collections::BTreeMap::from([(0, 90), (1, 9)]));
         assert_eq!(super::stats(&history, "missing"), InstanceStats::default());
     }
 

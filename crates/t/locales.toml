@@ -5205,3 +5205,23 @@ en = "Base theme, fonts, sidebar and window behaviour"
 en = "Show"
 [aurora.hide_advanced]
 en = "Hide"
+[aurora.managed_badge]
+en = "Managed"
+[aurora.sessions]
+en = "${count: &str} sessions"
+[aurora.one_session]
+en = "1 session"
+[aurora.last_7_days]
+en = "Last 7 days"
+[aurora.playing_now]
+en = "Playing now"
+[aurora.quick_play]
+en = "Quick play"
+[aurora.join]
+en = "Join"
+[aurora.online]
+en = "${count: &str} online"
+[aurora.discover]
+en = "Discover"
+[aurora.play_world]
+en = "Play"

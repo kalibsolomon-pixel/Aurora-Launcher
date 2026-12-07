@@ -14,7 +14,7 @@ use ustr::Ustr;
 use strum::IntoEnumIterator;
 
 use crate::{
-    aurora_ui::{components, tokens::{ICON_HERO, SPACE_1, SPACE_2, SPACE_3}},
+    aurora_ui::{components, tokens::{ICON_HERO, SCROLLBAR_GUTTER, SPACE_1, SPACE_2, SPACE_3}},
     component::error_alert::ErrorAlert, entity::{
         DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, ui, format_downloads
@@ -484,16 +484,13 @@ impl ModrinthSearchPage {
             .map(|index| {
                 let Some(hit) = self.hits.get(index) else {
                     if let Some(search_error) = self.search_error.clone() {
-                        return div()
-                            .pl_3()
-                            .pt_3()
-                            .child(ErrorAlert::new(t::instance::content::requesting_from_error("Modrinth").into(), search_error));
+                        return list_row().child(ErrorAlert::new(
+                            t::instance::content::requesting_from_error("Modrinth").into(),
+                            search_error,
+                        ));
                     } else {
                         should_load_more = true;
-                        return div()
-                            .pl_3()
-                            .pt_3()
-                            .child(Skeleton::new().w_full().h(px(28.0 * 4.0)).rounded_lg());
+                        return list_row().child(Skeleton::new().w_full().h(RESULT_HEIGHT));
                     }
                 };
 
@@ -613,13 +610,13 @@ impl ModrinthSearchPage {
                     .flex_row()
                     .items_center()
                     .gap(SPACE_3)
-                    .h_32()
-                    .size_full()
+                    .w_full()
+                    .h(RESULT_HEIGHT)
                     .child(components::raised(image.size(ICON_HERO).min_w(ICON_HERO).min_h(ICON_HERO)))
                     .child(
                         v_flex()
                             .id(("open-project", index))
-                            .h(px(104.0))
+                            .h_full()
                             .flex_grow(1.0)
                             .gap(SPACE_1)
                             .overflow_hidden()
@@ -659,7 +656,7 @@ impl ModrinthSearchPage {
                     )
                     .child(v_flex().items_end().child(downloads).child(install_button));
 
-                div().pl(SPACE_3).pt(SPACE_3).child(item)
+                list_row().child(item)
             })
             .collect();
 
@@ -803,6 +800,17 @@ impl PrimaryAction {
     }
 }
 
+/// A result card's outer height: two text lines, the tag row and the card's padding.
+const RESULT_HEIGHT: Pixels = px(128.0);
+/// Half of the `SPACE_3` gap between result cards. Each row carries half above and half below, and the list is
+/// inset by the same half, so cards are `SPACE_3` apart and `SPACE_3` from the well's edges.
+const ROW_GAP_HALF: Pixels = px(6.0);
+
+/// One row of the results list: inset from the well's left edge, with half a gap above and below.
+fn list_row() -> Div {
+    div().pl(SPACE_3).py(ROW_GAP_HALF)
+}
+
 impl Page for ModrinthSearchPage {
     fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
@@ -824,9 +832,11 @@ impl Render for ModrinthSearchPage {
             content_states.observe_all();
         }
 
+        // Rows clip half a gap inside the well, so scrolled cards never run into its bevel.
         let list = h_flex()
             .image_cache(self.image_cache.clone())
             .size_full()
+            .py(ROW_GAP_HALF)
             .overflow_y_hidden()
             .child(
                 uniform_list(
@@ -838,11 +848,7 @@ impl Render for ModrinthSearchPage {
                 .track_scroll(&scroll_handle),
             )
             .child(
-                div()
-                    .w(SPACE_3)
-                    .h_full()
-                    .py(SPACE_3)
-                    .child(Scrollbar::vertical(&scroll_handle)),
+                div().w(SCROLLBAR_GUTTER).flex_none().h_full().child(Scrollbar::vertical(&scroll_handle).viewport_from_layout()),
             );
 
         let mut top_bar = h_flex()

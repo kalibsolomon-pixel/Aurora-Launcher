@@ -8,7 +8,7 @@ use schema::{
     instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
 
-use crate::{component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 mod general;
 mod appearance;
@@ -162,7 +162,7 @@ impl SettingsRoot {
 }
 
 impl Render for SettingsRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let version = option_env!("PANDORA_RELEASE_VERSION").unwrap_or("Dev");
         let version_string = if let Some(git_rev) = option_env!("GIT_REVISION") {
             SharedString::new(format!("{} ({})", version, git_rev))
@@ -200,7 +200,11 @@ impl Render for SettingsRoot {
             })
             .child(self.render_page(cx));
 
-        ResizePanel::new(&self.sidebar_state, sidebar, content)
+        div()
+            .size_full()
+            .relative()
+            .child(ResizePanel::new(&self.sidebar_state, sidebar, content))
+            .when(self.use_custom_titlebar, |this| this.child(crate::root::window_frame(window)))
     }
 }
 
@@ -217,8 +221,9 @@ impl SettingsRoot {
 
             let mut page_element = h_flex()
                 .id(("page_item", page_ix))
-                .px_2()
-                .py_px()
+                .relative()
+                .px(SPACE_2)
+                .py(SPACE_1)
                 .w_full()
                 .justify_between()
                 .rounded(cx.theme().radius)
@@ -234,9 +239,11 @@ impl SettingsRoot {
                 }));
 
             if self.settings.selected_page == Some(page_ix) {
+                // The selected page is raised, like the selected item in the main sidebar.
                 page_element = page_element.font_medium()
-                    .bg(cx.theme().sidebar_accent)
-                    .text_color(cx.theme().sidebar_accent_foreground);
+                    .bg(bevel::raised_face(cx))
+                    .text_color(cx.theme().sidebar_accent_foreground)
+                    .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM));
             } else {
                 page_element = page_element.hover(|this| {
                     this.bg(cx.theme().sidebar_accent.opacity(0.8))
@@ -260,8 +267,8 @@ impl SettingsRoot {
 
                     let mut group_element = div()
                         .id(("group_item", page_ix * 100 + group_ix))
-                        .px_2()
-                        .py_px()
+                        .px(SPACE_2)
+                        .py(SPACE_1)
                         .w_full()
                         .rounded(cx.theme().radius)
                         .text_sm()
@@ -447,13 +454,11 @@ impl SettingsRoot {
                     item_elements.push(item_element);
                 }
 
-                let items = v_flex()
+                let items = components::card(cx)
+                    .flex()
+                    .flex_col()
                     .w_full()
-                    .p_3()
-                    .gap_3()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius_lg)
+                    .gap(SPACE_3)
                     .line_height(rems(1.0))
                     .when(has_backend_missing, |this| {
                         this.child(h_flex().gap_1().child(t::settings::loading()).child(Spinner::new()))
@@ -465,6 +470,7 @@ impl SettingsRoot {
                         .size_full()
                         .px_3()
                         .py_1p5()
+                        .gap(SPACE_2)
                         .child(div()
                             .text_color(cx.theme().muted_foreground)
                             .when(selected_group == Some(group_ix), Styled::underline)

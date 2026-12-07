@@ -2,7 +2,7 @@ use crate::{
     highlighter::HighlightTheme, list::ListSettings, notification::NotificationSettings,
     scroll::ScrollbarMode, sheet::SheetSettings,
 };
-use gpui::{App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance, px};
+use gpui::{App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance, prelude::FluentBuilder as _, px};
 pub use gpui_base::{
     ColorTokens, RadiusTokens, SemanticThemeTokens, ShadowTokens, SpacingTokens, TextStyleToken,
     TypographyTokens,
@@ -166,6 +166,23 @@ impl DerefMut for Theme {
 
 impl Global for Theme {}
 
+/// Aurora's scrollbar: no track stripe, and a square thumb centred in a gutter one padding step wide, so it never
+/// covers the content beside it (Aurora addition).
+fn bevelled_scrollbar(styles: gpui_base::ScrollbarStyles) -> gpui_base::ScrollbarStyles {
+    use crate::bevel::{SCROLLBAR_GUTTER, SCROLLBAR_THUMB, SCROLLBAR_THUMB_ACTIVE};
+
+    let clear = gpui::transparent_black();
+    let rest_inset = (SCROLLBAR_GUTTER - SCROLLBAR_THUMB) / 2.0;
+    let active_inset = (SCROLLBAR_GUTTER - SCROLLBAR_THUMB_ACTIVE) / 2.0;
+    styles
+        .track(|style| style.bg(clear).border_color(clear).width(SCROLLBAR_GUTTER))
+        .track_hover(|style| style.bg(clear).border_color(clear))
+        .track_active(|style| style.bg(clear).border_color(clear))
+        .thumb(|style| style.width(SCROLLBAR_THUMB).inset(rest_inset))
+        .thumb_hover(|style| style.width(SCROLLBAR_THUMB_ACTIVE).inset(active_inset))
+        .thumb_active(|style| style.width(SCROLLBAR_THUMB_ACTIVE).inset(active_inset))
+}
+
 impl Theme {
     /// Returns the global theme reference
     #[inline(always)]
@@ -280,7 +297,8 @@ impl Theme {
                             style
                                 .bg(self.tokens.scrollbar_thumb_hover)
                                 .radius(self.radius)
-                        }),
+                        })
+                        .when(self.bevel, |styles| bevelled_scrollbar(styles)),
                 ),
             resizable: gpui_base::ResizableTheme {
                 handle: self.border,

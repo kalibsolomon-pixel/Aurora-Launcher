@@ -135,13 +135,15 @@ Owner decision (2026-12-07): concept C2, specified in `UI_DESIGN.md`.
 
 Done on `next`: design tokens and themes, gem-facet bevels in Aurora's
 gpui-component (buttons, inputs, selects, switches, checkboxes, menus, popovers,
-dialogs, notifications), the sidebar, the instance page (header, tabs,
-Overview, Mods), Customization, content rows, the Instances grid, Discover,
-Skins, Import, Syncing and the Quickplay page. Primary actions use the theme
-color.
+dialogs, notifications, group boxes, sidebar menus, scrollbars), the window
+frame bevel, the sidebar, the instance page (header with Aurora and Ephemera
+chips, tabs in mockup order, Overview with the Playtime chart and Quick play
+card, Mods), the Settings window, Customization, content rows, the Instances
+grid, Discover, Skins, Import, Syncing and the Quickplay page. Primary actions
+use the theme color. Per-day playtime history is recorded, and the 2.x importer
+carries 2.x's daily history over.
 
-Not yet done: the window frame bevel, tooltips, the weekly playtime chart
-(needs per-day history), the Aurora logo artwork, and aligning library input
+Not yet done: tooltips, the Aurora logo artwork, and aligning library input
 padding with the token grid.
 
 ### 5. Release

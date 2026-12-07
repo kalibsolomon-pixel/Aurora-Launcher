@@ -28,6 +28,9 @@ pub const FIELD_SM: Pixels = px(120.0);
 pub const ICON_ROW: Pixels = px(28.0);
 /// Content icon beside two lines of text (mods, resource packs, shaders).
 pub const ICON_LIST: Pixels = px(40.0);
+/// Height of the playtime chart.
+pub const CHART_HEIGHT: Pixels = px(64.0);
+
 /// Instance icon in a page header.
 pub const ICON_HERO: Pixels = px(56.0);
 
@@ -40,3 +43,7 @@ pub const BEVEL_FRAME: Pixels = px(6.0);
 
 /// The groove between rows: a dark line over a light line.
 pub const GROOVE: Pixels = px(2.0);
+
+/// Width of a scrollbar, equal to `SPACE_3` so it sits inside a page's or well's padding (shared with
+/// gpui-component).
+pub const SCROLLBAR_GUTTER: Pixels = gpui_component::bevel::SCROLLBAR_GUTTER;

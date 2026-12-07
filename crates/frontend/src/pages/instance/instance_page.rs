@@ -122,6 +122,8 @@ impl InstancePage {
         use crate::aurora_ui::{components::{self, ActionKind, action_button}, tokens::*};
 
         let entry = self.instance.read(cx).clone();
+        // The Aurora and Ephemera chips need the mods list, so load it even when the Mods tab is closed.
+        entry.content_states.observe(ContentFolder::Mods);
         let configuration = &entry.configuration;
         let loader = match configuration.preferred_loader_version {
             Some(version) => format!("{} {version}", configuration.loader.pretty_name()),
@@ -218,13 +220,13 @@ impl Render for InstancePage {
 
         let mut tabs = vec![
             (t::aurora::overview(), InstanceSubpageType::Quickplay),
-            (t::instance::logs::title(), InstanceSubpageType::Logs),
             (t::instance::content::mods(), InstanceSubpageType::Mods),
             (t::instance::content::resourcepacks(), InstanceSubpageType::ResourcePacks),
         ];
         if show_shader_tab {
             tabs.push((t::instance::content::shaders(), InstanceSubpageType::Shaders));
         }
+        tabs.push((t::instance::logs::title(), InstanceSubpageType::Logs));
         tabs.push((t::settings::title(), InstanceSubpageType::Settings));
         if show_live_game_output {
             tabs.push((t::instance::live_game_output(), InstanceSubpageType::LiveGameOutput));

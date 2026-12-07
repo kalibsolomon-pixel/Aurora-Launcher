@@ -49,6 +49,9 @@ pub struct InstancePlaytime {
     pub total_secs: u64,
     pub current_session_secs: u64,
     pub last_played_unix_ms: Option<i64>,
+    pub session_count: u64,
+    /// Seconds played on each of the last seven UTC days, oldest first, ending today.
+    pub last_7_days_secs: [u64; 7],
 }
 
 #[derive(Debug, Clone)]

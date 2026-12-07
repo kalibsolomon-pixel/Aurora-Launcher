@@ -129,11 +129,16 @@ impl GroupBoxVariants for GroupBox {
 
 impl RenderOnce for GroupBox {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let bevel = crate::bevel::enabled(cx);
         let (bg, border, has_paddings): (Option<Background>, _, _) = match self.variant {
             GroupBoxVariant::Normal => (None, None, false),
+            GroupBoxVariant::Fill | GroupBoxVariant::Outline if bevel => {
+                (Some(crate::bevel::raised_face(cx)), None, true)
+            }
             GroupBoxVariant::Fill => (Some(cx.theme().tokens.group_box.into()), None, true),
             GroupBoxVariant::Outline => (None, Some(cx.theme().border), true),
         };
+        let raised = bevel && has_paddings;
 
         v_flex()
             .id(self.id.unwrap_or("group-box".into()))
@@ -158,8 +163,12 @@ impl RenderOnce for GroupBox {
                     .when(has_paddings, |this| this.p_4())
                     .gap_4()
                     .rounded(cx.theme().radius)
+                    .when(raised, |this| this.relative().shadow(crate::bevel::drop_shadow()))
                     .refine_style(&self.content_style)
-                    .children(self.children),
+                    .children(self.children)
+                    .when(raised, |this| {
+                        this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD))
+                    }),
             )
     }
 }

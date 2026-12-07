@@ -32,6 +32,12 @@ Rules:
   with `SPACE_2` vertical padding.
 - Controls in one row are `SPACE_2` apart and vertically centred.
 - Text and controls align on the card's padding edge; nothing is nudged by eye.
+- A scrollbar takes a `SCROLLBAR_GUTTER` (12 px, one `SPACE_3`) beside the
+  content and never covers it: no track stripe, a 4 px square thumb centred in
+  the gutter (6 px while hovered or dragged).
+- Scrolling content clips inside its well's bevel, never on it. A list of
+  cards splits the `SPACE_3` gap between them, half above and half below each
+  card, and insets the list by the same half.
 
 ## Sizes
 
@@ -43,6 +49,8 @@ Rules:
 | `ICON_ROW` | 28 | Instance icon in a sidebar or single-line row |
 | `ICON_LIST` | 40 | Content icon beside two lines of text (mods, resource packs, shaders) |
 | `ICON_HERO` | 56 | Instance icon in a page header |
+| `CHART_HEIGHT` | 64 | The playtime chart |
+| `SCROLLBAR_GUTTER` | 12 | A scrollbar beside scrolling content |
 | `SIDEBAR_WIDTH` | 176 | Default sidebar width |
 
 ## Bevel
@@ -61,7 +69,7 @@ trapezoid facets with crisp creases on the corner diagonals.
 | --- | --- | --- |
 | `BEVEL_SM` | 2 | Controls up to `CONTROL_MD`, list icons, chips, swatches |
 | `BEVEL_MD` | 3 | Cards, primary buttons, header icons |
-| `BEVEL_FRAME` | 6 | The window frame |
+| `BEVEL_FRAME` | 6 | The window frame (custom title bar, not maximized or fullscreen) |
 
 - Raised: cards, buttons, the selected tab and sidebar item, toggle knobs,
   icons.
@@ -94,12 +102,22 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
 - **Sidebar:** logo and name, Discover, Skins, Import, then an Instances
   section listing every instance (selected one raised), account and settings
   pinned to the bottom.
-- **Instance overview (home):** header card with icon, name, version chips and
-  the Play button; inset tab strip (Overview, Mods, Resource packs, Shaders,
-  Worlds, Logs, Settings); a Playtime card (total, sessions, last played) and a
-  Quick play card listing worlds and servers with Play and Join.
-- **Mods:** one card containing a toolbar (inset search, Check updates, Add)
-  and grooved rows with icon, name, managed badge, update action and toggle.
+- **Sidebar labels:** the Modrinth browser is **Discover** while it is the only
+  content source (CurseForge stays hidden until Aurora has its own key).
+- **Instance overview (home):** header card with icon, name, version chips
+  (Minecraft, loader, and the installed Aurora Client and Ephemera in the theme
+  color) and the Play button; inset tab strip (Overview, Mods, Resource packs,
+  Shaders when enabled, Logs, Settings). Below, a Playtime card (total,
+  sessions, last played, and the last seven days as bars) beside a wider Quick
+  play card with a Worlds | Servers strip, a search field and compact grooved
+  rows: icon, name over one detail line (world mode and date; server address,
+  players and ping), then Play or Join. Server rows keep their reorder arrows.
+- **Mods:** one card: title, then Check updates and Add from Modrinth on the
+  right; an inset well with search, sort and Enabled first; grooved rows with
+  icon, name, Managed badge for Aurora Client and Ephemera, "version · authors",
+  then the update action, delete and the toggle.
+- **Settings window:** the selected page is raised like the main sidebar's
+  selected item, and every group is a raised card.
 - Widgets are not customizable; playtime and quick play are built in.
 
 ## Implementation notes
@@ -113,6 +131,8 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   colors everywhere. Aurora owns gpui-component in `third_party/gpui-component`,
   so those controls can be bevelled at the source.
 
-Pandora keeps total playtime only. The weekly bar chart in the mockup needs
-per-day history, which is a later addition; until then the Playtime card shows
-totals.
+Playtime history is kept per UTC day (days since the Unix epoch), the same
+buckets Aurora 2.x used, so imported 2.x history and new sessions share one
+calendar. A session crossing midnight is split between its days, the running
+session counts toward today, and a year of days is kept. A day without play
+shows no bar, so it never looks like a short session.

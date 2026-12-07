@@ -1,9 +1,9 @@
 //! Aurora surfaces built only from tokens, so every screen gets the same spacing, padding and bevel.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Stateful, Styled, div, hsla, linear_color_stop, linear_gradient,
-    point, prelude::FluentBuilder, px, white,
+    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Stateful, Styled, div, hsla, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder, white,
 };
 use gpui_component::{ActiveTheme, h_flex};
 
@@ -13,27 +13,14 @@ use super::{
     tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, CONTROL_MD, GROOVE, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
 };
 
-/// The soft shadow raised cards and primary buttons cast down and to the right.
+/// The soft shadow raised cards and primary buttons cast down and to the right (shared with gpui-component).
 pub fn drop_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.45),
-        offset: point(px(3.0), px(4.0)),
-        blur_radius: px(7.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    bevel::drop_shadow()
 }
 
-/// Top and bottom of a raised face's vertical gradient; the lighter tone is always on top.
-fn face_colors(cx: &App) -> (Hsla, Hsla) {
-    let theme = cx.theme();
-    if theme.is_dark() { (theme.secondary_hover, theme.secondary) } else { (theme.secondary, theme.secondary_hover) }
-}
-
-/// A raised face with the Aurora vertical gradient, without padding or bevel.
+/// A raised face with the Aurora vertical gradient, without padding or bevel (shared with gpui-component).
 pub fn raised_face(cx: &App) -> Div {
-    let (top, bottom) = face_colors(cx);
-    div().bg(linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0)))
+    div().bg(bevel::raised_face(cx))
 }
 
 /// The theme-color face of primary controls: the color lifted toward white at the top.

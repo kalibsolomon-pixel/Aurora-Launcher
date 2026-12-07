@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use schema::{content::{ContentInstallReason, ContentSource}, curseforge::CurseforgeClassId, loader::Loader, modrinth::ModrinthProjectType};
 use ustr::Ustr;
 
-use crate::{component::{content_list::ContentListDelegate, named_dropdown::{NamedDropdown, NamedDropdownItem}}, entity::{DataEntities, instance::{ContentStates, InstanceEntry}}, interface_config::{InstanceContentSortKey, InterfaceConfig, PreferredAddContentSource}, root, ui::PageType};
+use crate::{component::{content_list::ContentListDelegate, named_dropdown::{NamedDropdown, NamedDropdownItem}}, entity::{DataEntities, instance::{ContentStates, InstanceEntry}}, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig, PreferredAddContentSource}, root, ui::PageType};
 
 pub struct InstanceContentSubpage {
     content_type: ContentType,
@@ -304,8 +304,31 @@ impl Render for InstanceContentSubpage {
         let self_entity = cx.entity();
         let header = h_flex()
             .gap(SPACE_2)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
-            .child(Button::new("update_check").label(t::instance::content::update::check::label(false)).primary().compact().small().on_click({
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
+            .when(!self.needs_update_check && self.update_count > 0, |this| {
+                this.child(Button::new("update_all")
+                    .label(match self.content_type {
+                        ContentType::Mods => t::instance::content::update_all_mods(self.update_count),
+                        ContentType::ResourcePacks => t::instance::content::update_all_resourcepacks(self.update_count),
+                        ContentType::Shaders => t::instance::content::update_all_shaders(self.update_count),
+                    })
+                    .primary()
+                    .compact()
+                    .small()
+                    .on_click({
+                        cx.listener(move |page, _, window, cx| {
+                            if let Some(content) = page.content.read(cx).clone() {
+                                for summary in content.iter() {
+                                    if summary.update.can_update(page.instance_loader, page.instance_version.as_str()) {
+                                        crate::root::update_single_mod(page.instance, summary.id, summary.filename_hash, &page.updating, &page.backend_handle, window, cx);
+                                    }
+                                }
+                                page.content_list.update(cx, |_, cx| cx.notify());
+                            }
+                        })
+                    }))
+            })
+            .child(Button::new("update_check").label(t::instance::content::update::check::label(false)).icon(PandoraIcon::RefreshCcw).compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let instance_id = self.instance;
                 move |_, window, cx| {
@@ -344,30 +367,7 @@ impl Render for InstanceContentSubpage {
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_file));
 
                     this.item(mr).when(schema::curseforge::curseforge_enabled(), |this| this.item(cf)).item(file)
-                }))
-            .when(!self.needs_update_check && self.update_count > 0, |this| {
-                this.child(Button::new("update_all")
-                    .label(match self.content_type {
-                        ContentType::Mods => t::instance::content::update_all_mods(self.update_count),
-                        ContentType::ResourcePacks => t::instance::content::update_all_resourcepacks(self.update_count),
-                        ContentType::Shaders => t::instance::content::update_all_shaders(self.update_count),
-                    })
-                    .primary()
-                    .compact()
-                    .small()
-                    .on_click({
-                        cx.listener(move |page, _, window, cx| {
-                            if let Some(content) = page.content.read(cx).clone() {
-                                for summary in content.iter() {
-                                    if summary.update.can_update(page.instance_loader, page.instance_version.as_str()) {
-                                        crate::root::update_single_mod(page.instance, summary.id, summary.filename_hash, &page.updating, &page.backend_handle, window, cx);
-                                    }
-                                }
-                                page.content_list.update(cx, |_, cx| cx.notify());
-                            }
-                        })
-                    }))
-            });
+                }));
 
         let filter_bar_controls = h_flex()
             .cursor_default()

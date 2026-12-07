@@ -130,10 +130,12 @@ impl ContentListDelegate {
             gpui::img(ImageSource::Resource(Resource::Embedded("images/default_mod.png".into())))
         };
 
+        let managed = matches!(summary.content_summary.id.as_deref(), Some("aurora" | "ephemera"));
         let (desc1, desc2) = create_descriptions(summary.content_summary.name.clone(),
             summary.content_summary.version_str.clone(), summary.content_summary.authors.clone(),
             summary.content_summary.rich_description.clone(),
-            !summary.enabled, summary.filename.clone(), cx.theme().muted_foreground);
+            !summary.enabled, summary.filename.clone(), cx.theme().muted_foreground,
+            managed.then(|| components::chip(t::aurora::managed_badge(), true, cx)));
 
         let id = self.id;
         let content_id = summary.id;
@@ -215,7 +217,7 @@ impl ContentListDelegate {
                     )
                 } else if summary.content_source == ContentSource::Manual {
                     Some(
-                        Button::new(("update", element_id)).warning().icon(PandoraIcon::FileQuestionMark)
+                        Button::new(("update", element_id)).ghost().icon(PandoraIcon::FileQuestionMark)
                             .tooltip(t::instance::content::change_version::installed_manually())
                     )
                 } else {
@@ -352,10 +354,9 @@ impl ContentListDelegate {
                         });
                     }
                 }))
-            })
-            .px(SPACE_2);
+            });
 
-        let controls = if let Some(expand_index) = expand_index {
+        let expander = expand_index.map(|expand_index| {
             let expand_icon = if self.expanded.load(Ordering::Relaxed) == expand_index {
                 PandoraIcon::ArrowDown
             } else {
@@ -374,20 +375,15 @@ impl ContentListDelegate {
                 }
             });
 
-            v_flex()
-                .items_center()
-                .gap(SPACE_1)
-                .child(toggle_control)
-                .child(expand_control).into_any_element()
-        } else {
-            toggle_control.into_any_element()
-        };
+            expand_control
+        });
 
         let mut item_content = h_flex()
             .relative()
             .gap(SPACE_2)
-            .py(SPACE_1)
-            .child(controls)
+            .py(SPACE_2)
+            .pl(SPACE_2)
+            .when_some(expander, |this, expander| this.child(expander))
             .child(components::raised(icon.size(ICON_LIST).min_w(ICON_LIST).min_h(ICON_LIST).grayscale(!summary.enabled)))
             .when(!summary.enabled, |this| this.line_through())
             .line_height(rems(1.2))
@@ -405,7 +401,8 @@ impl ContentListDelegate {
             right_buttons.push(update_button.into_any_element());
         }
         right_buttons.push(delete_button.into_any_element());
-        item_content = item_content.child(h_flex().absolute().right(SPACE_3).gap(SPACE_2).children(right_buttons));
+        right_buttons.push(toggle_control.into_any_element());
+        item_content = item_content.child(h_flex().absolute().right(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
 
         ListItem::new(("item", element_id)).px(SPACE_1).child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
             cx.stop_propagation();
@@ -507,7 +504,7 @@ impl ContentListDelegate {
 
         let (desc1, desc2) = create_descriptions(summary.name.clone(),
             summary.version_str.clone(), summary.authors.clone(), summary.rich_description.clone(),
-            !visually_enabled, child.path.clone(), cx.theme().muted_foreground);
+            !visually_enabled, child.path.clone(), cx.theme().muted_foreground, None);
 
         let mut item_content = h_flex()
             .gap(SPACE_2)
@@ -900,7 +897,9 @@ impl ListDelegate for ContentListDelegate {
     }
 }
 
-fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, grayscale: bool, filename: Arc<str>, secondary: Hsla) -> (Div, Option<Div>) {
+/// The text beside a content icon: the name (with an optional badge) over "version, authors". Content without a
+/// name shows its file name, and resource packs without authors show their rich description instead.
+fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, grayscale: bool, filename: Arc<str>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
     if name.is_none() && authors.is_empty() {
         if let Some(rich_description) = rich_description {
             let styled_text = super::create_styled_text(&*rich_description, grayscale);
@@ -925,20 +924,19 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         return (description1, None);
     }
 
+    let detail = if authors.is_empty() { version.to_string() } else { format!("{version} \u{b7} {authors}") };
     let description1 = v_flex()
-        .min_w_1_5()
+        .min_w_0()
+        .flex_1()
         .whitespace_nowrap()
         .overflow_x_hidden()
-        .child(SharedString::from(name.clone().unwrap_or(filename.clone())))
-        .child(div().text_color(secondary).child(SharedString::from(version)));
+        .child(
+            h_flex()
+                .gap(SPACE_2)
+                .child(SharedString::from(name.unwrap_or(filename)))
+                .when_some(badge, |this, badge| this.child(badge)),
+        )
+        .child(div().text_color(secondary).text_ellipsis().child(detail));
 
-    let mut description2 = v_flex()
-        .text_color(secondary)
-        .child(SharedString::from(authors));
-
-    if name.is_some() {
-        description2 = description2.child(SharedString::from(filename));
-    }
-
-    (description1, Some(description2))
+    (description1, None)
 }
