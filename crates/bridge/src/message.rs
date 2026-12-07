@@ -459,6 +459,27 @@ pub enum MessageToBackend {
         location: LauncherShortcutLocation,
         channel: tokio::sync::oneshot::Sender<Result<Arc<str>, Arc<str>>>,
     },
+    /// Inspects disk usage across instances, shared game files, caches, and managed Java runtimes.
+    GetStorageOverview {
+        channel: tokio::sync::oneshot::Sender<StorageOverview>,
+    },
+    /// Safely prunes selected reconstructable caches or managed Java runtimes (never touches user content).
+    PruneStorage {
+        options: StoragePruneOptions,
+        channel: tokio::sync::oneshot::Sender<Result<StoragePruneReport, Arc<str>>>,
+    },
+    /// Runs a read-only health and integrity inspection on an instance (corrupt mod JARs, stale temp files, config).
+    InspectInstanceRecovery {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Result<InstanceRecoveryReport, Arc<str>>>,
+    },
+    /// Safely resets reconstructable metadata/temp/corrupt shared cache files for an instance without touching user data.
+    RunInstanceRecovery {
+        id: InstanceID,
+        reset_metadata: bool,
+        clean_corrupt_shared_files: bool,
+        channel: tokio::sync::oneshot::Sender<Result<RecoveryCleanupReport, Arc<str>>>,
+    },
     ImportFromOtherLauncher {
         launcher: OtherLauncher,
         import_job: ImportFromOtherLauncherJob,
@@ -895,4 +916,66 @@ pub struct WorldBackupSummary {
     pub created_at_ms: u64,
     pub size_bytes: u64,
     pub label: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceStorageEntry {
+    pub name: Arc<str>,
+    pub total_bytes: u64,
+    pub mods_bytes: u64,
+    pub saves_bytes: u64,
+    pub backups_bytes: u64,
+    pub logs_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeStorageEntry {
+    pub name: Arc<str>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageOverview {
+    pub total_bytes: u64,
+    pub instances_bytes: u64,
+    pub shared_game_bytes: u64,
+    pub runtimes_bytes: u64,
+    pub metadata_cache_bytes: u64,
+    pub aurora_jar_cache_bytes: u64,
+    pub temp_bytes: u64,
+    pub other_bytes: u64,
+    pub instances: Vec<InstanceStorageEntry>,
+    pub runtimes: Vec<RuntimeStorageEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoragePruneOptions {
+    pub prune_temp: bool,
+    pub prune_metadata_cache: bool,
+    pub prune_aurora_jar_cache: bool,
+    pub remove_runtimes: Vec<Arc<str>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoragePruneReport {
+    pub reclaimed_bytes: u64,
+    pub removed_files: usize,
+    pub removed_runtimes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceRecoveryReport {
+    pub instance_name: Arc<str>,
+    pub total_bytes: u64,
+    pub corrupt_mod_jars: Vec<Arc<str>>,
+    pub stale_temp_entries: usize,
+    pub warnings: Vec<Arc<str>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryCleanupReport {
+    pub removed_temp_entries: usize,
+    pub removed_corrupt_cache_files: usize,
+    pub cleared_metadata_cache: bool,
+    pub reclaimed_bytes: u64,
 }

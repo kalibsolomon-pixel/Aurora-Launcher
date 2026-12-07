@@ -34,6 +34,7 @@ mod readiness;
 mod server_list_pinger;
 mod shortcut;
 mod skin_manager;
+mod storage;
 mod syncing;
 mod update;
 mod world_backups;

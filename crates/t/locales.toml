@@ -5683,3 +5683,53 @@ en = "Desktop shortcut"
 en = "Start Menu shortcut"
 [aurora.shortcut_created]
 en = "Launcher shortcut created."
+[aurora.storage_title]
+en = "Storage"
+[aurora.storage_overview]
+en = "Storage overview"
+[aurora.storage_overview_desc]
+en = "Inspect launcher disk usage and clean reconstructable caches. Worlds, mods, configs, and backups are never deleted."
+[aurora.storage_total]
+en = "Total launcher data"
+[aurora.storage_instances]
+en = "Instances"
+[aurora.storage_shared_game]
+en = "Shared game files"
+[aurora.storage_runtimes]
+en = "Managed Java runtimes"
+[aurora.storage_metadata_cache]
+en = "Metadata cache"
+[aurora.storage_aurora_cache]
+en = "Aurora JAR cache"
+[aurora.storage_temp]
+en = "Temporary files"
+[aurora.storage_clean_temp]
+en = "Clean temp"
+[aurora.storage_clear_metadata]
+en = "Clear metadata"
+[aurora.storage_prune_aurora]
+en = "Prune Aurora cache"
+[aurora.storage_remove_runtime]
+en = "Remove"
+[aurora.storage_no_runtimes]
+en = "No managed Java runtimes installed."
+[aurora.storage_reclaimed_toast]
+en = "Freed ${size: &str}."
+[aurora.storage_nothing_to_clean]
+en = "Already clean — nothing needed to be removed."
+[aurora.recovery_section]
+en = "Install recovery"
+[aurora.recovery_help]
+en = "Checks mod JAR integrity, stale temporary files, and repairs corrupt shared game caches without touching worlds, mods, or config."
+[aurora.recovery_inspect]
+en = "Check health"
+[aurora.recovery_repair]
+en = "Repair cache & metadata"
+[aurora.recovery_healthy]
+en = "No problems detected (${size: &str} on disk)."
+[aurora.recovery_corrupt_mods]
+en = "Unreadable or truncated mod JARs: ${names: &str}"
+[aurora.recovery_stale_temp]
+en = "${count: &str} stale temporary recovery file(s) can be cleaned."
+[aurora.recovery_done_toast]
+en = "Recovery finished: freed ${size: &str}. Next Play will re-verify game files."

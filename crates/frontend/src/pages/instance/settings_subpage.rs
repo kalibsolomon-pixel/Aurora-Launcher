@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use bridge::{
     handle::BackendHandle,
     instance::{ContentFolder, InstanceID},
-    message::{AuroraInstanceStatus, AuroraProduct, EmbeddedOrRaw, MessageToBackend},
+    message::{AuroraInstanceStatus, AuroraProduct, EmbeddedOrRaw, InstanceRecoveryReport, MessageToBackend},
     meta::MetadataRequest,
 };
 use gpui::{prelude::*, *};
@@ -89,6 +89,9 @@ pub struct InstanceSettingsSubpage {
     _select_file_task: Task<()>,
     aurora_status: Option<AuroraInstanceStatus>,
     _aurora_status_task: Task<()>,
+    recovery_report: Option<InstanceRecoveryReport>,
+    recovery_busy: bool,
+    _recovery_task: Task<()>,
 }
 
 impl InstanceSettingsSubpage {
@@ -313,6 +316,9 @@ impl InstanceSettingsSubpage {
             _select_file_task: Task::ready(()),
             aurora_status: None,
             _aurora_status_task: Task::ready(()),
+            recovery_report: None,
+            recovery_busy: false,
+            _recovery_task: Task::ready(()),
         };
         page.update_minecraft_versions(window, cx);
         page.update_loader_versions(window, cx);
@@ -630,6 +636,162 @@ impl InstanceSettingsSubpage {
                 cx.notify();
             });
         });
+    }
+
+    fn inspect_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recovery_busy {
+            return;
+        }
+        self.recovery_busy = true;
+        cx.notify();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::InspectInstanceRecovery {
+            id: self.instance_id,
+            channel: tx,
+        });
+        self._recovery_task = cx.spawn_in(window, async move |this, cx| {
+            let received = rx.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.recovery_busy = false;
+                match received {
+                    Ok(Ok(report)) => this.recovery_report = Some(report),
+                    Ok(Err(err)) => {
+                        let note: Notification =
+                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
+                        window.push_notification(note.autohide(true), cx);
+                    },
+                    Err(_) => {},
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn run_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recovery_busy {
+            return;
+        }
+        self.recovery_busy = true;
+        cx.notify();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::RunInstanceRecovery {
+            id: self.instance_id,
+            reset_metadata: true,
+            clean_corrupt_shared_files: true,
+            channel: tx,
+        });
+        self._recovery_task = cx.spawn_in(window, async move |this, cx| {
+            let received = rx.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.recovery_busy = false;
+                match received {
+                    Ok(Ok(report)) => {
+                        let size_str = if report.reclaimed_bytes < 1024 {
+                            format!("{} B", report.reclaimed_bytes)
+                        } else if report.reclaimed_bytes < 1024 * 1024 {
+                            format!("{:.1} KiB", report.reclaimed_bytes as f64 / 1024.0)
+                        } else {
+                            format!("{:.2} MiB", report.reclaimed_bytes as f64 / (1024.0 * 1024.0))
+                        };
+                        let note: Notification = (
+                            NotificationType::Success,
+                            SharedString::from(t::aurora::recovery_done_toast(&size_str)),
+                        )
+                            .into();
+                        window.push_notification(note.autohide(true), cx);
+                        this.inspect_recovery(window, cx);
+                    },
+                    Ok(Err(err)) => {
+                        let note: Notification =
+                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
+                        window.push_notification(note.autohide(true), cx);
+                        cx.notify();
+                    },
+                    Err(_) => cx.notify(),
+                }
+            });
+        });
+    }
+
+    fn render_recovery_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::aurora_ui::{components, tokens::{SPACE_1, SPACE_2}};
+
+        let muted = cx.theme().muted_foreground;
+        let warning = cx.theme().warning;
+        let busy = self.recovery_busy;
+
+        let mut content = v_flex()
+            .gap(SPACE_2)
+            .child(div().text_xs().text_color(muted).child(t::aurora::recovery_help()))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(SPACE_2)
+                    .child(
+                        Button::new("recovery_inspect")
+                            .small()
+                            .compact()
+                            .icon(PandoraIcon::RefreshCcw)
+                            .label(t::aurora::recovery_inspect())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.inspect_recovery(window, cx))),
+                    )
+                    .child(
+                        Button::new("recovery_repair")
+                            .small()
+                            .compact()
+                            .primary()
+                            .label(t::aurora::recovery_repair())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.run_recovery(window, cx))),
+                    ),
+            );
+
+        if let Some(report) = &self.recovery_report {
+            let size_str = if report.total_bytes < 1024 * 1024 {
+                format!("{:.1} KiB", report.total_bytes as f64 / 1024.0)
+            } else if report.total_bytes < 1024 * 1024 * 1024 {
+                format!("{:.2} MiB", report.total_bytes as f64 / (1024.0 * 1024.0))
+            } else {
+                format!("{:.2} GiB", report.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+            };
+            let has_issues = !report.corrupt_mod_jars.is_empty()
+                || report.stale_temp_entries > 0
+                || !report.warnings.is_empty();
+            let mut box_el = components::well(cx).flex().flex_col().p(SPACE_2).gap(SPACE_1);
+            if !has_issues {
+                box_el = box_el.child(div().text_xs().child(t::aurora::recovery_healthy(&size_str)));
+            } else {
+                if !report.corrupt_mod_jars.is_empty() {
+                    let names = report
+                        .corrupt_mod_jars
+                        .iter()
+                        .map(|s| s.as_ref())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    box_el = box_el.child(
+                        div()
+                            .text_xs()
+                            .text_color(warning)
+                            .child(t::aurora::recovery_corrupt_mods(&names)),
+                    );
+                }
+                if report.stale_temp_entries > 0 {
+                    box_el = box_el.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t::aurora::recovery_stale_temp(&report.stale_temp_entries.to_string())),
+                    );
+                }
+                for w in &report.warnings {
+                    box_el = box_el.child(div().text_xs().text_color(warning).child(w.to_string()));
+                }
+            }
+            content = content.child(box_el);
+        }
+
+        crate::labelled(t::aurora::recovery_section(), content)
     }
 
     fn render_aurora_mods(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1561,6 +1723,7 @@ impl Render for InstanceSettingsSubpage {
                     }
                 })
             )
+            .child(self.render_recovery_section(cx))
             .child(Button::new("delete").label(t::instance::delete()).icon(PandoraIcon::Trash2).overflow_x_hidden().danger().on_click({
                 let instance = self.instance.clone();
                 let backend_handle = self.backend_handle.clone();

@@ -172,7 +172,7 @@ lacks. Work proceeds roughly in this order:
    labels, crash folder); skin favourites, rename and preview controls; a full
    HSV accent picker, a manual launcher update check and launcher shortcuts.
    (Done.)
-10. Storage manager and install recovery.
+10. Storage manager and install recovery. (Done.)
 11. Discord Rich Presence, reimplemented from scratch.
 
 Done so far:
@@ -280,6 +280,19 @@ Done so far:
     `backend/shortcut.rs`): full HSV accent picker (Hue/Saturation/Brightness
     sliders synced with `#RRGGBB` and presets), manual launcher update check, and
     Desktop / Start Menu Aurora Launcher shortcuts.
+- Storage manager and install recovery: `crates/backend/src/storage.rs` inspects
+  launcher disk usage across instances, shared game files, managed Java
+  runtimes, metadata cache, Aurora JAR cache, and temporary files without
+  following symlinks or touching user data. Settings → Storage
+  (`crates/frontend/src/settings/storage.rs`) shows the full breakdown and lets
+  users clean temporary files, clear metadata cache, prune unreferenced Aurora
+  JAR cache objects, and remove managed Java runtimes while all instances are
+  stopped. Instance Settings → Install recovery
+  (`crates/frontend/src/pages/instance/settings_subpage.rs`) adds a read-only
+  health check (corrupt/truncated mod JARs, stale recovery temp files, custom
+  Java, bisect/rollback manifests) and a one-click cache & metadata repair that
+  cleans stale staging files, resets metadata, and removes only SHA-1-mismatched
+  asset objects and corrupt library JARs so the next Play re-verifies cleanly.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

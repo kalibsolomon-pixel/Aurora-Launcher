@@ -14,6 +14,7 @@ mod general;
 mod appearance;
 mod network;
 mod java;
+mod storage;
 
 struct SettingsRoot {
     settings: Settings,
@@ -815,6 +816,7 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
             appearance::create_page(data, window, cx),
             java::create_page(),
             network::create_page(),
+            storage::create_page(data, window, cx),
         ].into_boxed_slice(),
         selected_page: Some(0),
         selected_group: None,

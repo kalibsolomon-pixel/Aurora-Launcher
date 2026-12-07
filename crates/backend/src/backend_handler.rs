@@ -1892,6 +1892,30 @@ impl BackendState {
                     _ = channel.send(result);
                 });
             },
+            MessageToBackend::GetStorageOverview { channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.get_storage_overview());
+                });
+            },
+            MessageToBackend::PruneStorage { options, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.prune_storage(options));
+                });
+            },
+            MessageToBackend::InspectInstanceRecovery { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.inspect_instance_recovery(id));
+                });
+            },
+            MessageToBackend::RunInstanceRecovery { id, reset_metadata, clean_corrupt_shared_files, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.run_instance_recovery(id, reset_metadata, clean_corrupt_shared_files));
+                });
+            },
             MessageToBackend::ImportFromOtherLauncher { launcher, import_job, modal_action } => {
                 crate::launcher_import::import_from_other_launcher(self, launcher, import_job, modal_action).await;
             },
