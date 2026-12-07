@@ -5443,3 +5443,7 @@ en = "Open settings"
 en = "Open worlds"
 [aurora.readiness_play_offline]
 en = "Play offline"
+[aurora.account_offline_badge]
+en = "Offline"
+[aurora.account_reauthenticate]
+en = "Sign in / refresh Microsoft session"

@@ -5,6 +5,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, WindowExt, button::{Button, ButtonVariant, ButtonVariants}, dialog::DialogTitle, notification::Notification, v_flex
 };
+use parking_lot::Mutex;
 
 use crate::{component::{
     error_alert::ErrorAlert,
@@ -78,6 +79,7 @@ pub fn show_notification_with_note(
 struct ModalRoot {
     focus: FocusHandle,
     should_move: Arc<AtomicBool>,
+    opened_visit_url: Arc<Mutex<Option<Arc<str>>>>,
     modal_action: ModalAction,
     title: SharedString,
     error_title: SharedString,
@@ -142,6 +144,13 @@ impl ModalRoot {
             if let Some(visit_url) = visit_url {
                 let message = SharedString::new(Arc::clone(&visit_url.message));
                 let url = Arc::clone(&visit_url.url);
+                if visit_url.auto_open {
+                    let mut opened = self.opened_visit_url.lock();
+                    if opened.as_ref() != Some(&url) {
+                        *opened = Some(Arc::clone(&url));
+                        cx.open_url(&url);
+                    }
+                }
                 progress_entries.push(div().p_3().child(Button::new("visit").icon(PandoraIcon::Globe).label(message).on_click(
                     move |_, _, cx| {
                         cx.open_url(&url);
@@ -441,6 +450,7 @@ pub fn show_modal(
         cx.new(|_| ModalRoot {
             focus,
             should_move: Arc::new(AtomicBool::new(false)),
+            opened_visit_url: Arc::new(Mutex::new(None)),
             modal_action,
             title,
             error_title,

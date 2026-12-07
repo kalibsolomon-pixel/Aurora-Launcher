@@ -646,7 +646,7 @@ impl BackendState {
             }
             last_auth_stage = Some(stage);
 
-            match credentials.stage() {
+            match stage_with_data {
                 auth::credentials::AuthStageWithData::Initial => {
                     log::debug!("Auth Flow: Initial");
 
@@ -654,17 +654,19 @@ impl BackendState {
                         return Err(LoginError::NeedsUserInteraction);
                     };
 
-                    let pending = authenticator.create_authorization();
+                    let callback_server = serve_redirect::CallbackServer::bind().await?;
+                    let pending = authenticator.create_authorization(&callback_server.redirect_uri());
                     modal_action.set_visit_url(ModalActionVisitUrl {
-                        message: "Login with Microsoft".into(),
+                        message: "Open Microsoft sign-in in browser".into(),
                         url: pending.url.as_str().into(),
                         prevent_auto_finish: false,
+                        auto_open: true,
                     });
                     self.send.send(MessageToFrontend::Refresh);
 
-                    log::debug!("Starting serve_redirect server");
+                    log::debug!("Waiting for Microsoft redirect callback");
                     let finished = tokio::select! {
-                        finished = serve_redirect::start_server(pending) => finished?,
+                        finished = callback_server.wait_for_authorization(pending) => finished?,
                         _ = modal_action.request_cancel.cancelled() => {
                             return Err(LoginError::CancelledByUser);
                         }
@@ -688,7 +690,10 @@ impl BackendState {
                     match authenticator.refresh_msa(&refresh, &credentials.msa_refresh_force_client_id).await {
                         Ok(Some(msa_tokens)) => {
                             credentials.msa_access = Some(msa_tokens.access);
-                            credentials.msa_refresh = msa_tokens.refresh;
+                            if let Some(new_refresh) = msa_tokens.refresh {
+                                credentials.msa_refresh = Some(new_refresh);
+                            }
+                            credentials.msa_refresh_force_client_id = None;
                         },
                         Ok(None) => {
                             if !allow_backwards {
@@ -735,7 +740,7 @@ impl BackendState {
                             credentials.xsts = Some(xsts);
                         },
                         Err(error) => {
-                            if !allow_backwards || error.is_connection_error() {
+                            if !allow_backwards || error.is_connection_error() || error.is_account_condition() {
                                 return Err(error.into());
                             }
                             if !matches!(error, XboxAuthenticateError::NonOkHttpStatus(StatusCode::UNAUTHORIZED)) {
@@ -775,7 +780,7 @@ impl BackendState {
                             return Ok((profile, access_token));
                         },
                         Err(error) => {
-                            if !allow_backwards || error.is_connection_error() {
+                            if !allow_backwards || error.is_connection_error() || error.is_account_condition() {
                                 return Err(error.into());
                             }
                             if !matches!(error, XboxAuthenticateError::NonOkHttpStatus(StatusCode::UNAUTHORIZED)) {
@@ -1606,16 +1611,24 @@ pub enum LoginError {
     LoginStageErrorBackwards,
     #[error("Login stage error: Didn't change")]
     LoginStageErrorDidntChange,
-    #[error("Process authorization error: {0}")]
+    #[error("{0}")]
     ProcessAuthorizationError(#[from] ProcessAuthorizationError),
-    #[error("Microsoft authorization error: {0}")]
+    #[error("{0}")]
     MsaAuthorizationError(#[from] MsaAuthorizationError),
-    #[error("XboxLive authentication error: {0}")]
+    #[error("{0}")]
     XboxAuthenticateError(#[from] XboxAuthenticateError),
     #[error("Needs user interaction")]
     NeedsUserInteraction,
     #[error("Cancelled by user")]
     CancelledByUser,
+}
+
+impl LoginError {
+    /// Only delete persisted credentials when Microsoft explicitly rejects/revokes the grant.
+    /// Transient network errors, timeouts, and Xbox/Mojang outages must never wipe a valid refresh token.
+    pub fn should_clear_stored_credentials(&self) -> bool {
+        matches!(self, Self::MsaAuthorizationError(err) if err.is_invalid_grant())
+    }
 }
 
 pub struct PrelaunchModCopy {

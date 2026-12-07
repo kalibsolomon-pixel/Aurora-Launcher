@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::{AtomicIsize, Ordering}};
 
-use bridge::{account::Account, handle::BackendHandle, message::MessageToBackend};
+use bridge::{account::Account, handle::BackendHandle, message::MessageToBackend, modal_action::ModalAction};
 use gpui::{prelude::FluentBuilder, *};
 use gpui_component::{
     ActiveTheme, Disableable, WindowExt, button::{Button, ButtonVariants}, h_flex, input::{Input, InputState}, sheet::Sheet, v_flex,
@@ -237,12 +237,51 @@ impl Render for Accounts {
                 )
                 .child(head.size_8().min_w_8().min_h_8())
                 .child(
-                    div()
+                    h_flex()
                         .min_w_0()
                         .flex_1()
-                        .text_color(if selected { cx.theme().info } else { cx.theme().foreground })
-                        .child(ShrinkingText::new(account_name.clone())),
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_color(if selected { cx.theme().info } else { cx.theme().foreground })
+                                .child(ShrinkingText::new(account_name.clone())),
+                        )
+                        .when(account.offline, |this| {
+                            this.child(crate::aurora_ui::components::chip(t::aurora::account_offline_badge(), false, cx))
+                        }),
                 )
+                .when(!account.offline, |this| {
+                    let backend_handle = self.backend_handle.clone();
+                    this.child(
+                        Button::new(("account-login", account_index))
+                            .invisible()
+                            .group_hover(group_name.clone(), |style| style.visible())
+                            .ghost()
+                            .compact()
+                            .icon(PandoraIcon::RefreshCcw)
+                            .tooltip(t::aurora::account_reauthenticate())
+                            .h_8()
+                            .w_8()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let modal_action = ModalAction::default();
+                                backend_handle.send(MessageToBackend::Login {
+                                    account: uuid,
+                                    modal_action: modal_action.clone(),
+                                });
+                                crate::modals::generic::show_modal(
+                                    window,
+                                    cx,
+                                    t::login::title().into(),
+                                    t::account::add::error().into(),
+                                    modal_action,
+                                );
+                            }),
+                    )
+                })
                 .child(
                     Button::new(("account-delete", account_index))
                         .invisible()

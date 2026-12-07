@@ -33,6 +33,7 @@ pub struct ModalActionVisitUrl {
     pub message: Arc<str>,
     pub url: Arc<str>,
     pub prevent_auto_finish: bool,
+    pub auto_open: bool,
 }
 
 #[derive(Default)]

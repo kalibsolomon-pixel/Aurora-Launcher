@@ -215,11 +215,41 @@ mod inner {
         unsafe { Ok(CredWriteW(&credentials, 0)?) }
     }
 
+    const WINDOWS_MAX_CREDENTIAL_BLOB_BYTES: usize = 2560;
+
     fn write_serialize(target: &str, data: Option<&impl serde::Serialize>) -> Result<(), SecretStorageError> {
         let bytes = data
             .map(|v| serde_json::to_vec(v).map_err(|_| SecretStorageError::SerializationError))
             .transpose()?;
         write(target, bytes)
+    }
+
+    /// Best-effort cache write for short-lived downstream tokens. Windows Credential Manager rejects blobs over
+    /// 2,560 bytes (`CRED_MAX_CREDENTIAL_BLOB_SIZE`), so oversized JWTs are skipped instead of failing sign-in.
+    fn write_serialize_cached(target: &str, data: Option<&impl serde::Serialize>) {
+        let Ok(bytes) = data.map(serde_json::to_vec).transpose() else {
+            return;
+        };
+        if let Some(ref raw) = bytes
+            && raw.len() > WINDOWS_MAX_CREDENTIAL_BLOB_BYTES
+        {
+            let _ = delete(target);
+            return;
+        }
+        if let Err(error) = write(target, bytes) {
+            log::debug!("Skipping cached credential {target}: {error}");
+        }
+    }
+
+    fn read_deserialize_cached<T: for<'a> serde::Deserialize<'a>>(target: &str) -> Option<T> {
+        match read_deserialize(target) {
+            Ok(value) => value,
+            Err(error) => {
+                log::warn!("Ignoring unreadable cached credential {target}: {error}");
+                let _ = delete(target);
+                None
+            },
+        }
     }
 
     fn delete(target: &str) -> Result<(), SecretStorageError> {
@@ -251,17 +281,16 @@ mod inner {
         }
 
         pub async fn read_credentials(&self, uuid: Uuid) -> Result<Option<AccountCredentials>, SecretStorageError> {
-            let target_name = format!("AuroraLauncher_MinecraftAccount_{}", uuid.as_hyphenated());
-
             let mut account = AccountCredentials::default();
 
             let uuid = uuid.as_hyphenated();
             account.msa_refresh = read_deserialize(&format!("AuroraLauncher_MsaRefresh_{}", uuid))?;
-            account.msa_refresh_force_client_id = read_deserialize(&format!("AuroraLauncher_MsaRefreshForceClientId_{}", uuid))?;
-            account.msa_access = read_deserialize(&format!("AuroraLauncher_MsaAccess_{}", uuid))?;
-            account.xbl = read_deserialize(&format!("AuroraLauncher_Xbl_{}", uuid))?;
-            account.xsts = read_deserialize(&format!("AuroraLauncher_Xsts_{}", uuid))?;
-            account.access_token = read_deserialize(&format!("AuroraLauncher_AccessToken_{}", uuid))?;
+            account.msa_refresh_force_client_id =
+                read_deserialize_cached(&format!("AuroraLauncher_MsaRefreshForceClientId_{}", uuid));
+            account.msa_access = read_deserialize_cached(&format!("AuroraLauncher_MsaAccess_{}", uuid));
+            account.xbl = read_deserialize_cached(&format!("AuroraLauncher_Xbl_{}", uuid));
+            account.xsts = read_deserialize_cached(&format!("AuroraLauncher_Xsts_{}", uuid));
+            account.access_token = read_deserialize_cached(&format!("AuroraLauncher_AccessToken_{}", uuid));
 
             Ok(Some(account))
         }
@@ -273,11 +302,17 @@ mod inner {
         ) -> Result<(), SecretStorageError> {
             let uuid = uuid.as_hyphenated();
             write_serialize(&format!("AuroraLauncher_MsaRefresh_{}", uuid), credentials.msa_refresh.as_ref())?;
-            write_serialize(&format!("AuroraLauncher_MsaRefreshForceClientId_{}", uuid), credentials.msa_refresh_force_client_id.as_ref())?;
-            write_serialize(&format!("AuroraLauncher_MsaAccess_{}", uuid), credentials.msa_access.as_ref())?;
-            write_serialize(&format!("AuroraLauncher_Xbl_{}", uuid), credentials.xbl.as_ref())?;
-            write_serialize(&format!("AuroraLauncher_Xsts_{}", uuid), credentials.xsts.as_ref())?;
-            write_serialize(&format!("AuroraLauncher_AccessToken_{}", uuid), credentials.access_token.as_ref())?;
+            write_serialize_cached(
+                &format!("AuroraLauncher_MsaRefreshForceClientId_{}", uuid),
+                credentials.msa_refresh_force_client_id.as_ref(),
+            );
+            write_serialize_cached(&format!("AuroraLauncher_MsaAccess_{}", uuid), credentials.msa_access.as_ref());
+            write_serialize_cached(&format!("AuroraLauncher_Xbl_{}", uuid), credentials.xbl.as_ref());
+            write_serialize_cached(&format!("AuroraLauncher_Xsts_{}", uuid), credentials.xsts.as_ref());
+            write_serialize_cached(
+                &format!("AuroraLauncher_AccessToken_{}", uuid),
+                credentials.access_token.as_ref(),
+            );
 
             Ok(())
         }

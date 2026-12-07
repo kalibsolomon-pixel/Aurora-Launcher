@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{MinecraftAccessToken, TokenWithExpiry, XstsToken};
+
+/// Refresh cached tokens slightly before their nominal expiry to absorb clock skew and network latency.
+const EXPIRY_SAFETY_MARGIN_SECS: i64 = 60;
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct AccountCredentials {
@@ -58,10 +61,16 @@ impl AuthStageWithData {
     }
 }
 
+fn is_fresh(now: DateTime<Utc>, expiry: DateTime<Utc>) -> bool {
+    now + Duration::seconds(EXPIRY_SAFETY_MARGIN_SECS) < expiry
+}
+
 impl AccountCredentials {
     pub fn access_token(&self) -> Option<MinecraftAccessToken> {
         let now = Utc::now();
-        if let Some(access_token) = &self.access_token && now < access_token.expiry {
+        if let Some(access_token) = &self.access_token
+            && is_fresh(now, access_token.expiry)
+        {
             Some(MinecraftAccessToken(Arc::clone(&access_token.token)))
         } else {
             None
@@ -72,13 +81,17 @@ impl AccountCredentials {
         let now = Utc::now();
 
         // Try returning access token
-        if let Some(access_token) = &self.access_token && now < access_token.expiry {
+        if let Some(access_token) = &self.access_token
+            && is_fresh(now, access_token.expiry)
+        {
             return AuthStageWithData::AccessToken(MinecraftAccessToken(Arc::clone(&access_token.token)));
         }
         self.access_token = None;
 
         // Try returning XboxSecure
-        if let Some(xsts) = &self.xsts && now < xsts.expiry {
+        if let Some(xsts) = &self.xsts
+            && is_fresh(now, xsts.expiry)
+        {
             return AuthStageWithData::XboxSecure {
                 xsts: Arc::clone(&xsts.token),
                 userhash: Arc::clone(&xsts.userhash),
@@ -87,13 +100,17 @@ impl AccountCredentials {
         self.xsts = None;
 
         // Try returning XboxLive
-        if let Some(xbl) = &self.xbl && now < xbl.expiry {
+        if let Some(xbl) = &self.xbl
+            && is_fresh(now, xbl.expiry)
+        {
             return AuthStageWithData::XboxLive(Arc::clone(&xbl.token));
         }
         self.xbl = None;
 
         // Try returning MsaAccess
-        if let Some(msa_access) = &self.msa_access && now < msa_access.expiry {
+        if let Some(msa_access) = &self.msa_access
+            && is_fresh(now, msa_access.expiry)
+        {
             return AuthStageWithData::MsaAccess(Arc::clone(&msa_access.token));
         }
         self.msa_access = None;
@@ -110,4 +127,31 @@ impl AccountCredentials {
 
 fn skip_if_none<T>(value: &Option<T>) -> bool {
     value.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearly_expired_tokens_fall_back_to_refresh() {
+        let mut creds = AccountCredentials {
+            msa_refresh: Some("refresh".into()),
+            access_token: Some(TokenWithExpiry {
+                token: "almost-dead".into(),
+                expiry: Utc::now() + Duration::seconds(10),
+            }),
+            ..Default::default()
+        };
+        assert!(creds.access_token().is_none());
+        assert_eq!(creds.stage().stage(), AuthStage::MsaRefresh);
+        assert!(creds.access_token.is_none());
+
+        creds.access_token = Some(TokenWithExpiry {
+            token: "fresh".into(),
+            expiry: Utc::now() + Duration::seconds(600),
+        });
+        assert!(creds.access_token().is_some());
+        assert_eq!(creds.stage().stage(), AuthStage::AccessToken);
+    }
 }

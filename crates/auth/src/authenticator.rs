@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::OnceCell, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use oauth2::{
@@ -11,6 +11,7 @@ use oauth2::{
     },
 };
 use schema::minecraft_profile::MinecraftProfileResponse;
+use serde::Deserialize;
 
 use crate::{
     constants,
@@ -40,32 +41,25 @@ pub struct Authenticator {
     client: reqwest::Client,
 }
 
-// #[derive(thiserror::Error, Debug)]
-// pub enum AuthenticatorError {
-//     #[error("Failed to make http request")]
-//     Reqwest(#[from] reqwest::Error),
-//     #[error("Failed to deserialize response")]
-//     SerdeJson(#[from] serde_json::Error),
-// }
-
 #[derive(thiserror::Error, Debug)]
 pub enum MsaAuthorizationError {
     #[error("Connection error: {0}")]
     ConnectionError(HttpClientError<reqwest::Error>),
-    #[error("Invalid grant (token is expired, invalid or revoked)")]
+    #[error("Microsoft session expired or was revoked. Please sign in again.")]
     InvalidGrant,
-    #[error("External error")]
+    #[error("Microsoft rejected the sign-in request ({0:?})")]
     ExternalError(Option<BasicErrorResponseType>),
-    #[error("Internal error")]
+    #[error("Unexpected response from Microsoft sign-in")]
     InternalError,
 }
 
 impl MsaAuthorizationError {
     pub fn is_connection_error(&self) -> bool {
-        match self {
-            Self::ConnectionError(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::ConnectionError(_))
+    }
+
+    pub fn is_invalid_grant(&self) -> bool {
+        matches!(self, Self::InvalidGrant)
     }
 }
 
@@ -104,23 +98,55 @@ impl From<RequestTokenError<HttpClientError<reqwest::Error>, StandardErrorRespon
 pub enum XboxAuthenticateError {
     #[error("Connection error: {0}")]
     ConnectionError(#[from] reqwest::Error),
-    #[error("Serialization error")]
+    #[error("Unexpected response from Xbox/Minecraft authentication")]
     SerializationError,
-    #[error("Non-OK Http Status: {0}")]
+    #[error("Authentication service returned HTTP {0}")]
     NonOkHttpStatus(reqwest::StatusCode),
-    #[error("Missing xbox user identity")]
+    #[error("{message}")]
+    XstsDenied {
+        xerr: u64,
+        message: &'static str,
+    },
+    #[error("Xbox Live rejected sign-in (code {0})")]
+    XstsUnknown(u64),
+    #[error("This Microsoft account does not own Minecraft: Java Edition (or has not set up a Minecraft profile yet).")]
+    NoMinecraftProfile,
+    #[error("Missing Xbox user identity")]
     MissingXui,
-    #[error("Missing userhash")]
+    #[error("Missing Xbox userhash")]
     MissingUhs,
 }
 
 impl XboxAuthenticateError {
     pub fn is_connection_error(&self) -> bool {
-        match self {
-            Self::ConnectionError(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::ConnectionError(_))
     }
+
+    pub fn is_account_condition(&self) -> bool {
+        matches!(self, Self::XstsDenied { .. } | Self::XstsUnknown(_) | Self::NoMinecraftProfile)
+    }
+}
+
+#[derive(Deserialize)]
+struct XstsErrorBody {
+    #[serde(rename = "XErr")]
+    xerr: Option<u64>,
+}
+
+/// Maps only evidence-backed Xbox XSTS `XErr` codes; unknown codes remain generic.
+pub fn map_xsts_error(xerr: u64) -> XboxAuthenticateError {
+    let message = match xerr {
+        2148916233 => {
+            "This Microsoft account does not have an Xbox profile. Sign in at xbox.com once to create one, then try again."
+        },
+        2148916235 => "Xbox Live is not available in this account's country or region.",
+        2148916236 | 2148916237 => "This Microsoft account requires adult verification on xbox.com before signing in.",
+        2148916238 => {
+            "This is a child Microsoft account and must be added to a Microsoft family group before signing in."
+        },
+        _ => return XboxAuthenticateError::XstsUnknown(xerr),
+    };
+    XboxAuthenticateError::XstsDenied { xerr, message }
 }
 
 impl Authenticator {
@@ -137,24 +163,27 @@ impl Authenticator {
                 .set_auth_type(oauth2::AuthType::RequestBody)
                 .set_auth_uri(AuthUrl::new(constants::AUTH_URL.to_string()).unwrap())
                 .set_token_uri(TokenUrl::new(constants::TOKEN_URL.to_string()).unwrap())
-                .set_redirect_uri(RedirectUrl::new(constants::REDIRECT_URL.to_string()).unwrap())
         })
     }
 
-    pub fn create_authorization(&mut self) -> PendingAuthorization {
+    pub fn create_authorization(&mut self, redirect_uri: &str) -> PendingAuthorization {
         let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+        let redirect = RedirectUrl::new(redirect_uri.to_owned()).expect("valid loopback redirect URI");
 
         let (url, csrf_token) = self
             .oauth2_client()
             .authorize_url(CsrfToken::new_random)
+            .set_redirect_uri(Cow::Owned(redirect))
+            .add_extra_param("response_mode", "query")
             .add_extra_param("prompt", "select_account")
             .add_scope(Scope::new("XboxLive.signin".to_string()))
-            .add_scope(Scope::new("XboxLive.offline_access".to_string()))
+            .add_scope(Scope::new("offline_access".to_string()))
             .set_pkce_challenge(pkce_challenge)
             .url();
 
         PendingAuthorization {
             url,
+            redirect_uri: redirect_uri.to_owned(),
             csrf_token,
             pkce_verifier,
         }
@@ -164,9 +193,12 @@ impl Authenticator {
         &mut self,
         finished: FinishedAuthorization,
     ) -> Result<MsaTokens, MsaAuthorizationError> {
+        let redirect =
+            RedirectUrl::new(finished.pending.redirect_uri).map_err(|_| MsaAuthorizationError::InternalError)?;
         let token_response = self
             .oauth2_client()
             .exchange_code(AuthorizationCode::new(finished.code))
+            .set_redirect_uri(Cow::Owned(redirect))
             .set_pkce_verifier(finished.pending.pkce_verifier)
             .request_async(&self.client)
             .await;
@@ -184,15 +216,23 @@ impl Authenticator {
         })
     }
 
-    pub async fn refresh_msa(&mut self, refresh: &str, force_client_id: &Option<Arc<str>>) -> Result<Option<MsaTokens>, MsaAuthorizationError> {
+    pub async fn refresh_msa(
+        &mut self,
+        refresh: &str,
+        force_client_id: &Option<Arc<str>>,
+    ) -> Result<Option<MsaTokens>, MsaAuthorizationError> {
         // A refresh token issued to another application's client ID is never used; the user signs in again.
-        if let Some(force_client_id) = force_client_id && &**force_client_id != constants::CLIENT_ID {
+        if let Some(force_client_id) = force_client_id
+            && &**force_client_id != constants::CLIENT_ID
+        {
             return Ok(None);
         }
         let client = self.oauth2_client();
 
         let token_response = client
             .exchange_refresh_token(&RefreshToken::new(refresh.to_string()))
+            .add_scope(Scope::new("XboxLive.signin".to_string()))
+            .add_scope(Scope::new("offline_access".to_string()))
             .request_async(&self.client)
             .await;
 
@@ -255,12 +295,18 @@ impl Authenticator {
         };
 
         let response = self.client.post(constants::XSTS_AUTHORIZE_URL).json(&request).send().await?;
-
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(XboxAuthenticateError::NonOkHttpStatus(response.status()));
-        }
-
+        let status = response.status();
         let bytes = response.bytes().await?;
+
+        if status != reqwest::StatusCode::OK {
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                && let Ok(body) = serde_json::from_slice::<XstsErrorBody>(&bytes)
+                && let Some(xerr) = body.xerr
+            {
+                return Err(map_xsts_error(xerr));
+            }
+            return Err(XboxAuthenticateError::NonOkHttpStatus(status));
+        }
 
         let response: XboxLiveSecurityTokenResponse =
             serde_json::from_slice(&bytes).map_err(|_| XboxAuthenticateError::SerializationError)?;
@@ -318,6 +364,9 @@ impl Authenticator {
             .send()
             .await?;
 
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(XboxAuthenticateError::NoMinecraftProfile);
+        }
         if response.status() != reqwest::StatusCode::OK {
             return Err(XboxAuthenticateError::NonOkHttpStatus(response.status()));
         }
@@ -325,5 +374,48 @@ impl Authenticator {
         let bytes = response.bytes().await?;
 
         serde_json::from_slice(&bytes).map_err(|_| XboxAuthenticateError::SerializationError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authorization_url_requests_xbox_signin_and_offline_access_with_dynamic_redirect() {
+        let mut auth = Authenticator::new(reqwest::Client::new());
+        let pending = auth.create_authorization("http://localhost:54321/");
+        let pairs: std::collections::HashMap<_, _> = pending.url.query_pairs().collect();
+        assert_eq!(pairs.get("client_id").map(AsRef::as_ref), Some(constants::CLIENT_ID));
+        assert_eq!(pairs.get("redirect_uri").map(AsRef::as_ref), Some("http://localhost:54321/"));
+        assert_eq!(pairs.get("scope").map(AsRef::as_ref), Some("XboxLive.signin offline_access"));
+        assert_eq!(pairs.get("response_mode").map(AsRef::as_ref), Some("query"));
+        assert_eq!(pairs.get("prompt").map(AsRef::as_ref), Some("select_account"));
+        assert_eq!(pairs.get("code_challenge_method").map(AsRef::as_ref), Some("S256"));
+    }
+
+    #[test]
+    fn xsts_error_mapping_covers_documented_codes_and_keeps_unknown_generic() {
+        assert!(matches!(
+            map_xsts_error(2148916233),
+            XboxAuthenticateError::XstsDenied { xerr: 2148916233, .. }
+        ));
+        assert!(matches!(
+            map_xsts_error(2148916235),
+            XboxAuthenticateError::XstsDenied { xerr: 2148916235, .. }
+        ));
+        assert!(matches!(
+            map_xsts_error(2148916236),
+            XboxAuthenticateError::XstsDenied { xerr: 2148916236, .. }
+        ));
+        assert!(matches!(
+            map_xsts_error(2148916237),
+            XboxAuthenticateError::XstsDenied { xerr: 2148916237, .. }
+        ));
+        assert!(matches!(
+            map_xsts_error(2148916238),
+            XboxAuthenticateError::XstsDenied { xerr: 2148916238, .. }
+        ));
+        assert!(matches!(map_xsts_error(9999999999), XboxAuthenticateError::XstsUnknown(9999999999)));
     }
 }

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use oauth2::{CsrfToken, PkceCodeVerifier};
@@ -13,10 +13,25 @@ impl MinecraftAccessToken {
     }
 }
 
+impl fmt::Debug for MinecraftAccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MinecraftAccessToken([redacted])")
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct TokenWithExpiry {
     pub token: Arc<str>,
     pub expiry: DateTime<Utc>,
+}
+
+impl fmt::Debug for TokenWithExpiry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenWithExpiry")
+            .field("token", &"[redacted]")
+            .field("expiry", &self.expiry)
+            .finish()
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -26,10 +41,31 @@ pub struct XstsToken {
     pub userhash: Arc<str>,
 }
 
+impl fmt::Debug for XstsToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XstsToken")
+            .field("token", &"[redacted]")
+            .field("expiry", &self.expiry)
+            .field("userhash", &"[redacted]")
+            .finish()
+    }
+}
+
 pub struct PendingAuthorization {
     pub url: Url,
+    pub redirect_uri: String,
     pub csrf_token: CsrfToken,
     pub pkce_verifier: PkceCodeVerifier,
+}
+
+impl fmt::Debug for PendingAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingAuthorization")
+            .field("redirect_uri", &self.redirect_uri)
+            .field("csrf_token", &"[redacted]")
+            .field("pkce_verifier", &"[redacted]")
+            .finish()
+    }
 }
 
 pub struct FinishedAuthorization {
@@ -37,9 +73,27 @@ pub struct FinishedAuthorization {
     pub code: String,
 }
 
+impl fmt::Debug for FinishedAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FinishedAuthorization")
+            .field("pending", &self.pending)
+            .field("code", &"[redacted]")
+            .finish()
+    }
+}
+
 pub struct MsaTokens {
     pub access: TokenWithExpiry,
     pub refresh: Option<Arc<str>>,
+}
+
+impl fmt::Debug for MsaTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MsaTokens")
+            .field("access", &self.access)
+            .field("refresh", &self.refresh.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 #[derive(Serialize)]

@@ -366,13 +366,16 @@ impl BackendState {
                 }
 
                 if let Some(id) = id {
-                    let readiness = self.check_play_readiness(id, quick_play.clone());
-                    for notice in readiness.notices {
-                        self.send.send(MessageToFrontend::PlayReadinessNotice(notice));
-                    }
-                    if readiness.ready {
-                        self.start_instance(id, quick_play, false, None, Default::default()).await
-                    }
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        let readiness = this.check_play_readiness(id, quick_play.clone());
+                        for notice in readiness.notices {
+                            this.send.send(MessageToFrontend::PlayReadinessNotice(notice));
+                        }
+                        if readiness.ready {
+                            this.start_instance(id, quick_play, false, None, Default::default()).await;
+                        }
+                    });
                 }
             },
             MessageToBackend::StartInstance {
@@ -382,7 +385,10 @@ impl BackendState {
                 live_game_output,
                 modal_action,
             } => {
-                self.start_instance(id, quick_play, offline, live_game_output, modal_action).await
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.start_instance(id, quick_play, offline, live_game_output, modal_action).await;
+                });
             },
             MessageToBackend::StartQuickplayInstance {
                 preset,
@@ -391,10 +397,13 @@ impl BackendState {
                 live_game_output,
                 modal_action
             } => {
-                let Some(id) = self.setup_quickplay_instance(preset, minecraft_version, &modal_action).await else {
-                    return;
-                };
-                self.start_instance(id, quick_play, false, live_game_output, modal_action).await
+                let this = self.clone();
+                tokio::spawn(async move {
+                    let Some(id) = this.setup_quickplay_instance(preset, minecraft_version, &modal_action).await else {
+                        return;
+                    };
+                    this.start_instance(id, quick_play, false, live_game_output, modal_action).await;
+                });
             },
             MessageToBackend::SetContentEnabled { id, content_ids: mod_ids, enabled } => {
                 let (mods_dir, newly_enabled_mods, cannot_modify_while_running) = {
@@ -1518,6 +1527,7 @@ impl BackendState {
                             message: format!("Open {}", url).into(),
                             url: url.into(),
                             prevent_auto_finish: true,
+                            auto_open: false,
                         });
                         modal_action.set_finished();
                     } else {
@@ -1536,11 +1546,25 @@ impl BackendState {
                 tracker.set_finished(ProgressTrackerFinishType::Normal);
             },
             MessageToBackend::AddNewAccount { modal_action } => {
-                self.login_flow(&modal_action, None).await;
-                modal_action.set_finished();
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.login_flow(&modal_action, None).await;
+                    modal_action.set_finished();
+                });
             },
             MessageToBackend::AddOfflineAccount { name, uuid } => {
                 let mut account_info = self.account_info.write();
+                if account_info
+                    .get()
+                    .accounts
+                    .get(&uuid)
+                    .is_some_and(|existing| !existing.offline)
+                {
+                    drop(account_info);
+                    self.send
+                        .send_warning("That UUID already belongs to a Microsoft account. Leave the UUID blank to generate a new offline account.");
+                    return;
+                }
                 account_info.modify(|account_info| {
                     account_info.accounts.insert(uuid, BackendAccount {
                         username: name,
@@ -1563,12 +1587,22 @@ impl BackendState {
                 });
             },
             MessageToBackend::DeleteAccount { uuid } => {
-                let mut account_info = self.account_info.write();
-
-                account_info.modify(|account_info| {
-                    account_info.accounts.shift_remove(&uuid);
-                    if account_info.selected_account == Some(uuid) {
-                        account_info.selected_account = None;
+                {
+                    let mut account_info = self.account_info.write();
+                    account_info.modify(|account_info| {
+                        account_info.accounts.shift_remove(&uuid);
+                        if account_info.selected_account == Some(uuid) {
+                            account_info.selected_account = account_info.accounts.keys().next().copied();
+                        }
+                    });
+                }
+                self.cached_minecraft_profiles.write().remove(&uuid);
+                let this = self.clone();
+                tokio::spawn(async move {
+                    if let Some(secret_storage) = this.get_secret_storage(None).await {
+                        if let Err(error) = secret_storage.delete_credentials(uuid).await {
+                            log::warn!("Unable to remove stored credentials for {uuid}: {error}");
+                        }
                     }
                 });
             },
@@ -2097,8 +2131,11 @@ impl BackendState {
                 }
             },
             MessageToBackend::Login { account, modal_action } => {
-                self.login_flow(&modal_action, Some(account)).await;
-                modal_action.set_finished();
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.login_flow(&modal_action, Some(account)).await;
+                    modal_action.set_finished();
+                });
             },
             MessageToBackend::Quit => {
                 self.should_quit.store(true, Ordering::Relaxed);
@@ -2428,7 +2465,9 @@ impl BackendState {
             Ok(login_result) => login_result,
             Err(ref err) => {
                 log::error!("Error logging in: {err}");
-                let _ = secret_storage.delete_credentials(account).await;
+                if err.should_clear_stored_credentials() {
+                    let _ = secret_storage.delete_credentials(account).await;
+                }
                 return None;
             },
         };
@@ -2510,12 +2549,14 @@ impl BackendState {
             Err(ref err) => {
                 log::error!("Error logging in: {err}");
 
-                if let Some(selected_account) = selected_account {
+                if err.should_clear_stored_credentials()
+                    && let Some(selected_account) = selected_account
+                {
                     let _ = secret_storage.delete_credentials(selected_account).await;
                 }
 
                 login_tracker.set_finished(ProgressTrackerFinishType::Error);
-                modal_action.set_finished_with_error(format!("Error logging in: {}", &err).into());
+                modal_action.set_finished_with_error(format!("{err}").into());
                 return None;
             },
         };
@@ -2542,7 +2583,11 @@ impl BackendState {
         let mut account_info = self.account_info.write();
 
         let info = account_info.get();
-        if info.accounts.contains_key(&profile.id) && (!select || info.selected_account == Some(profile.id)) {
+        let up_to_date = info.accounts.get(&profile.id).is_some_and(|existing| {
+            !existing.offline && existing.username == profile.name
+        }) && (!select || info.selected_account == Some(profile.id));
+
+        if up_to_date {
             drop(account_info);
             if let Some(skin) = profile.active_skin().cloned() {
                 SkinManager::update_account(self, profile.id, skin.url);
@@ -2551,9 +2596,15 @@ impl BackendState {
         }
 
         account_info.modify(|info| {
-            if !info.accounts.contains_key(&profile.id) {
-                let account = BackendAccount::new_from_profile(profile);
-                info.accounts.insert(profile.id, account);
+            match info.accounts.get_mut(&profile.id) {
+                Some(existing) => {
+                    existing.username = profile.name.clone();
+                    existing.offline = false;
+                },
+                None => {
+                    let account = BackendAccount::new_from_profile(profile);
+                    info.accounts.insert(profile.id, account);
+                },
             }
 
             if select {
