@@ -23,9 +23,6 @@ use uuid::Uuid;
 
 use crate::{BackendState, account::BackendAccount, instance::InstanceStats};
 
-/// The 2.x data directory name under the platform's local data directory.
-pub const DATA_DIRECTORY: &str = "com.aurora.launcher.native-preview";
-
 /// Registry schemas this importer understands; 2.8.x writes 6.
 const SUPPORTED_SCHEMAS: std::ops::RangeInclusive<u32> = 4..=6;
 

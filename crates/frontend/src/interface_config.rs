@@ -29,6 +29,11 @@ pub struct InterfaceConfig {
     pub font_family: Option<SharedString>,
     #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
     pub font_size: Option<i32>,
+    /// The theme color as `#RRGGBB`; unset means Aurora's default Indigo.
+    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    pub theme_color: Option<SharedString>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub theme_mode: AuroraThemeMode,
 
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -159,7 +164,9 @@ impl InterfaceConfig {
     }
 
     pub fn apply_theme(cx: &mut App, log: bool) {
+        let appearance = cx.window_appearance();
         cx.update_global::<InterfaceConfigHolder, _>(|holder, cx| {
+            let aurora_theme = crate::aurora_ui::theme::builtin_theme(holder.config.theme_mode.resolve(appearance));
             let registry = gpui_component::ThemeRegistry::global(cx);
             let theme_config = if let Some(active_theme) = &holder.config.active_theme {
                 if let Some(theme_config) = registry.themes().get(active_theme).cloned() {
@@ -168,10 +175,10 @@ impl InterfaceConfig {
                     if log {
                         log::warn!("Unable to find theme with name {}, using default theme", active_theme);
                     }
-                    registry.default_dark_theme().clone()
+                    aurora_theme
                 }
             } else {
-                registry.default_dark_theme().clone()
+                aurora_theme
             };
 
             let theme = gpui_component::Theme::global_mut(cx);
@@ -181,8 +188,39 @@ impl InterfaceConfig {
             theme.font_family = holder.config.font_family.clone().unwrap_or(SharedString::new_static(DEFAULT_FONT));
             theme.font_size = gpui::px(holder.config.font_size.unwrap_or(DEFAULT_FONT_SIZE).clamp(8, 32) as f32);
             theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+
+            let theme_color = holder.config.theme_color.as_deref().and_then(crate::aurora_ui::theme::parse_theme_color);
+            let default_color = crate::aurora_ui::theme::parse_theme_color(crate::aurora_ui::theme::DEFAULT_THEME_COLOR);
+            if let Some(color) = theme_color.or(default_color) {
+                crate::aurora_ui::theme::apply(theme, color);
+            }
         });
+        // Radius and accent changes must also reach the base layer (scrollbars, resize handles).
+        gpui_component::Theme::sync_base(cx);
         cx.refresh_windows();
+    }
+}
+
+/// Dark or light Aurora theme, or whichever the system uses. Only applies while no custom base theme is chosen.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
+#[serde(rename_all = "lowercase")]
+pub enum AuroraThemeMode {
+    #[default]
+    Dark,
+    Light,
+    Auto,
+}
+
+impl AuroraThemeMode {
+    pub fn resolve(self, appearance: gpui::WindowAppearance) -> gpui_component::ThemeMode {
+        match self {
+            AuroraThemeMode::Dark => gpui_component::ThemeMode::Dark,
+            AuroraThemeMode::Light => gpui_component::ThemeMode::Light,
+            AuroraThemeMode::Auto => match appearance {
+                gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => gpui_component::ThemeMode::Light,
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => gpui_component::ThemeMode::Dark,
+            },
+        }
     }
 }
 
@@ -272,6 +310,8 @@ impl Default for InterfaceConfig {
             active_theme: Default::default(),
             font_family: None,
             font_size: None,
+            theme_color: None,
+            theme_mode: Default::default(),
             main_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),

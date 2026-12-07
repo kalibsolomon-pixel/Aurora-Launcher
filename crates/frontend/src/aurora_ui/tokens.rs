@@ -1,0 +1,39 @@
+//! Aurora design tokens (docs/aurora/UI_DESIGN.md). Every gap, padding and size on an Aurora screen comes from
+//! here, on one 4 px grid, so spacing and alignment stay consistent; screens never use ad-hoc numbers.
+
+use gpui::{Pixels, px};
+
+/// Icon to label, chip padding, gaps inside tight rows.
+pub const SPACE_1: Pixels = px(4.0);
+/// Gaps between controls in a row, list row and sidebar item padding.
+pub const SPACE_2: Pixels = px(8.0);
+/// Card padding, gaps between cards, page inset, header to body.
+pub const SPACE_3: Pixels = px(12.0);
+/// Gaps between page sections.
+pub const SPACE_4: Pixels = px(16.0);
+/// Large separations: empty states and dialogs.
+pub const SPACE_6: Pixels = px(24.0);
+
+/// Inline row buttons, chips and toggles.
+pub const CONTROL_SM: Pixels = px(24.0);
+/// Toolbar buttons, search fields and tab strip items.
+pub const CONTROL_MD: Pixels = px(28.0);
+/// The primary Play button.
+pub const CONTROL_LG: Pixels = px(40.0);
+
+/// Instance or mod icon in a list row.
+pub const ICON_ROW: Pixels = px(28.0);
+/// Instance icon in a page header.
+pub const ICON_HERO: Pixels = px(56.0);
+
+/// Bevel band of controls up to `CONTROL_MD`, list icons, chips and swatches.
+pub const BEVEL_SM: Pixels = px(2.0);
+/// Bevel band of cards, primary buttons and header icons.
+pub const BEVEL_MD: Pixels = px(3.0);
+/// Bevel band of the window frame.
+pub const BEVEL_FRAME: Pixels = px(6.0);
+/// A bevel never takes more than this share of an element's shorter side, so small controls keep a flat face.
+pub const BEVEL_MAX_SHARE: f32 = 0.22;
+
+/// The groove between rows: a dark line over a light line.
+pub const GROOVE: Pixels = px(2.0);
