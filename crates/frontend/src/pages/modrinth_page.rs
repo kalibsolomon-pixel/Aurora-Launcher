@@ -902,22 +902,28 @@ impl Render for ModrinthSearchPage {
         let config = InterfaceConfig::get(cx);
         let filter_project_type = config.modrinth_page_project_type;
 
+        // Loader filters toggle like tabs: a selected loader is raised and underlined in the theme color.
         let loader_button_group = if filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack {
-            Some(ButtonGroup::new("loader_group")
-                .layout(Axis::Vertical)
-                .outline()
-                .multiple(true)
-                .child(selection_button("fabric", self.filter_loaders.contains(Loader::Fabric)).label(t::modrinth::category::fabric()))
-                .child(selection_button("forge", self.filter_loaders.contains(Loader::Forge)).label(t::modrinth::category::forge()))
-                .child(selection_button("neoforge", self.filter_loaders.contains(Loader::NeoForge)).label(t::modrinth::category::neoforge()))
-                .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| {
-                    page.set_filter_loaders(clicked.iter().filter_map(|index| match index {
-                        0 => Some(Loader::Fabric),
-                        1 => Some(Loader::Forge),
-                        2 => Some(Loader::NeoForge),
-                        _ => None
-                    }).collect(), window, cx);
-                })))
+            let mut loaders = v_flex().gap(SPACE_1);
+            for (id, label, loader) in [
+                ("loader-fabric", t::modrinth::category::fabric(), Loader::Fabric),
+                ("loader-forge", t::modrinth::category::forge(), Loader::Forge),
+                ("loader-neoforge", t::modrinth::category::neoforge(), Loader::NeoForge),
+            ] {
+                let selected = self.filter_loaders.contains(loader);
+                loaders = loaders.child(
+                    components::tab(id, label, selected, cx).w_full().on_click(cx.listener(move |page, _, window, cx| {
+                        let mut loaders = page.filter_loaders;
+                        if loaders.contains(loader) {
+                            loaders.remove(loader);
+                        } else {
+                            loaders.insert(loader);
+                        }
+                        page.set_filter_loaders(loaders, window, cx);
+                    })),
+                );
+            }
+            Some(loaders)
         } else {
             None
         };

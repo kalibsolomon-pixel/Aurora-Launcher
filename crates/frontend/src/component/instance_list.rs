@@ -422,7 +422,7 @@ impl InstanceList {
             ).child(h_flex()
                 .gap(SPACE_2)
                 .child(play_button.flex_1().small())
-                .child(Button::new(("view", index)).flex_1().small().label(t::instance::view()).on_click({
+                .child(Button::new(("view", index)).flex_1().small().ghost().label(t::instance::view()).on_click({
                     let name = item.name.clone();
                     move |_, window, cx| {
                         root::switch_page(ui::PageType::InstancePage { name: name.clone() },
@@ -458,7 +458,7 @@ impl InstanceList {
                     .item(PopupMenuItem::new(t::aurora::instance_edit_tags()).on_click(move |_, window, cx| {
                         open_edit_tags_dialog(tag_name.clone(), tags_table.clone(), window, cx);
                     }))
-                    .item(PopupMenuItem::new("Move to Group").on_click(move |_, window, cx| {
+                    .item(PopupMenuItem::new("Move to group").on_click(move |_, window, cx| {
                         crate::modals::move_instance_to_group::open_move_instance_to_group_modal(
                             id, name.clone(), instances.clone(), backend.clone(), window, cx,
                         );

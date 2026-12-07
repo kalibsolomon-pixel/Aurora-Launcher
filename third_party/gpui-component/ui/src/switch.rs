@@ -115,6 +115,7 @@ impl RenderOnce for Switch {
         let unchecked_bg: Background = cx.theme().tokens.switch.into();
         let disabled_checked_bg = checked_bg.clone().opacity(0.5);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
+        let off_thumb_bg: Background = cx.theme().muted_foreground.opacity(0.55).into();
         let bevel = crate::bevel::enabled(cx);
 
         let (bg_width, bg_height) = match self.size {
@@ -195,7 +196,10 @@ impl RenderOnce for Switch {
                                 .rounded(radius)
                                 .size(bar_width)
                                 .left(thumb_x)
-                                .when(!self.disabled, |this| this.bg(toggle_bg))
+                                // Aurora: a bright knob only when on; off, it is a dim knob, so the state reads at a glance.
+                                .when(!self.disabled, |this| {
+                                    this.bg(if checked { toggle_bg.clone() } else { off_thumb_bg.clone() })
+                                })
                                 .styles(|styles| {
                                     styles
                                         .disabled(|style| style.bg(toggle_bg.clone().opacity(0.35)))

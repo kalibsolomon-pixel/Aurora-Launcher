@@ -369,6 +369,7 @@ impl Render for InstanceLogsSubpage {
                     .label(t::aurora::crash_diagnose_button())
                     .compact()
                     .small()
+                    .disabled(self.no_available_logs)
                     .on_click(cx.listener(|this, _, window, cx| {
                         let selected = this.last_selected_path.clone();
                         this.diagnose_log(selected, true, window, cx);

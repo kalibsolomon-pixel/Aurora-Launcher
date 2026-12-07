@@ -769,7 +769,13 @@ pub fn server_row(
             .into_any_element(),
     );
 
-    quick_row(icon, server.name.to_string().into(), detail.into_any_element(), actions, cx).into_any_element()
+    let hide_address = InterfaceConfig::get(cx).hide_server_addresses;
+    let title: SharedString = if server.name.trim().eq_ignore_ascii_case("Minecraft Server") && !hide_address {
+        server.ip.to_string().into()
+    } else {
+        server.name.to_string().into()
+    };
+    quick_row(icon, title, detail.into_any_element(), actions, cx).into_any_element()
 }
 
 /// One Quick play row: a raised tile, darker than its card like the mockup's rows, with the icon, the name over a

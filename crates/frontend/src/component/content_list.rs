@@ -216,10 +216,7 @@ impl ContentListDelegate {
                             .tooltip(t::aurora::managed())
                     )
                 } else if summary.content_source == ContentSource::Manual {
-                    Some(
-                        Button::new(("update", element_id)).ghost().icon(PandoraIcon::File)
-                            .tooltip(t::instance::content::change_version::installed_manually())
-                    )
+                    None
                 } else {
                     Some(
                         Button::new(("update", element_id)).icon(PandoraIcon::ArrowLeftRight)
@@ -923,7 +920,7 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
                 .gap(SPACE_1)
                 .whitespace_nowrap()
                 .overflow_x_hidden()
-                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
+                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(readable_title(&filename)))
                 // Exactly one line, even when the description has line breaks: the list gives every row the first
                 // row's height, so a taller row would run into the next one.
                 .child(div().text_sm().line_height(DETAIL_LINE).h(DETAIL_LINE).overflow_hidden().child(styled_text));

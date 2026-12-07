@@ -31,7 +31,7 @@ pub fn create_styled_text(text: &schema::text_component::FlatTextComponent, gray
                         // Minecraft's dark colors (dark blue, dark gray, black) vanish on a dark row: lift them to a
                         // readable lightness, keeping their hue.
                         let hsla: gpui::Hsla = gpui::rgb(rgb).into();
-                        let hsla = gpui::Hsla { l: hsla.l.max(0.6), ..hsla };
+                        let hsla = gpui::Hsla { l: hsla.l.max(0.6), s: hsla.s * 0.7, ..hsla };
                         if grayscale {
                             hsla.grayscale()
                         } else {

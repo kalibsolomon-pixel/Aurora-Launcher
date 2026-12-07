@@ -300,8 +300,9 @@ impl Render for InstanceScreenshotsSubpage {
                     let entry_for_keyboard = entry.clone();
                     let focus_color = cx.theme().ring;
                     let thumbnail = entry.thumbnail.clone();
-                    let subtitle =
-                        format!("{} \u{b7} {}", format_timestamp(entry.modified_ms), format_size(entry.size_bytes));
+                    // A readable date over the size; the file name (which repeats the date) is in the tooltip.
+                    let caption = format_caption(entry.modified_ms);
+                    let subtitle = format_size(entry.size_bytes);
                     div()
                         .id(("screenshot-tile", idx))
                         .tab_index(0)
@@ -345,7 +346,7 @@ impl Render for InstanceScreenshotsSubpage {
                                 }),
                         )
                         .child(
-                            div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(entry.file_name.clone()),
+                            div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(caption),
                         )
                         .child(div().text_xs().text_color(muted).truncate().child(subtitle))
                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
@@ -480,6 +481,13 @@ fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
 fn screenshot_warning(message: String, window: &mut Window, cx: &mut App) {
     let note: Notification = (NotificationType::Warning, SharedString::from(message)).into();
     window.push_notification(note.autohide(true), cx);
+}
+
+/// "Nov 10, 2026, 06:07" in local time.
+fn format_caption(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%b %-d, %Y, %H:%M").to_string())
+        .unwrap_or_else(|| "Unknown".to_owned())
 }
 
 fn format_timestamp(ms: i64) -> String {

@@ -19,7 +19,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
         symbol: "palette",
         groups: vec![
             SettingGroup {
-                title: Some(t::aurora::theme_color),
+                title: Some(t::aurora::colors),
                 items: vec![
                     SettingItem {
                         title: t::aurora::theme_color,
@@ -46,7 +46,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                 title: Some(t::aurora::advanced),
                 items: vec![
                     SettingItem {
-                        title: t::aurora::advanced,
+                        title: t::aurora::advanced_options,
                         description: t::aurora::advanced_desc,
                         widget: SettingItemWidget::Any(Rc::new(|_, cx| advanced_toggle(cx))),
                         ..Default::default()
@@ -177,7 +177,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     use crate::aurora_ui::{
         components,
         theme::parse_theme_color,
-        tokens::{CONTROL_SM, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
+        tokens::{CONTROL_LG, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2, SPACE_3},
     };
 
     let current = current_theme_color(cx);
@@ -263,17 +263,10 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let saturation_track = vec![(hsv_color(hf, 0.0, vf), hsv_color(hf, 100.0, vf))];
     let brightness_track = vec![(hsv_color(hf, sf, 0.0), hsv_color(hf, sf, 100.0))];
 
-    v_flex()
-        .w(SLIDER_FIELD_WIDTH)
-        .max_w_full()
+    let sliders = v_flex()
+        .flex_1()
+        .min_w_0()
         .gap(SPACE_2)
-        .child(
-            h_flex()
-                .gap(SPACE_2)
-                .items_center()
-                .child(components::raised(div().size(CONTROL_SM).bg(preview_color)))
-                .child(div().w(FIELD_SM).child(Input::new(&hex_state).small())),
-        )
         .child(
             v_flex()
                 .gap(SPACE_1)
@@ -312,7 +305,22 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(format!("{v_val}%")),
                 )
                 .child(Slider::new(&v_slider).track_gradient(brightness_track).text_color(gpui::white())),
+        );
+
+    h_flex()
+        .w(SLIDER_FIELD_WIDTH + FIELD_SM)
+        .max_w_full()
+        .items_start()
+        .gap(SPACE_3)
+        .child(
+            v_flex()
+                .flex_none()
+                .w(FIELD_SM)
+                .gap(SPACE_2)
+                .child(components::raised(div().w_full().h(CONTROL_LG).bg(preview_color)))
+                .child(Input::new(&hex_state).small()),
         )
+        .child(sliders)
         .into_any_element()
 }
 

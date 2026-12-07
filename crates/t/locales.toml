@@ -5704,11 +5704,11 @@ en = "Aurora JAR cache"
 [aurora.storage_temp]
 en = "Temporary files"
 [aurora.storage_clean_temp]
-en = "Clean temp"
+en = "Clear"
 [aurora.storage_clear_metadata]
-en = "Clear metadata"
+en = "Clear"
 [aurora.storage_prune_aurora]
-en = "Prune Aurora cache"
+en = "Clear unused"
 [aurora.storage_remove_runtime]
 en = "Remove"
 [aurora.storage_no_runtimes]
@@ -5846,3 +5846,7 @@ en = "${time: &str} played"
 en = "No play in the ${range: &str}"
 [aurora.logs_empty_hint]
 en = "Game logs and crash reports appear here after you play this instance."
+[aurora.colors]
+en = "Colors"
+[aurora.advanced_options]
+en = "Show advanced options"

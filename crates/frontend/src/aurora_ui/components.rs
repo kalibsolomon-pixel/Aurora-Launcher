@@ -146,8 +146,9 @@ pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: b
         raised_face(cx)
             .relative()
             .font_weight(FontWeight::MEDIUM)
-            .text_color(lifted(lifted(theme.primary)))
+            .text_color(theme.foreground)
             .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+            .child(div().absolute().bottom_0().left_0().right_0().h(GROOVE).bg(theme.primary))
     } else {
         let hover = theme.foreground;
         div().relative().text_color(theme.muted_foreground).hover(move |style| style.text_color(hover))
