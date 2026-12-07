@@ -4,11 +4,11 @@ use bridge::{
     handle::BackendHandle,
     install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget},
     instance::{ContentFolder, InstanceContentSummary, InstanceID},
-    message::{AuroraInstanceStatus, AuroraProduct, MessageToBackend},
+    message::{AuroraInstanceStatus, AuroraProduct, BisectState, BisectStatusKind, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch, v_flex
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -23,6 +23,7 @@ pub struct InstanceContentSubpage {
     instance_loader: Loader,
     instance_version: Ustr,
     instance_name: SharedString,
+    data: DataEntities,
     backend_handle: BackendHandle,
     content_states: ContentStates,
     content_list: Entity<ListState<ContentListDelegate>>,
@@ -35,6 +36,9 @@ pub struct InstanceContentSubpage {
 
     aurora_status: Option<AuroraInstanceStatus>,
     _aurora_status_task: Task<()>,
+    bisect_state: Option<BisectState>,
+    bisect_busy: bool,
+    _bisect_task: Task<()>,
     _add_from_file_task: Option<Task<()>>,
 }
 
@@ -202,6 +206,7 @@ impl InstanceContentSubpage {
             });
 
             page.refresh_aurora_status(window, cx);
+            page.refresh_bisect_state(window, cx);
             cx.notify();
         }).detach();
 
@@ -238,6 +243,7 @@ impl InstanceContentSubpage {
             instance_loader,
             instance_version,
             instance_name,
+            data: data.clone(),
             backend_handle,
             content_states,
             content_list,
@@ -248,9 +254,13 @@ impl InstanceContentSubpage {
             update_count,
             aurora_status: None,
             _aurora_status_task: Task::ready(()),
+            bisect_state: None,
+            bisect_busy: false,
+            _bisect_task: Task::ready(()),
             _add_from_file_task: None,
         };
         page.refresh_aurora_status(window, cx);
+        page.refresh_bisect_state(window, cx);
         page
     }
 
@@ -274,6 +284,361 @@ impl InstanceContentSubpage {
                 cx.notify();
             });
         });
+    }
+
+    fn refresh_bisect_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.content_type, ContentType::Mods) {
+            self.bisect_state = None;
+            self._bisect_task = Task::ready(());
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::GetBisectState {
+            id: self.instance,
+            channel: tx,
+        });
+        self._bisect_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = rx.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.bisect_busy = false;
+                match result {
+                    Ok(state) => this.bisect_state = state,
+                    Err(err) => {
+                        this.bisect_state = None;
+                        let note: Notification =
+                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
+                        window.push_notification(note.autohide(true), cx);
+                    },
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn run_bisect_update(
+        &mut self,
+        rx: tokio::sync::oneshot::Receiver<Result<BisectState, Arc<str>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bisect_busy = true;
+        cx.notify();
+        self._bisect_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = rx.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.bisect_busy = false;
+                match result {
+                    Ok(state) => this.bisect_state = Some(state),
+                    Err(err) => {
+                        let note: Notification =
+                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
+                        window.push_notification(note.autohide(true), cx);
+                    },
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn start_bisect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::StartModBisect {
+            id: self.instance,
+            channel: tx,
+        });
+        self.run_bisect_update(rx, window, cx);
+    }
+
+    fn record_bisect_outcome(&mut self, crashed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::RecordModBisectOutcome {
+            id: self.instance,
+            crashed,
+            channel: tx,
+        });
+        self.run_bisect_update(rx, window, cx);
+    }
+
+    fn undo_bisect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::UndoModBisect {
+            id: self.instance,
+            channel: tx,
+        });
+        self.run_bisect_update(rx, window, cx);
+    }
+
+    fn finish_bisect(&mut self, keep_culprit_disabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.bisect_busy = true;
+        cx.notify();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::FinishModBisect {
+            id: self.instance,
+            keep_culprit_disabled,
+            channel: tx,
+        });
+        self._bisect_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = rx.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.bisect_busy = false;
+                match result {
+                    Ok(()) => this.bisect_state = None,
+                    Err(err) => {
+                        let note: Notification =
+                            (NotificationType::Warning, SharedString::from(err.to_string())).into();
+                        window.push_notification(note.autohide(true), cx);
+                    },
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn render_bisect_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::aurora_ui::tokens::{SPACE_1, SPACE_2, SPACE_3};
+
+        if !matches!(self.content_type, ContentType::Mods) {
+            return None;
+        }
+        let state = self.bisect_state.as_ref()?;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let accent = match state.status {
+            BisectStatusKind::InProgress => theme.primary,
+            BisectStatusKind::FoundCulprit => theme.warning,
+            BisectStatusKind::NoCulpritFound => theme.muted_foreground,
+        };
+        let busy = self.bisect_busy;
+
+        let mut panel = v_flex()
+            .w_full()
+            .px(SPACE_3)
+            .py(SPACE_2)
+            .gap(SPACE_2)
+            .border_1()
+            .border_color(accent.opacity(0.6))
+            .bg(accent.opacity(0.08));
+
+        match state.status {
+            BisectStatusKind::InProgress => {
+                let step_label = t::aurora::bisect_step(
+                    &state.step.to_string(),
+                    &state.estimated_total_steps.to_string(),
+                );
+                let remaining_label = t::aurora::bisect_remaining(
+                    &state.remaining_suspects.to_string(),
+                    &state.active_test_count.to_string(),
+                );
+                panel = panel.child(
+                    h_flex()
+                        .gap(SPACE_2)
+                        .items_center()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t::aurora::bisect_title()))
+                        .child(div().text_xs().text_color(muted).child(step_label))
+                        .child(div().flex_1().text_xs().text_color(muted).child(remaining_label)),
+                );
+
+                if !state.active_test_names.is_empty() {
+                    let mut preview = state
+                        .active_test_names
+                        .iter()
+                        .map(|n| n.as_ref())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if state.active_test_count > state.active_test_names.len() {
+                        preview.push_str(&format!(
+                            " (+{} more)",
+                            state.active_test_count - state.active_test_names.len()
+                        ));
+                    }
+                    panel = panel.child(
+                        h_flex()
+                            .gap(SPACE_1)
+                            .items_baseline()
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t::aurora::bisect_testing_mods()))
+                            .child(div().flex_1().text_xs().text_color(muted).child(preview)),
+                    );
+                }
+
+                let mut actions = h_flex().flex_wrap().gap(SPACE_2).items_center();
+                actions = actions
+                    .child(
+                        Button::new("bisect_play")
+                            .primary()
+                            .compact()
+                            .small()
+                            .icon(PandoraIcon::Play)
+                            .label(t::aurora::play())
+                            .disabled(busy)
+                            .on_click({
+                                let id = self.instance;
+                                let name = self.instance_name.clone();
+                                let data = self.data.clone();
+                                move |_, window, cx| {
+                                    root::start_instance(id, name.clone(), None, &data, window, cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("bisect_crashed")
+                            .danger()
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_crashed())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.record_bisect_outcome(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("bisect_worked")
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_worked())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.record_bisect_outcome(false, window, cx);
+                            })),
+                    );
+                if state.can_undo {
+                    actions = actions.child(
+                        Button::new("bisect_undo")
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_undo())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.undo_bisect(window, cx);
+                            })),
+                    );
+                }
+                actions = actions.child(
+                    Button::new("bisect_cancel")
+                        .ghost()
+                        .compact()
+                        .small()
+                        .label(t::aurora::bisect_cancel())
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.finish_bisect(false, window, cx);
+                        })),
+                );
+                panel = panel.child(actions);
+            },
+            BisectStatusKind::FoundCulprit => {
+                let culprit = state
+                    .culprit_name
+                    .as_deref()
+                    .or(state.culprit_file.as_deref())
+                    .unwrap_or("unknown");
+                panel = panel
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t::aurora::bisect_found_title(culprit)),
+                    )
+                    .child(div().text_xs().text_color(muted).child(t::aurora::bisect_found_body()));
+
+                let mut actions = h_flex().flex_wrap().gap(SPACE_2).items_center();
+                actions = actions
+                    .child(
+                        Button::new("bisect_verify_play")
+                            .compact()
+                            .small()
+                            .icon(PandoraIcon::Play)
+                            .label(t::aurora::play())
+                            .disabled(busy)
+                            .on_click({
+                                let id = self.instance;
+                                let name = self.instance_name.clone();
+                                let data = self.data.clone();
+                                move |_, window, cx| {
+                                    root::start_instance(id, name.clone(), None, &data, window, cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("bisect_keep_disabled")
+                            .primary()
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_keep_disabled())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_bisect(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("bisect_restore_all")
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_restore_all())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_bisect(false, window, cx);
+                            })),
+                    );
+                if state.can_undo {
+                    actions = actions.child(
+                        Button::new("bisect_undo_found")
+                            .ghost()
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_undo())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.undo_bisect(window, cx);
+                            })),
+                    );
+                }
+                panel = panel.child(actions);
+            },
+            BisectStatusKind::NoCulpritFound => {
+                panel = panel
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t::aurora::bisect_no_culprit_title()),
+                    )
+                    .child(div().text_xs().text_color(muted).child(t::aurora::bisect_no_culprit_body()));
+
+                let mut actions = h_flex().flex_wrap().gap(SPACE_2).items_center();
+                if state.can_undo {
+                    actions = actions.child(
+                        Button::new("bisect_undo_none")
+                            .compact()
+                            .small()
+                            .label(t::aurora::bisect_undo())
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.undo_bisect(window, cx);
+                            })),
+                    );
+                }
+                actions = actions.child(
+                    Button::new("bisect_close_none")
+                        .primary()
+                        .compact()
+                        .small()
+                        .label(t::aurora::bisect_close())
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.finish_bisect(false, window, cx);
+                        })),
+                );
+                panel = panel.child(actions);
+            },
+        }
+
+        Some(panel.into_any_element())
     }
 
     fn install_paths(&self, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
@@ -359,6 +724,18 @@ impl Render for InstanceContentSubpage {
                             }
                         })
                     }))
+            })
+            .when(matches!(self.content_type, ContentType::Mods) && self.bisect_state.is_none(), |this| {
+                this.child(
+                    Button::new("mod_bisect_start")
+                        .label(t::aurora::bisect_start())
+                        .compact()
+                        .small()
+                        .disabled(self.bisect_busy)
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.start_bisect(window, cx);
+                        })),
+                )
             })
             .child(Button::new("update_check").label(t::instance::content::update::check::label(false)).icon(PandoraIcon::RefreshCcw).compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
@@ -495,10 +872,12 @@ impl Render for InstanceContentSubpage {
         let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
             crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, cx)
         });
+        let bisect_panel = self.render_bisect_panel(cx);
 
         components::card(cx).flex().flex_col().gap(SPACE_2).size_full()
             .child(header)
             .when_some(conflict_banner, |this, banner| this.child(banner))
+            .when_some(bisect_panel, |this, panel| this.child(panel))
             .child(div()
                 .id("content-list-area")
                 .relative()

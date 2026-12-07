@@ -1236,6 +1236,42 @@ impl BackendState {
                     }
                 }
             },
+            MessageToBackend::DiagnoseInstanceCrash { id, log_path, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.diagnose_instance_crash(id, log_path));
+                });
+            },
+            MessageToBackend::GetBisectState { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.get_bisect_state(id));
+                });
+            },
+            MessageToBackend::StartModBisect { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.start_mod_bisect(id));
+                });
+            },
+            MessageToBackend::RecordModBisectOutcome { id, crashed, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.record_mod_bisect_outcome(id, crashed));
+                });
+            },
+            MessageToBackend::UndoModBisect { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.undo_mod_bisect(id));
+                });
+            },
+            MessageToBackend::FinishModBisect { id, keep_culprit_disabled, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.finish_mod_bisect(id, keep_culprit_disabled));
+                });
+            },
             MessageToBackend::GetImportFromOtherLauncherJob { channel, launcher, path } => {
                 let result = crate::launcher_import::get_import_from_other_launcher_job(launcher, path);
                 _ = channel.send(result);

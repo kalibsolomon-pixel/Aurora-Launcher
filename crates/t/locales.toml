@@ -5447,3 +5447,49 @@ en = "Play offline"
 en = "Offline"
 [aurora.account_reauthenticate]
 en = "Sign in / refresh Microsoft session"
+[aurora.crash_notification_title]
+en = "${name: &str} crashed — ${cause: &str}"
+[aurora.crash_diagnose_button]
+en = "Diagnose crash"
+[aurora.crash_diagnosis_heading]
+en = "Crash diagnosis"
+[aurora.crash_implicated_mods]
+en = "Mentioned mods:"
+[aurora.crash_open_report]
+en = "Open crash report"
+[aurora.crash_open_config]
+en = "Open config folder"
+[aurora.crash_open_logs]
+en = "View logs"
+[aurora.bisect_title]
+en = "Mod Bisect"
+[aurora.bisect_start]
+en = "Mod Bisect"
+[aurora.bisect_step]
+en = "Step ${step: &str} of ~${total: &str}"
+[aurora.bisect_remaining]
+en = "${remaining: &str} suspects left · testing ${active: &str} now"
+[aurora.bisect_testing_mods]
+en = "Testing:"
+[aurora.bisect_crashed]
+en = "It crashed"
+[aurora.bisect_worked]
+en = "It worked"
+[aurora.bisect_undo]
+en = "Undo"
+[aurora.bisect_cancel]
+en = "Cancel & restore"
+[aurora.bisect_found_title]
+en = "Likely culprit: ${name: &str}"
+[aurora.bisect_found_body]
+en = "All other mods have been restored and this mod is disabled. Launch the game to confirm the crash is gone, then finish."
+[aurora.bisect_keep_disabled]
+en = "Keep disabled & finish"
+[aurora.bisect_restore_all]
+en = "Restore all & finish"
+[aurora.bisect_no_culprit_title]
+en = "No single crashing mod found"
+[aurora.bisect_no_culprit_body]
+en = "The crash could not be narrowed to one mod (it may be a multi-mod interaction, config, or graphics driver issue). Your original mod states have been restored."
+[aurora.bisect_close]
+en = "Close"

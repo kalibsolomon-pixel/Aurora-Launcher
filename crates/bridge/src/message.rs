@@ -278,6 +278,39 @@ pub enum MessageToBackend {
         instance: InstanceID,
         channel: tokio::sync::oneshot::Sender<LogFiles>,
     },
+    /// Runs local crash cause diagnosis on a specific log (or `latest.log`) plus the newest crash report.
+    DiagnoseInstanceCrash {
+        id: InstanceID,
+        log_path: Option<Arc<Path>>,
+        channel: tokio::sync::oneshot::Sender<Option<CrashDiagnosisSummary>>,
+    },
+    /// Loads the persisted Mod Bisect session for an instance, if one exists.
+    GetBisectState {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Result<Option<BisectState>, Arc<str>>>,
+    },
+    /// Starts a new Mod Bisect binary-search session on an instance's mods folder.
+    StartModBisect {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Result<BisectState, Arc<str>>>,
+    },
+    /// Records whether the current Mod Bisect test group crashed or worked.
+    RecordModBisectOutcome {
+        id: InstanceID,
+        crashed: bool,
+        channel: tokio::sync::oneshot::Sender<Result<BisectState, Arc<str>>>,
+    },
+    /// Reverts the previous Mod Bisect outcome.
+    UndoModBisect {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Result<BisectState, Arc<str>>>,
+    },
+    /// Restores all mods (optionally keeping an isolated culprit disabled) and removes the bisect session.
+    FinishModBisect {
+        id: InstanceID,
+        keep_culprit_disabled: bool,
+        channel: tokio::sync::oneshot::Sender<Result<(), Arc<str>>>,
+    },
     GetImportFromOtherLauncherJob {
         channel: tokio::sync::oneshot::Sender<Option<ImportFromOtherLauncherJob>>,
         launcher: OtherLauncher,
@@ -457,6 +490,12 @@ pub enum MessageToFrontend {
         message: Arc<str>,
     },
     PlayReadinessNotice(PlayReadinessNotice),
+    InstanceCrashed {
+        id: InstanceID,
+        instance_name: Arc<str>,
+        exit_code: Option<i32>,
+        diagnosis: CrashDiagnosisSummary,
+    },
     AccountsUpdated {
         accounts: Arc<[Account]>,
         selected_account: Option<Uuid>,
@@ -715,4 +754,44 @@ pub struct PlayReadinessNotice {
 pub struct PlayReadinessResult {
     pub ready: bool,
     pub notices: Vec<PlayReadinessNotice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashDiagnosisAction {
+    OpenMods,
+    OpenSettings,
+    OpenConfigFolder,
+    OpenLogs,
+    StartModBisect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashDiagnosisSummary {
+    pub category: Arc<str>,
+    pub title: Arc<str>,
+    pub message: Arc<str>,
+    pub is_known_cause: bool,
+    pub implicated_mod_ids: Vec<Arc<str>>,
+    pub suggested_action: Option<CrashDiagnosisAction>,
+    pub crash_report_path: Option<Arc<Path>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BisectStatusKind {
+    InProgress,
+    FoundCulprit,
+    NoCulpritFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BisectState {
+    pub status: BisectStatusKind,
+    pub step: u32,
+    pub estimated_total_steps: u32,
+    pub remaining_suspects: usize,
+    pub active_test_count: usize,
+    pub can_undo: bool,
+    pub culprit_file: Option<Arc<str>>,
+    pub culprit_name: Option<Arc<str>>,
+    pub active_test_names: Vec<Arc<str>>,
 }

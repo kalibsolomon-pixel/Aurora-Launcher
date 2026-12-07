@@ -509,70 +509,102 @@ impl BackendState {
 
     fn check_child_processes(&self) {
         let mut any_process_alive = false;
+        let mut crashed_instances: Vec<(InstanceID, Arc<str>, Arc<Path>, Option<i32>)> = Vec::new();
 
-        let mut instance_state = self.instance_state.write();
-        for instance in instance_state.instances.iter_mut() {
-            let mut killed = false;
+        {
+            let mut instance_state = self.instance_state.write();
+            for instance in instance_state.instances.iter_mut() {
+                let mut killed = false;
+                let mut unexpected_crash_code: Option<Option<i32>> = None;
 
-            instance.processes.retain_mut(|process| {
-                match process.try_wait() {
-                    Ok(None) => true,
-                    Ok(Some(status)) => {
-                        log::info!("Child process {} is no longer alive: {}", process.id(), status);
-                        killed = true;
-                        false
+                instance.processes.retain_mut(|process| {
+                    match process.try_wait() {
+                        Ok(None) => true,
+                        Ok(Some(status)) => {
+                            log::info!("Child process {} is no longer alive: {}", process.id(), status);
+                            killed = true;
+                            if !status.success() {
+                                unexpected_crash_code = Some(status.code());
+                            }
+                            false
+                        }
+                        Err(err) => {
+                            log::error!("An error occured while waiting for process {}: {:?}", process.id(), err);
+                            killed = true;
+                            false
+                        },
                     }
-                    Err(err) => {
-                        log::error!("An error occured while waiting for process {}: {:?}", process.id(), err);
-                        killed = true;
-                        false
-                    },
-                }
-            });
-            instance.closing_processes.retain_mut(|(process, _)| {
-                match process.try_wait() {
-                    Ok(None) => true,
-                    Ok(Some(status)) => {
-                        log::info!("Child process {} closed: {}", process.id(), status);
-                        killed = true;
-                        false
-                    }
-                    Err(err) => {
-                        log::error!("An error occured while waiting for closing process {}: {:?}", process.id(), err);
-                        killed = true;
-                        false
-                    },
-                }
-            });
-
-            let now = Instant::now();
-            let to_kill = instance.closing_processes.extract_if(.., |(_, deadline)| {
-                now > *deadline
-            });
-            for (process, _) in to_kill {
-                log::info!("Force killed process {}", process.id());
-                let result = process.kill();
-                killed = true;
-                if let Err(err) = result {
-                    self.send.send_error("Failed to kill instance");
-                    log::error!("Failed to kill instance: {err:?}");
-                }
-            }
-
-            if killed {
-                instance.update_session();
-                self.send.send(instance.create_modify_message());
-            } else if let Some(launch_keepalive) = &instance.launch_keepalive && !launch_keepalive.is_alive() {
-                self.send.send(instance.create_modify_message());
-            } else if instance.has_active_session() {
-                self.send.send(MessageToFrontend::InstancePlaytimeUpdated {
-                    id: instance.id,
-                    playtime: instance.playtime(),
                 });
-            }
+                instance.closing_processes.retain_mut(|(process, _)| {
+                    match process.try_wait() {
+                        Ok(None) => true,
+                        Ok(Some(status)) => {
+                            log::info!("Child process {} closed: {}", process.id(), status);
+                            killed = true;
+                            false
+                        }
+                        Err(err) => {
+                            log::error!("An error occured while waiting for closing process {}: {:?}", process.id(), err);
+                            killed = true;
+                            false
+                        },
+                    }
+                });
 
-            self.restore_mods_folder_if_stopped(instance);
-            any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
+                let now = Instant::now();
+                let to_kill = instance.closing_processes.extract_if(.., |(_, deadline)| {
+                    now > *deadline
+                });
+                for (process, _) in to_kill {
+                    log::info!("Force killed process {}", process.id());
+                    let result = process.kill();
+                    killed = true;
+                    if let Err(err) = result {
+                        self.send.send_error("Failed to kill instance");
+                        log::error!("Failed to kill instance: {err:?}");
+                    }
+                }
+
+                if killed {
+                    instance.update_session();
+                    self.send.send(instance.create_modify_message());
+                } else if let Some(launch_keepalive) = &instance.launch_keepalive && !launch_keepalive.is_alive() {
+                    self.send.send(instance.create_modify_message());
+                } else if instance.has_active_session() {
+                    self.send.send(MessageToFrontend::InstancePlaytimeUpdated {
+                        id: instance.id,
+                        playtime: instance.playtime(),
+                    });
+                }
+
+                if let Some(exit_code) = unexpected_crash_code {
+                    crashed_instances.push((
+                        instance.id,
+                        Arc::from(instance.name.as_str()),
+                        instance.dot_minecraft_path.clone(),
+                        exit_code,
+                    ));
+                }
+
+                self.restore_mods_folder_if_stopped(instance);
+                any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
+            }
+        }
+
+        for (id, instance_name, dot_minecraft_path, exit_code) in crashed_instances {
+            let send = self.send.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(diagnosis) =
+                    crate::crash_bisect::diagnose_from_paths(&dot_minecraft_path, None, exit_code)
+                {
+                    send.send(MessageToFrontend::InstanceCrashed {
+                        id,
+                        instance_name,
+                        exit_code,
+                        diagnosis,
+                    });
+                }
+            });
         }
 
         self.quit_coordinator.set_can_quit(!any_process_alive);

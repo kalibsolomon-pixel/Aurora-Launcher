@@ -5,6 +5,17 @@ use std::fmt::{Debug, Display};
 pub struct PandoraExitStatus(pub(crate) u32);
 
 #[cfg(windows)]
+impl PandoraExitStatus {
+    pub fn success(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn code(&self) -> Option<i32> {
+        Some(self.0 as i32)
+    }
+}
+
+#[cfg(windows)]
 impl Display for PandoraExitStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.0 & 0x80000000 != 0 {
@@ -18,6 +29,21 @@ impl Display for PandoraExitStatus {
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 pub struct PandoraExitStatus(pub(crate) libc::c_int);
+
+#[cfg(unix)]
+impl PandoraExitStatus {
+    pub fn success(&self) -> bool {
+        libc::WIFEXITED(self.0) && libc::WEXITSTATUS(self.0) == 0
+    }
+
+    pub fn code(&self) -> Option<i32> {
+        if libc::WIFEXITED(self.0) {
+            Some(libc::WEXITSTATUS(self.0))
+        } else {
+            None
+        }
+    }
+}
 
 #[cfg(unix)]
 impl Display for PandoraExitStatus {

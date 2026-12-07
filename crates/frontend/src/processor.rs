@@ -166,6 +166,14 @@ impl Processor {
                     crate::readiness::push_readiness_notice(notice, &processor.data, window, cx);
                 });
             },
+            MessageToFrontend::InstanceCrashed { .. } => {
+                self.with_main_window(message, cx, |processor, message, window, cx| {
+                    let MessageToFrontend::InstanceCrashed { id, instance_name, diagnosis, .. } = message else {
+                        unreachable!();
+                    };
+                    crate::readiness::push_crash_notification(id, instance_name, diagnosis, &processor.data, window, cx);
+                });
+            },
             MessageToFrontend::Refresh => {
                 let Some(handle) = self.main_window_handle else {
                     return;

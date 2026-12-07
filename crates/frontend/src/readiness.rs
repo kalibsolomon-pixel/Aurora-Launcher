@@ -1,6 +1,11 @@
 //! Animated fading play-readiness notifications with one-click fix actions.
 
-use bridge::message::{PlayReadinessAction, PlayReadinessNotice};
+use bridge::{
+    instance::InstanceID,
+    message::{
+        CrashDiagnosisAction, CrashDiagnosisSummary, MessageToBackend, PlayReadinessAction, PlayReadinessNotice,
+    },
+};
 use gpui::{App, SharedString, Window};
 use gpui_component::{
     Placement, WindowExt,
@@ -14,6 +19,110 @@ use crate::{
 };
 
 struct PlayReadinessNoticeId;
+struct CrashDiagnosisNoticeId;
+
+/// Displays an unexpected game-exit crash diagnosis as an animated fading notification with a one-click fix action.
+pub fn push_crash_notification(
+    id: InstanceID,
+    instance_name: std::sync::Arc<str>,
+    diagnosis: CrashDiagnosisSummary,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = SharedString::from(t::aurora::crash_notification_title(
+        instance_name.as_ref(),
+        diagnosis.title.as_ref(),
+    ));
+    let message = SharedString::from(diagnosis.message.to_string());
+    let action = diagnosis.suggested_action.unwrap_or(CrashDiagnosisAction::OpenLogs);
+    let label = crash_action_label(action);
+    let data = data.clone();
+
+    let notification = Notification::new()
+        .id1::<CrashDiagnosisNoticeId>(title.clone())
+        .with_type(NotificationType::Warning)
+        .title(title)
+        .message(message)
+        .action(move |_, _, cx| {
+            let data = data.clone();
+            let instance_name = instance_name.clone();
+            Button::new("crash_fix")
+                .primary()
+                .label(label)
+                .on_click(cx.listener(move |note, _, window, cx| {
+                    note.dismiss(window, cx);
+                    execute_crash_action(id, instance_name.clone(), action, &data, window, cx);
+                }))
+        })
+        .autohide(true);
+
+    window.push_notification(notification, cx);
+}
+
+pub fn crash_action_label(action: CrashDiagnosisAction) -> &'static str {
+    match action {
+        CrashDiagnosisAction::OpenMods => t::aurora::readiness_review_mods(),
+        CrashDiagnosisAction::OpenSettings => t::aurora::readiness_open_settings(),
+        CrashDiagnosisAction::OpenConfigFolder => t::aurora::crash_open_config(),
+        CrashDiagnosisAction::OpenLogs => t::aurora::crash_open_logs(),
+        CrashDiagnosisAction::StartModBisect => t::aurora::bisect_start(),
+    }
+}
+
+pub fn execute_crash_action(
+    id: InstanceID,
+    instance_name: std::sync::Arc<str>,
+    action: CrashDiagnosisAction,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match action {
+        CrashDiagnosisAction::OpenMods => {
+            open_instance_tab(instance_name, InstanceSubpageType::Mods, window, cx);
+        },
+        CrashDiagnosisAction::OpenSettings => {
+            open_instance_tab(instance_name, InstanceSubpageType::Settings, window, cx);
+        },
+        CrashDiagnosisAction::OpenLogs => {
+            open_instance_tab(instance_name, InstanceSubpageType::Logs, window, cx);
+        },
+        CrashDiagnosisAction::OpenConfigFolder => {
+            let config_dir = data
+                .instances
+                .read(cx)
+                .entries
+                .get(&id)
+                .map(|entry| entry.read(cx).dot_minecraft_folder.join("config"));
+            if let Some(dir) = config_dir {
+                crate::open_folder(&dir, window, cx);
+            }
+        },
+        CrashDiagnosisAction::StartModBisect => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            data.backend_handle.send(MessageToBackend::StartModBisect {
+                id,
+                channel: tx,
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    let result = rx.await;
+                    _ = cx.update(|window, cx| {
+                        if let Ok(Err(err)) = result {
+                            if !err.contains("already in progress") {
+                                let note: Notification =
+                                    (NotificationType::Warning, SharedString::from(err.to_string())).into();
+                                window.push_notification(note.autohide(true), cx);
+                            }
+                        }
+                        open_instance_tab(instance_name, InstanceSubpageType::Mods, window, cx);
+                    });
+                })
+                .detach();
+        },
+    }
+}
 
 /// Displays a play-readiness blocker or quick-play advisory as an animated fading notification with an optional
 /// one-click fix action.

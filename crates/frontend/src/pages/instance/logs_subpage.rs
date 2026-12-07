@@ -1,23 +1,43 @@
 use std::{path::Path, sync::Arc};
 
 use bridge::{
-    handle::BackendHandle, instance::InstanceID, message::{LogFiles, MessageToBackend}
+    handle::BackendHandle,
+    instance::InstanceID,
+    message::{CrashDiagnosisSummary, LogFiles, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::{Button, ButtonVariants}, h_flex, select::{Select, SelectEvent, SelectState}, spinner::Spinner, v_flex, ActiveTheme as _, Sizable
 };
 
-use crate::{component::{named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, readonly_text_field::{ReadonlyTextField, ReadonlyTextFieldWithControls}}, entity::instance::InstanceEntry, icon::PandoraIcon, root};
+use crate::{
+    aurora_ui::{
+        components,
+        tokens::{SPACE_1, SPACE_2, SPACE_3},
+    },
+    component::{
+        named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
+        readonly_text_field::{ReadonlyTextField, ReadonlyTextFieldWithControls},
+    },
+    entity::{DataEntities, instance::InstanceEntry},
+    icon::PandoraIcon,
+    root,
+};
 
 pub struct InstanceLogsSubpage {
     instance: InstanceID,
+    instance_name: SharedString,
+    data: DataEntities,
     backend_handle: BackendHandle,
     log_content: Option<Entity<ReadonlyTextFieldWithControls>>,
     no_available_logs: bool,
     available_logs: Option<Entity<SelectState<NamedDropdown<Arc<Path>>>>>,
     clean_old_logs_text: Option<SharedString>,
     last_selected_path: Option<Arc<Path>>,
+    diagnosis: Option<CrashDiagnosisSummary>,
+    diagnosis_explicit: bool,
+    diagnosis_dismissed: bool,
+    _diagnose_task: Task<()>,
     _read_log_task: Option<Task<()>>,
     _get_log_files_task: Task<()>,
     _dropdown_change_subscrption: Option<Subscription>,
@@ -26,21 +46,29 @@ pub struct InstanceLogsSubpage {
 impl InstanceLogsSubpage {
     pub fn new(
         instance: &Entity<InstanceEntry>,
+        data: &DataEntities,
         backend_handle: BackendHandle,
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let instance = instance.read(cx);
         let instance_id = instance.id;
+        let instance_name = instance.name.clone();
 
         let mut this = Self {
             instance: instance_id,
+            instance_name,
+            data: data.clone(),
             backend_handle,
             log_content: None,
             no_available_logs: false,
             available_logs: None,
             clean_old_logs_text: None,
             last_selected_path: None,
+            diagnosis: None,
+            diagnosis_explicit: false,
+            diagnosis_dismissed: false,
+            _diagnose_task: Task::ready(()),
             _read_log_task: None,
             _get_log_files_task: Task::ready(()),
             _dropdown_change_subscrption: None,
@@ -49,6 +77,31 @@ impl InstanceLogsSubpage {
         this.get_log_files(window, cx);
 
         this
+    }
+
+    fn diagnose_log(&mut self, log_path: Option<Arc<Path>>, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if explicit {
+            self.diagnosis_explicit = true;
+            self.diagnosis_dismissed = false;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::DiagnoseInstanceCrash {
+            id: self.instance,
+            log_path,
+            channel: tx,
+        });
+        self._diagnose_task = cx.spawn_in(window, async move |page, cx| {
+            let Ok(diagnosis) = rx.await else {
+                return;
+            };
+            let _ = page.update_in(cx, |page, _, cx| {
+                page.diagnosis = diagnosis;
+                if page.diagnosis.as_ref().is_some_and(|d| d.is_known_cause) {
+                    page.diagnosis_dismissed = false;
+                }
+                cx.notify();
+            });
+        });
     }
 }
 
@@ -107,6 +160,7 @@ impl InstanceLogsSubpage {
                                 path: selected.clone(),
                                 send,
                             });
+                            page.diagnose_log(Some(selected.clone()), false, window, cx);
 
                             let backend_handle = page.backend_handle.clone();
                             page.log_content = Some(cx.new(move |cx| {
@@ -151,6 +205,103 @@ impl InstanceLogsSubpage {
             instance: self.instance,
             channel: send,
         });
+        self.diagnose_log(None, false, window, cx);
+    }
+
+    fn render_diagnosis_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.diagnosis_dismissed {
+            return None;
+        }
+        let diagnosis = self.diagnosis.as_ref()?;
+        if !diagnosis.is_known_cause && !self.diagnosis_explicit {
+            return None;
+        }
+
+        let theme = cx.theme();
+        let accent_color = if diagnosis.is_known_cause {
+            theme.warning
+        } else {
+            theme.muted_foreground
+        };
+        let muted = theme.muted_foreground;
+
+        let mut body = v_flex()
+            .flex_1()
+            .gap(SPACE_1)
+            .child(
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(diagnosis.title.to_string()))
+                    .child(div().text_xs().text_color(muted).child(t::aurora::crash_diagnosis_heading())),
+            )
+            .child(div().text_sm().child(diagnosis.message.to_string()));
+
+        if !diagnosis.implicated_mod_ids.is_empty() {
+            let mut chips = h_flex()
+                .flex_wrap()
+                .gap(SPACE_1)
+                .items_center()
+                .child(div().text_xs().text_color(muted).child(t::aurora::crash_implicated_mods()));
+            for mod_id in &diagnosis.implicated_mod_ids {
+                chips = chips.child(components::chip(mod_id.to_string(), false, cx));
+            }
+            body = body.child(chips);
+        }
+
+        let mut actions = h_flex().gap(SPACE_2).items_center().flex_none();
+        if let Some(action) = diagnosis.suggested_action {
+            let id = self.instance;
+            let name = Arc::<str>::from(self.instance_name.as_str());
+            let data = self.data.clone();
+            actions = actions.child(
+                Button::new("crash_diagnosis_action")
+                    .primary()
+                    .compact()
+                    .small()
+                    .label(crate::readiness::crash_action_label(action))
+                    .on_click(move |_, window, cx| {
+                        crate::readiness::execute_crash_action(id, name.clone(), action, &data, window, cx);
+                    }),
+            );
+        }
+        if let Some(crash_report_path) = diagnosis.crash_report_path.clone() {
+            actions = actions.child(
+                Button::new("crash_open_report")
+                    .compact()
+                    .small()
+                    .label(t::aurora::crash_open_report())
+                    .on_click(move |_, _, _| {
+                        let _ = open::that_detached(crash_report_path.as_ref());
+                    }),
+            );
+        }
+        actions = actions.child(
+            Button::new("dismiss_crash_diagnosis")
+                .ghost()
+                .small()
+                .icon(PandoraIcon::Close)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.diagnosis_dismissed = true;
+                    cx.notify();
+                })),
+        );
+
+        Some(
+            h_flex()
+                .w_full()
+                .mb(SPACE_2)
+                .px(SPACE_3)
+                .py(SPACE_2)
+                .gap(SPACE_3)
+                .items_center()
+                .border_1()
+                .border_color(accent_color.opacity(0.6))
+                .bg(accent_color.opacity(0.10))
+                .child(body)
+                .child(actions)
+                .into_any_element(),
+        )
     }
 }
 
@@ -190,6 +341,17 @@ impl Render for InstanceLogsSubpage {
             }
         }
 
+        header = header.child(
+            Button::new("diagnose_crash")
+                .label(t::aurora::crash_diagnose_button())
+                .compact()
+                .small()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let selected = this.last_selected_path.clone();
+                    this.diagnose_log(selected, true, window, cx);
+                })),
+        );
+
         if let Some(clean_old_logs_text) = self.clean_old_logs_text.clone() {
             header = header.child(Button::new("cleanold").label(clean_old_logs_text).primary().compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
@@ -201,6 +363,13 @@ impl Render for InstanceLogsSubpage {
             }));
         }
 
-        v_flex().p_4().size_full().child(header).child(content)
+        let diagnosis_card = self.render_diagnosis_card(cx);
+
+        v_flex()
+            .p_4()
+            .size_full()
+            .child(header)
+            .when_some(diagnosis_card, |this, card| this.child(card))
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

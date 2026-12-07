@@ -287,7 +287,7 @@ impl InstanceSubpageType {
                 InstanceQuickplaySubpage::new(instance, data, QuickplayLayout::Worlds, window, cx)
             })),
             InstanceSubpageType::Logs => InstanceSubpage::Logs(cx.new(|cx| {
-                InstanceLogsSubpage::new(instance, backend_handle, window, cx)
+                InstanceLogsSubpage::new(instance, data, backend_handle, window, cx)
             })),
             InstanceSubpageType::Mods => InstanceSubpage::Mods(cx.new(|cx| {
                 InstanceContentSubpage::new(instance, ContentType::Mods, data, backend_handle, window, cx)

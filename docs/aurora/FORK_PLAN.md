@@ -163,7 +163,7 @@ lacks. Work proceeds roughly in this order:
    adding Aurora Client or Ephemera to an existing Fabric instance. (Done.)
 4. Play readiness: why Play won't work and the fix, shown as the launcher's
    fading notifications. (Done.)
-5. Crash cause detection and Mod Bisect.
+5. Crash cause detection and Mod Bisect. (Done.)
 6. Aurora Client update safety: a review before applying, the previous JAR kept
    for rollback, and old JAR cleanup.
 7. World backups and restore.
@@ -216,6 +216,19 @@ Done so far:
   Open worlds). When Microsoft sign-in fails during launch, the launcher offers
   an explicit Play offline button on a fading notification instead of silently
   falling back to offline mode.
+- Crash cause detection and Mod Bisect: `crates/aurora/src/crash.rs` and
+  `crates/backend/src/crash_bisect.rs` classify Minecraft crashes locally from
+  bounded tails of `latest.log`, archived `.log.gz` files, and newest
+  `crash-*.txt` reports (Java compatibility, Fabric/Forge dependency errors,
+  mod config conflicts, corrupt configs, Mixin failures, OutOfMemoryError,
+  GPU drivers, native crashes, disk full) and extract implicated mod IDs.
+  Unexpected non-zero game exits show a fading crash notification with a
+  one-click fix action; the Logs tab shows an inline Crash Diagnosis card with
+  a manual "Diagnose crash" button and direct crash-report open. `crates/aurora/src/bisect.rs`
+  persists schema-1 Mod Bisect sessions in `<instance_root>/.mod-bisect.json`,
+  protects core mods (`aurora`, `fabric-api`, `fabric`), safely renames only
+  validated `.jar` / `.jar.disabled` files, and is driven from a guided panel
+  on the Mods tab (Play, It crashed, It worked, Undo, Keep disabled / Restore all).
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a
