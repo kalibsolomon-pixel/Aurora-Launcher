@@ -3,7 +3,7 @@ use std::{cmp::Ordering, io::Write, path::Path, sync::Arc, time::Duration};
 use bridge::instance::InstanceContentSummary;
 use gpui::{App, BorrowAppContext, SharedString, Task};
 use rand::RngCore;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType};
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +91,18 @@ pub struct InterfaceConfig {
     /// Lowercased trimmed server addresses pinned as favourites across Home, Overview, and Worlds.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub favourite_servers: FxHashSet<String>,
+    /// Instance names pinned to the top of the Instances page.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub pinned_instances: FxHashSet<String>,
+    /// User-defined tags per instance name.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_tags: FxHashMap<String, Vec<String>>,
+    /// SHA-256 hex digests of favourited skins in the skin library.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub favourite_skins: FxHashSet<String>,
+    /// Optional user-assigned display names for skins, keyed by SHA-256 hex digest.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub skin_names: FxHashMap<String, String>,
 
     // Content
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -181,6 +193,70 @@ impl InterfaceConfig {
             true
         } else {
             false
+        }
+    }
+
+    pub fn is_instance_pinned(&self, name: &str) -> bool {
+        self.pinned_instances.contains(name)
+    }
+
+    pub fn toggle_instance_pinned(&mut self, name: &str) -> bool {
+        if !self.pinned_instances.remove(name) {
+            self.pinned_instances.insert(name.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn tags_for_instance(&self, name: &str) -> &[String] {
+        self.instance_tags.get(name).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn set_instance_tags(&mut self, name: &str, tags: Vec<String>) {
+        let mut cleaned = Vec::new();
+        for raw in tags {
+            let tag = raw.trim();
+            if !tag.is_empty()
+                && tag.len() <= 32
+                && !cleaned.iter().any(|existing: &String| existing.eq_ignore_ascii_case(tag))
+            {
+                cleaned.push(tag.to_owned());
+            }
+        }
+        if cleaned.is_empty() {
+            self.instance_tags.remove(name);
+        } else {
+            self.instance_tags.insert(name.to_owned(), cleaned);
+        }
+    }
+
+    pub fn is_skin_favourite(&self, sha256_hex: &str) -> bool {
+        self.favourite_skins.contains(sha256_hex)
+    }
+
+    pub fn toggle_skin_favourite(&mut self, sha256_hex: &str) -> bool {
+        if !self.favourite_skins.remove(sha256_hex) {
+            self.favourite_skins.insert(sha256_hex.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn skin_name(&self, sha256_hex: &str) -> Option<&str> {
+        self.skin_names.get(sha256_hex).map(String::as_str)
+    }
+
+    pub fn set_skin_name(&mut self, sha256_hex: &str, name: Option<String>) {
+        let cleaned = name.map(|s| s.trim().chars().take(48).collect::<String>());
+        match cleaned {
+            Some(value) if !value.is_empty() => {
+                self.skin_names.insert(sha256_hex.to_owned(), value);
+            },
+            _ => {
+                self.skin_names.remove(sha256_hex);
+            },
         }
     }
 
@@ -368,6 +444,10 @@ impl Default for InterfaceConfig {
             instance_subpage: Default::default(),
             playtime_range: PlaytimeRange::default(),
             favourite_servers: FxHashSet::default(),
+            pinned_instances: FxHashSet::default(),
+            instance_tags: FxHashMap::default(),
+            favourite_skins: FxHashSet::default(),
+            skin_names: FxHashMap::default(),
             collapse_capes_in_skins_page: false,
             skin_list_sort_desc: false,
             skin_list_show_3d: true,

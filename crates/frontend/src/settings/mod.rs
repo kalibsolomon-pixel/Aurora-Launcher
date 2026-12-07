@@ -811,7 +811,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
 fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Settings {
     Settings {
         pages: vec![
-            general::create_page(window, cx),
+            general::create_page(data, window, cx),
             appearance::create_page(data, window, cx),
             java::create_page(),
             network::create_page(),

@@ -3,7 +3,12 @@ use std::{cell::RefCell, num::NonZeroUsize, ops::Range, rc::Rc, sync::Arc};
 use ftree::FenwickTree;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    button::Button, h_flex, input::{Input, InputEvent, InputState}, scroll::{Scrollbar, ScrollbarHandle}, v_flex, ActiveTheme as _, Icon, Sizable
+    ActiveTheme as _, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    scroll::{Scrollbar, ScrollbarHandle},
+    v_flex,
 };
 use lru::LruCache;
 use rustc_hash::FxBuildHasher;
@@ -29,6 +34,32 @@ struct CachedShapedLines {
     item_lines: LruCache<usize, WrappedLines, FxBuildHasher>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogSeverityFilter {
+    #[default]
+    All,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogSeverityFilter {
+    fn matches(self, level: GameOutputLogLevel) -> bool {
+        match self {
+            Self::All => true,
+            Self::Info => matches!(
+                level,
+                GameOutputLogLevel::Info | GameOutputLogLevel::Warn | GameOutputLogLevel::Error | GameOutputLogLevel::Fatal
+            ),
+            Self::Warn => matches!(
+                level,
+                GameOutputLogLevel::Warn | GameOutputLogLevel::Error | GameOutputLogLevel::Fatal
+            ),
+            Self::Error => matches!(level, GameOutputLogLevel::Error | GameOutputLogLevel::Fatal),
+        }
+    }
+}
+
 pub struct GameOutputItemState {
     items: Vec<GameOutputItem>,
     last_scrolled_item: usize,
@@ -36,6 +67,7 @@ pub struct GameOutputItemState {
     total_line_count: usize,
     cached_shaped_lines: CachedShapedLines,
     search_query: SharedString,
+    severity_filter: LogSeverityFilter,
 }
 
 pub struct GameOutput {
@@ -92,6 +124,7 @@ impl GameOutput {
                     item_lines: LruCache::with_hasher(NonZeroUsize::new(256).unwrap(), FxBuildHasher),
                 },
                 search_query: SharedString::new_static(""),
+                severity_filter: LogSeverityFilter::All,
             }),
             time_column_width: Default::default(),
             level_column_width: Default::default(),
@@ -154,30 +187,35 @@ impl GameOutput {
             };
 
             let mut highlighted_text = None;
+            let mut skip_item = !item_state.severity_filter.matches(msg.level);
 
-            if !item_state.search_query.is_empty() {
+            if !skip_item && !item_state.search_query.is_empty() {
                 for (line_index, line) in msg.text.iter().enumerate() {
                     if let Some(found) = line.find(item_state.search_query.as_str()) {
-                        highlighted_text = Some((line_index, found..found+item_state.search_query.as_str().len()));
+                        highlighted_text = Some((line_index, found..found + item_state.search_query.as_str().len()));
                         break;
                     }
                 }
                 if highlighted_text.is_none() {
-                    // Item doesn't match search query, push skipped item
-                    let backup_total_lines_while_skipped = msg.text.len();
-                    item_state.item_sizes.push(0);
-                    item_state.items.push(GameOutputItem {
-                        time: TimeShapedLine::Timestamp(msg.time),
-                        level: shaped_level.clone(),
-                        text: msg.text.clone(),
-                        index: item_state.items.len(),
-                        backup_total_lines_while_skipped,
-                        total_lines: 0,
-                        highlighted_text: None,
-                        skip: true,
-                    });
-                    continue;
+                    skip_item = true;
                 }
+            }
+
+            if skip_item {
+                let backup_total_lines_while_skipped = msg.text.len();
+                item_state.item_sizes.push(0);
+                item_state.items.push(GameOutputItem {
+                    time: TimeShapedLine::Timestamp(msg.time),
+                    raw_level: msg.level,
+                    level: shaped_level.clone(),
+                    text: msg.text.clone(),
+                    index: item_state.items.len(),
+                    backup_total_lines_while_skipped,
+                    total_lines: 0,
+                    highlighted_text: None,
+                    skip: true,
+                });
+                continue;
             }
 
             let total_lines = msg.text.len();
@@ -185,6 +223,7 @@ impl GameOutput {
             item_state.total_line_count += total_lines;
             item_state.items.push(GameOutputItem {
                 time: TimeShapedLine::Timestamp(msg.time),
+                raw_level: msg.level,
                 level: shaped_level.clone(),
                 text: msg.text.clone(),
                 index: item_state.items.len(),
@@ -209,6 +248,7 @@ enum TimeShapedLine {
 
 struct GameOutputItem {
     time: TimeShapedLine,
+    raw_level: GameOutputLogLevel,
     level: Arc<ShapedLine>,
 
     text: Arc<[Arc<str>]>,
@@ -825,6 +865,7 @@ pub struct GameOutputRoot {
     scroll_handler: ScrollHandler,
     game_output: Entity<GameOutput>,
     search_state: Entity<InputState>,
+    severity_filter: LogSeverityFilter,
     _search_task: Task<()>,
     _search_input_subscription: Subscription,
     focus_handle: FocusHandle,
@@ -955,10 +996,88 @@ impl GameOutputRoot {
             scroll_handler: ScrollHandler { state: scroll_state },
             game_output,
             search_state,
+            severity_filter: LogSeverityFilter::All,
             _search_task: Task::ready(()),
             _search_input_subscription,
             focus_handle,
         }
+    }
+
+    fn apply_filters(&mut self, search_pattern: SharedString, severity: LogSeverityFilter, window: &mut Window, cx: &mut Context<Self>) {
+        let item_state = self.game_output.update(cx, |game_output, _| game_output.item_state.take());
+
+        let Some(mut item_state) = item_state else {
+            return; // Already filtering
+        };
+
+        let trimmed_empty = search_pattern.trim().is_empty();
+        let search_state = self.search_state.clone();
+        search_state.update(cx, |input, cx| input.set_loading(true, window, cx));
+
+        self._search_task = cx.spawn_in(window, async move |this, window| {
+            let mut lengths = Vec::with_capacity(item_state.items.len());
+            item_state.total_line_count = 0;
+            for item in &mut item_state.items {
+                let original_lines = if item.skip {
+                    item.backup_total_lines_while_skipped
+                } else {
+                    item.total_lines
+                };
+                let mut matches = severity.matches(item.raw_level);
+                let mut highlight = None;
+                if matches && !trimmed_empty {
+                    for (line_index, line) in item.text.iter().enumerate() {
+                        if let Some(found) = line.find(search_pattern.as_str()) {
+                            highlight = Some((line_index, found..found + search_pattern.as_str().len()));
+                            break;
+                        }
+                    }
+                    if highlight.is_none() {
+                        matches = false;
+                    }
+                }
+                if matches {
+                    item.total_lines = original_lines;
+                    item.backup_total_lines_while_skipped = original_lines;
+                    item.highlighted_text = highlight;
+                    item.skip = false;
+                    item_state.total_line_count += original_lines;
+                    lengths.push(original_lines);
+                } else {
+                    item.backup_total_lines_while_skipped = original_lines;
+                    item.total_lines = 0;
+                    item.highlighted_text = None;
+                    item.skip = true;
+                    lengths.push(0);
+                }
+            }
+            item_state.item_sizes = FenwickTree::from_iter(lengths.into_iter());
+            item_state.cached_shaped_lines.item_lines.clear();
+            item_state.search_query = if trimmed_empty {
+                SharedString::new_static("")
+            } else {
+                search_pattern
+            };
+            item_state.severity_filter = severity;
+
+            _ = this.update_in(window, |this, window, cx| {
+                this.game_output.update(cx, |game_output, _| {
+                    game_output.item_state = Some(item_state);
+                });
+                this.search_state.update(cx, |input, cx| input.set_loading(false, window, cx));
+                cx.notify();
+            });
+        });
+    }
+
+    fn set_severity_filter(&mut self, severity: LogSeverityFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.severity_filter == severity {
+            return;
+        }
+        self.severity_filter = severity;
+        let query = self.search_state.read(cx).value();
+        self.apply_filters(query, severity, window, cx);
+        cx.notify();
     }
 
     fn on_search_input_event(
@@ -971,103 +1090,91 @@ impl GameOutputRoot {
         let InputEvent::PressEnter { secondary: false, shift: _ } = event else {
             return;
         };
-
-        let item_state = self.game_output.update(cx, |game_output, _| game_output.item_state.take());
-
-        let Some(mut item_state) = item_state else {
-            return; // Already searching
-        };
-
         let search_pattern = state.read(cx).value();
-        if search_pattern.trim().is_empty() {
-            self._search_task = cx.spawn_in(window, async move |this, window| {
-                let mut lengths = Vec::new();
-                item_state.total_line_count = 0;
-                for item in &mut item_state.items {
-                    if item.skip {
-                        item.total_lines = item.backup_total_lines_while_skipped;
-                    }
-
-                    item.skip = false;
-                    item.highlighted_text = None;
-
-                    item_state.total_line_count += item.total_lines;
-                    lengths.push(item.total_lines);
-                }
-                item_state.item_sizes = FenwickTree::from_iter(lengths.into_iter());
-                item_state.cached_shaped_lines.item_lines.clear();
-                item_state.search_query = SharedString::new_static("");
-
-                this.update_in(window, |this, window, cx| {
-                    this.game_output.update(cx, |game_output, _| {
-                        game_output.item_state = Some(item_state);
-                    });
-                    this.search_state.update(cx, |input, cx| input.set_loading(false, window, cx));
-                    cx.notify();
-                }).unwrap();
-            });
-        } else {
-            self._search_task = cx.spawn_in(window, async move |this, window| {
-                let mut lengths = Vec::new();
-                item_state.total_line_count = 0;
-                for item in &mut item_state.items {
-                    let mut contains = None;
-                    for (line_index, line) in item.text.iter().enumerate() {
-                        if let Some(found) = line.find(search_pattern.as_str()) {
-                            contains = Some((line_index, found..found+search_pattern.as_str().len()));
-                            break;
-                        }
-                    }
-                    if contains.is_some() {
-                        lengths.push(item.total_lines);
-                        item_state.total_line_count += item.total_lines;
-
-                        item.highlighted_text = contains;
-                        item.skip = false;
-                    } else {
-                        item.backup_total_lines_while_skipped = item.total_lines;
-                        item.total_lines = 0;
-                        lengths.push(0);
-
-                        item.skip = true;
-                    }
-                }
-                item_state.item_sizes = FenwickTree::from_iter(lengths.into_iter());
-                item_state.cached_shaped_lines.item_lines.clear();
-                item_state.search_query = search_pattern;
-
-                this.update_in(window, |this, window, cx| {
-                    this.game_output.update(cx, |game_output, _| {
-                        game_output.item_state = Some(item_state);
-                    });
-                    this.search_state.update(cx, |input, cx| input.set_loading(false, window, cx));
-                    cx.notify();
-                })
-                .unwrap();
-            });
-        }
-
-        state.update(cx, |input, cx| input.set_loading(true, window, cx));
+        self.apply_filters(search_pattern, self.severity_filter, window, cx);
     }
 }
 
 impl Render for GameOutputRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let search = Input::new(&self.search_state).prefix(Icon::new(PandoraIcon::Search).small());
+        let following_tail = self.scroll_handler.state.borrow().scrolling == GameOutputScrolling::Bottom;
+
+        let severity_tabs = crate::aurora_ui::components::tab_strip(cx)
+            .child(
+                crate::aurora_ui::components::tab(
+                    "log-sev-all",
+                    t::aurora::logs_severity_all(),
+                    self.severity_filter == LogSeverityFilter::All,
+                    cx,
+                )
+                .on_click(cx.listener(|root, _, window, cx| root.set_severity_filter(LogSeverityFilter::All, window, cx))),
+            )
+            .child(
+                crate::aurora_ui::components::tab(
+                    "log-sev-info",
+                    t::aurora::logs_severity_info(),
+                    self.severity_filter == LogSeverityFilter::Info,
+                    cx,
+                )
+                .on_click(cx.listener(|root, _, window, cx| root.set_severity_filter(LogSeverityFilter::Info, window, cx))),
+            )
+            .child(
+                crate::aurora_ui::components::tab(
+                    "log-sev-warn",
+                    t::aurora::logs_severity_warn(),
+                    self.severity_filter == LogSeverityFilter::Warn,
+                    cx,
+                )
+                .on_click(cx.listener(|root, _, window, cx| root.set_severity_filter(LogSeverityFilter::Warn, window, cx))),
+            )
+            .child(
+                crate::aurora_ui::components::tab(
+                    "log-sev-error",
+                    t::aurora::logs_severity_error(),
+                    self.severity_filter == LogSeverityFilter::Error,
+                    cx,
+                )
+                .on_click(cx.listener(|root, _, window, cx| root.set_severity_filter(LogSeverityFilter::Error, window, cx))),
+            );
+
+        let follow_button = {
+            let mut btn = Button::new("follow-tail")
+                .small()
+                .compact()
+                .label(t::aurora::logs_follow_tail())
+                .on_click(cx.listener(|root, _, _, cx| {
+                    let mut state = root.scroll_handler.state.borrow_mut();
+                    if state.scrolling == GameOutputScrolling::Bottom {
+                        let current = state.offset();
+                        state.scrolling = GameOutputScrolling::Top { offset: current };
+                    } else {
+                        state.scrolling = GameOutputScrolling::Bottom;
+                    }
+                    cx.notify();
+                }));
+            if following_tail {
+                btn = btn.primary();
+            }
+            btn
+        };
 
         let bar = h_flex()
             .w_full()
             .rounded(cx.theme().radius)
             .id("controls")
             .flex_1()
-            .gap_4()
-            .child(search)
-            .child(Button::new("top").label(t::common::nav::top()).on_click(cx.listener(|root, _, _, cx| {
+            .gap_3()
+            .items_center()
+            .child(div().flex_1().child(search))
+            .child(severity_tabs)
+            .child(follow_button)
+            .child(Button::new("top").small().compact().label(t::common::nav::top()).on_click(cx.listener(|root, _, _, cx| {
                 let mut state = root.scroll_handler.state.borrow_mut();
                 state.scrolling = GameOutputScrolling::Top { offset: Pixels::ZERO };
                 cx.notify();
             })))
-            .child(Button::new("bottom").label(t::common::nav::bottom()).on_click(cx.listener(|root, _, _, cx| {
+            .child(Button::new("bottom").small().compact().label(t::common::nav::bottom()).on_click(cx.listener(|root, _, _, cx| {
                 let mut state = root.scroll_handler.state.borrow_mut();
                 state.scrolling = GameOutputScrolling::Bottom;
                 cx.notify();

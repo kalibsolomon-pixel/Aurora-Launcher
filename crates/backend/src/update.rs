@@ -104,6 +104,65 @@ pub async fn check_for_updates(http_client: reqwest::Client, send: FrontendHandl
     });
 }
 
+/// Explicit user-triggered update check returning either an available `UpdatePrompt`, `None` when up to date,
+/// or a human-readable error message.
+pub async fn check_for_updates_manual(http_client: reqwest::Client) -> Result<Option<UpdatePrompt>, String> {
+    if option_env!("PANDORA_UPDATE_PUBKEY").is_none() {
+        return Err("Automatic launcher updates are disabled in development builds.".into());
+    }
+    let Some(version) = option_env!("PANDORA_RELEASE_VERSION") else {
+        return Err("Unable to check for updates: build release version is not configured.".into());
+    };
+    let Some(repository_url) = option_env!("GITHUB_REPOSITORY_URL") else {
+        return Err("Unable to check for updates: release repository URL is not configured.".into());
+    };
+
+    let current_version = schema::forge::VersionFragment::string_to_parts(version);
+    let url = format!("{repository_url}/releases/latest/download/update_manifest_{}.json", std::env::consts::OS);
+    let response = http_client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("Could not reach update server: {err}"))?;
+    if response.status() != StatusCode::OK {
+        return Err(format!("Update server returned HTTP {}.", response.status().as_u16()));
+    }
+    let manifest_bytes = response
+        .bytes()
+        .await
+        .map_err(|err| format!("Could not read update manifest: {err}"))?;
+    let manifest = serde_json::from_slice::<UpdateManifest>(&manifest_bytes)
+        .map_err(|err| format!("Update manifest is malformed: {err}"))?;
+
+    let update_version = schema::forge::VersionFragment::string_to_parts(&manifest.version);
+    if current_version >= update_version {
+        return Ok(None);
+    }
+
+    let exes = if let Some(universal) = manifest.downloads.archs.get("universal") {
+        universal
+    } else if let Some(exes) = manifest.downloads.archs.get(std::env::consts::ARCH) {
+        exes
+    } else {
+        return Err(format!("No update package published for architecture '{}'.", std::env::consts::ARCH));
+    };
+
+    let Some(install_type) = determine_update_install_type() else {
+        return Err("Could not determine how Aurora Launcher is installed.".into());
+    };
+    let install_type_key = install_type.key();
+    let Some(executable) = exes.exes.get(install_type_key) else {
+        return Err(format!("No update package published for install type '{install_type_key}'."));
+    };
+
+    Ok(Some(UpdatePrompt {
+        old_version: version.into(),
+        new_version: manifest.version.clone(),
+        install_type,
+        exe: executable.clone(),
+    }))
+}
+
 fn determine_update_install_type() -> Option<UpdateInstallType> {
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         return Some(UpdateInstallType::AppImage(appimage.into()));

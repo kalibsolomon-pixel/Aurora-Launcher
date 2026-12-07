@@ -1249,11 +1249,11 @@ impl BackendState {
             MessageToBackend::GetLogFiles { instance: id, channel } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     let logs = instance.dot_minecraft_path.join("logs");
+                    let crash_reports = instance.dot_minecraft_path.join("crash-reports");
+                    let mut paths_with_time = Vec::new();
+                    let mut total_gzipped_size = 0u64;
 
                     if let Ok(read_dir) = std::fs::read_dir(logs) {
-                        let mut paths_with_time = Vec::new();
-                        let mut total_gzipped_size = 0;
-
                         for file in read_dir {
                             let Ok(entry) = file else {
                                 continue;
@@ -1277,12 +1277,36 @@ impl BackendState {
 
                             paths_with_time.push((Arc::from(entry.path()), created.max(modified)));
                         }
-
-                        paths_with_time.sort_by_key(|(_, t)| *t);
-                        let paths = paths_with_time.into_iter().map(|(p, _)| p).rev().collect();
-
-                        let _ = channel.send(LogFiles { paths, total_gzipped_size: total_gzipped_size.min(usize::MAX as u64) as usize });
                     }
+
+                    if let Ok(read_dir) = std::fs::read_dir(crash_reports) {
+                        for file in read_dir {
+                            let Ok(entry) = file else {
+                                continue;
+                            };
+                            let Ok(metadata) = entry.metadata() else {
+                                continue;
+                            };
+                            if !metadata.is_file() {
+                                continue;
+                            }
+                            let filename = entry.file_name();
+                            let Some(filename) = filename.to_str() else {
+                                continue;
+                            };
+                            if !filename.starts_with("crash-") || !filename.ends_with(".txt") {
+                                continue;
+                            }
+                            let created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
+                            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                            paths_with_time.push((Arc::from(entry.path()), created.max(modified)));
+                        }
+                    }
+
+                    paths_with_time.sort_by_key(|(_, t)| *t);
+                    let paths = paths_with_time.into_iter().map(|(p, _)| p).rev().collect();
+
+                    let _ = channel.send(LogFiles { paths, total_gzipped_size: total_gzipped_size.min(usize::MAX as u64) as usize });
                 }
             },
             MessageToBackend::DiagnoseInstanceCrash { id, log_path, channel } => {
@@ -1852,6 +1876,21 @@ impl BackendState {
             },
             MessageToBackend::InstallUpdate { update, modal_action } => {
                 tokio::task::spawn(crate::update::install_update(self.http_client_provider.redirecting(), self.directories.clone(), self.send.clone(), update, modal_action));
+            },
+            MessageToBackend::CheckForLauncherUpdate { channel } => {
+                let client = self.http_client_provider.redirecting();
+                tokio::task::spawn(async move {
+                    let result = crate::update::check_for_updates_manual(client).await.map_err(Arc::from);
+                    _ = channel.send(result);
+                });
+            },
+            MessageToBackend::CreateLauncherShortcut { location, channel } => {
+                tokio::task::spawn_blocking(move || {
+                    let result = crate::shortcut::create_launcher_shortcut(location)
+                        .map(Arc::from)
+                        .map_err(Arc::from);
+                    _ = channel.send(result);
+                });
             },
             MessageToBackend::ImportFromOtherLauncher { launcher, import_job, modal_action } => {
                 crate::launcher_import::import_from_other_launcher(self, launcher, import_job, modal_action).await;

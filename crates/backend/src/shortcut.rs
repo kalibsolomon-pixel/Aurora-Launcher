@@ -104,3 +104,73 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 
     path_extension.as_encoded_bytes() == extension.as_bytes()
 }
+
+/// Creates a Desktop or Start Menu shortcut pointing to the running Aurora Launcher executable.
+pub fn create_launcher_shortcut(location: bridge::message::LauncherShortcutLocation) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|err| format!("Could not locate the Aurora Launcher executable: {err}"))?;
+    let target_dir = resolve_shortcut_dir(location)?;
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|err| format!("Could not prepare shortcut directory '{}': {err}", target_dir.display()))?;
+
+    #[cfg(target_os = "windows")]
+    let file_path = target_dir.join("Aurora Launcher.lnk");
+    #[cfg(target_os = "linux")]
+    let file_path = target_dir.join("aurora-launcher.desktop");
+    #[cfg(target_os = "macos")]
+    let file_path = target_dir.join("Aurora Launcher.app");
+
+    create_shortcut(file_path.clone(), "Aurora Launcher", &exe, &[]);
+    if !file_path.exists() {
+        return Err(format!("Could not create shortcut at '{}'.", file_path.display()));
+    }
+    Ok(file_path.to_string_lossy().into_owned())
+}
+
+fn resolve_shortcut_dir(location: bridge::message::LauncherShortcutLocation) -> Result<PathBuf, String> {
+    use bridge::message::LauncherShortcutLocation;
+
+    match location {
+        LauncherShortcutLocation::Desktop => {
+            #[cfg(target_os = "windows")]
+            {
+                let profile = std::env::var_os("USERPROFILE")
+                    .ok_or_else(|| "Could not locate your Desktop folder.".to_owned())?;
+                Ok(PathBuf::from(profile).join("Desktop"))
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let home = std::env::var_os("HOME")
+                    .ok_or_else(|| "Could not locate your Desktop folder.".to_owned())?;
+                Ok(PathBuf::from(home).join("Desktop"))
+            }
+        },
+        LauncherShortcutLocation::StartMenu => {
+            #[cfg(target_os = "windows")]
+            {
+                let appdata = std::env::var_os("APPDATA")
+                    .ok_or_else(|| "Could not locate your Start Menu Programs folder.".to_owned())?;
+                Ok(PathBuf::from(appdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"))
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+                    Ok(PathBuf::from(xdg).join("applications"))
+                } else {
+                    let home = std::env::var_os("HOME")
+                        .ok_or_else(|| "Could not locate your applications menu folder.".to_owned())?;
+                    Ok(PathBuf::from(home).join(".local").join("share").join("applications"))
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let home = std::env::var_os("HOME")
+                    .ok_or_else(|| "Could not locate your Applications folder.".to_owned())?;
+                Ok(PathBuf::from(home).join("Applications"))
+            }
+        },
+    }
+}

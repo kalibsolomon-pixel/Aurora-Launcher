@@ -171,6 +171,7 @@ lacks. Work proceeds roughly in this order:
    screenshots gallery and game log extras (severity filter, follow tail, crash
    labels, crash folder); skin favourites, rename and preview controls; a full
    HSV accent picker, a manual launcher update check and launcher shortcuts.
+   (Done.)
 10. Storage manager and install recovery.
 11. Discord Rich Presence, reimplemented from scratch.
 
@@ -260,6 +261,25 @@ Done so far:
   star toggle persisted in `InterfaceConfig::favourite_servers` by normalized
   server address; favourites float to the top on Home, Overview, and Worlds, and
   the Worlds tab's Servers card includes a one-click Favourites filter.
+- Instances, screenshots, logs, skins and settings extras:
+  - Instances page (`pages/instances_page.rs`, `component/instance_list.rs`):
+    live search bar (name, version, loader, group, tags), persisted pinning and
+    user-defined tags (`InterfaceConfig`), filter strip (`All | Pinned | <tags>`),
+    and `.mrpack` / `.zip` drag-and-drop to create instances directly.
+  - Screenshots gallery (`pages/instance/screenshots_subpage.rs`) on its own
+    instance tab with newest-first thumbnail grid, full-size preview dialog,
+    open image/folder, copy path, and confirmed delete.
+  - Game log extras: live `GameOutputRoot` adds `All | Info+ | Warn+ | Error+`
+    severity filters and a Follow tail toggle; `GetLogFiles` and `logs_subpage.rs`
+    include `crash-*.txt` files labelled `[Crash]` plus a Crash folder button.
+  - Skins page (`pages/skins_page.rs`, `component/player_model_widget.rs`):
+    persisted favourites + Favourites filter, custom skin names with rename
+    dialog, and quick 3D preview controls (Front, Back, Spin, Walk, Zoom -/+,
+    Reset).
+  - Settings (`settings/appearance.rs`, `settings/general.rs`, `backend/update.rs`,
+    `backend/shortcut.rs`): full HSV accent picker (Hue/Saturation/Brightness
+    sliders synced with `#RRGGBB` and presets), manual launcher update check, and
+    Desktop / Start Menu Aurora Launcher shortcuts.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

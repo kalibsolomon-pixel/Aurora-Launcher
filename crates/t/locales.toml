@@ -5591,3 +5591,95 @@ en = "Favourite server"
 en = "Remove from favourites"
 [aurora.servers_favourites_only]
 en = "Favourites"
+[aurora.instances_search_placeholder]
+en = "Search instances or tags..."
+[aurora.instances_filter_all]
+en = "All"
+[aurora.instances_filter_pinned]
+en = "Pinned"
+[aurora.instance_pin]
+en = "Pin instance"
+[aurora.instance_unpin]
+en = "Unpin instance"
+[aurora.instance_edit_tags]
+en = "Edit tags..."
+[aurora.instance_tags_title]
+en = "Tags — ${name: &str}"
+[aurora.instance_tags_help]
+en = "Separate tags with commas (e.g. SMP, Fabric, Shaders)."
+[aurora.instance_tags_placeholder]
+en = "SMP, Modded, PvP"
+[aurora.mrpack_drop_unsupported]
+en = "Drop a .mrpack or .zip modpack file to create an instance."
+[aurora.screenshots]
+en = "Screenshots"
+[aurora.screenshots_empty]
+en = "No screenshots yet. Press F2 in Minecraft to capture one."
+[aurora.screenshots_open_folder]
+en = "Open folder"
+[aurora.screenshots_open_file]
+en = "Open image"
+[aurora.screenshots_copy_path]
+en = "Copy path"
+[aurora.screenshots_copied_path]
+en = "Copied screenshot path to clipboard."
+[aurora.screenshots_delete_confirm]
+en = "Delete screenshot ${name: &str}?"
+[aurora.logs_open_crash_folder]
+en = "Crash folder"
+[aurora.logs_follow_tail]
+en = "Follow tail"
+[aurora.logs_severity_all]
+en = "All"
+[aurora.logs_severity_info]
+en = "Info+"
+[aurora.logs_severity_warn]
+en = "Warn+"
+[aurora.logs_severity_error]
+en = "Error+"
+[aurora.skins_favourites_only]
+en = "Favourites"
+[aurora.skins_favourite_add]
+en = "Favourite skin"
+[aurora.skins_favourite_remove]
+en = "Remove from favourites"
+[aurora.skins_rename]
+en = "Rename skin"
+[aurora.skins_rename_placeholder]
+en = "Custom skin name"
+[aurora.skins_view_front]
+en = "Front"
+[aurora.skins_view_back]
+en = "Back"
+[aurora.skins_view_reset]
+en = "Reset"
+[aurora.skins_view_spin]
+en = "Spin"
+[aurora.skins_view_walk]
+en = "Walk"
+[aurora.hsv_hue]
+en = "Hue"
+[aurora.hsv_saturation]
+en = "Saturation"
+[aurora.hsv_brightness]
+en = "Brightness"
+[aurora.launcher_updates]
+en = "Launcher updates"
+[aurora.launcher_updates_desc]
+en = "Check GitHub for a newer Aurora Launcher release."
+[aurora.check_for_updates]
+en = "Check for updates"
+[aurora.checking_for_updates]
+en = "Checking..."
+[aurora.launcher_up_to_date]
+en = "Aurora Launcher is up to date."
+[aurora.launcher_shortcuts]
+en = "Launcher shortcuts"
+[aurora.launcher_shortcuts_desc]
+en = "Create a desktop or Start Menu shortcut to Aurora Launcher."
+[aurora.shortcut_desktop]
+en = "Desktop shortcut"
+[aurora.shortcut_start_menu]
+en = "Start Menu shortcut"
+[aurora.shortcut_created]
+en = "Launcher shortcut created."

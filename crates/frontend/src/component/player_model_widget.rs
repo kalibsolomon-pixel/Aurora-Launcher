@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Selectable, Sizable, button::Button, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
+use gpui_component::{Selectable, Sizable, button::{Button, ButtonVariants}, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{component::player_model::{self, PlayerModel, PlayerModelState}, icon::PandoraIcon, interface_config::InterfaceConfig};
@@ -267,6 +267,108 @@ impl Render for PlayerModelWidget {
                             this.player_model_state.update(cx, |state, _| {
                                 state.variant = SkinVariant::Slim;
                             });
+                        }))))
+                .child(h_flex()
+                    .w_full()
+                    .gap_1()
+                    .pb_2()
+                    .flex_wrap()
+                    .child(Button::new("view-front")
+                        .small()
+                        .compact()
+                        .label(t::aurora::skins_view_front())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.animating_yaw = false;
+                            this.animating_pitch = false;
+                            this.player_model_state.update(cx, |state, cx| {
+                                state.yaw = 0.0;
+                                state.pitch = 0.0;
+                                cx.notify();
+                            });
+                            this.yaw_slider_state.update(cx, |s, cx| s.set_value(0.0, window, cx));
+                            this.pitch_slider_state.update(cx, |s, cx| s.set_value(0.0, window, cx));
+                        })))
+                    .child(Button::new("view-back")
+                        .small()
+                        .compact()
+                        .label(t::aurora::skins_view_back())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.animating_yaw = false;
+                            this.animating_pitch = false;
+                            this.player_model_state.update(cx, |state, cx| {
+                                state.yaw = 180.0;
+                                state.pitch = 0.0;
+                                cx.notify();
+                            });
+                            this.yaw_slider_state.update(cx, |s, cx| s.set_value(180.0, window, cx));
+                            this.pitch_slider_state.update(cx, |s, cx| s.set_value(0.0, window, cx));
+                        })))
+                    .child({
+                        let mut btn = Button::new("view-spin")
+                            .small()
+                            .compact()
+                            .label(t::aurora::skins_view_spin())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.animating_yaw = !this.animating_yaw;
+                                this.last_render = Instant::now();
+                                cx.notify();
+                            }));
+                        if self.animating_yaw {
+                            btn = btn.primary();
+                        }
+                        btn
+                    })
+                    .child({
+                        let mut btn = Button::new("view-walk")
+                            .small()
+                            .compact()
+                            .label(t::aurora::skins_view_walk())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.animating_animation = !this.animating_animation;
+                                this.last_render = Instant::now();
+                                cx.notify();
+                            }));
+                        if self.animating_animation {
+                            btn = btn.primary();
+                        }
+                        btn
+                    })
+                    .child(Button::new("view-zoom-out")
+                        .small()
+                        .compact()
+                        .icon(PandoraIcon::Minus)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let config = InterfaceConfig::get_mut(cx);
+                            config.player_model_zoom = (config.player_model_zoom - 20).clamp(50, 400);
+                            App::notify(cx, this.player_model_state.entity_id());
+                        })))
+                    .child(Button::new("view-zoom-in")
+                        .small()
+                        .compact()
+                        .icon(PandoraIcon::Plus)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let config = InterfaceConfig::get_mut(cx);
+                            config.player_model_zoom = (config.player_model_zoom + 20).clamp(50, 400);
+                            App::notify(cx, this.player_model_state.entity_id());
+                        })))
+                    .child(Button::new("view-reset")
+                        .small()
+                        .compact()
+                        .label(t::aurora::skins_view_reset())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.animating_yaw = false;
+                            this.animating_pitch = false;
+                            this.animating_animation = false;
+                            InterfaceConfig::get_mut(cx).player_model_zoom = 100;
+                            this.player_model_state.update(cx, |state, cx| {
+                                state.yaw = player_model::DEFAULT_YAW;
+                                state.pitch = player_model::DEFAULT_PITCH;
+                                state.animation = player_model::DEFAULT_ANIMATION;
+                                cx.notify();
+                            });
+                            this.yaw_slider_state.update(cx, |s, cx| s.set_value(player_model::DEFAULT_YAW as f32, window, cx));
+                            this.pitch_slider_state.update(cx, |s, cx| s.set_value(player_model::DEFAULT_PITCH as f32, window, cx));
+                            this.animation_slider_state.update(cx, |s, cx| s.set_value(player_model::DEFAULT_ANIMATION as f32, window, cx));
                         }))))
                 .child(v_flex()
                     .child(h_flex().w_full().justify_between().text_sm()

@@ -1,27 +1,53 @@
-use bridge::handle::BackendHandle;
+use bridge::{handle::BackendHandle, message::MessageToBackend, modal_action::ModalAction};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    IndexPath, button::{Button, ButtonVariants}, h_flex, select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState}, table::{DataTable, TableState}
+    ActiveTheme, IndexPath, Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    notification::{Notification, NotificationType},
+    select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState},
+    table::{DataTable, TableState},
+    v_flex,
 };
 use strum::IntoEnumIterator;
 
 use crate::{
-    component::{instance_list::InstanceList, named_dropdown::{NamedDropdown, NamedDropdownItem}}, entity::{DataEntities, instance::InstanceEntries, metadata::FrontendMetadata}, icon::PandoraIcon, interface_config::{InstancesViewMode, InterfaceConfig}, pages::page::Page,
+    aurora_ui::{
+        components,
+        tokens::{SPACE_2, SPACE_3},
+    },
+    component::{
+        instance_list::{InstanceList, InstanceTagFilter},
+        named_dropdown::{NamedDropdown, NamedDropdownItem},
+    },
+    entity::{DataEntities, instance::InstanceEntries, metadata::FrontendMetadata},
+    icon::PandoraIcon,
+    interface_config::{InstancesViewMode, InterfaceConfig},
+    pages::page::Page,
 };
 
 pub struct InstancesPage {
     instance_table: Entity<TableState<InstanceList>>,
     view_dropdown: Entity<SelectState<NamedDropdown<InstancesViewMode>>>,
+    search_input: Entity<InputState>,
+    tag_filter: InstanceTagFilter,
 
     metadata: Entity<FrontendMetadata>,
     instances: Entity<InstanceEntries>,
 
     backend_handle: BackendHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl InstancesPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let instance_table = InstanceList::create_table(data, window, cx);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t::aurora::instances_search_placeholder())
+                .clean_on_escape()
+        });
         let view_dropdown = cx.new(|cx| {
             let items = InstancesViewMode::iter().map(|view| {
                 NamedDropdownItem { name: view.name(), item: view }
@@ -31,25 +57,82 @@ impl InstancesPage {
             let delegate = NamedDropdown::new(items);
             SelectState::new(delegate, Some(IndexPath::new(row)), window, cx)
         });
-        cx.subscribe(&view_dropdown, |_, _, event: &SelectEvent<NamedDropdown<InstancesViewMode>>, cx| {
+        let view_sub = cx.subscribe(&view_dropdown, |_, _, event: &SelectEvent<NamedDropdown<InstancesViewMode>>, cx| {
             let SelectEvent::Confirm(Some(view)) = event else {
                 return;
             };
             InterfaceConfig::get_mut(cx).instances_view_mode = *view;
-        }).detach();
+        });
+        let search_sub = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let query = input.read(cx).value().to_string();
+                let tag_filter = this.tag_filter.clone();
+                this.instance_table.update(cx, |table, cx| {
+                    table.delegate_mut().set_filter(query, tag_filter, cx);
+                    cx.notify();
+                });
+                cx.notify();
+            }
+        });
 
         Self {
             instance_table,
             view_dropdown,
+            search_input,
+            tag_filter: InstanceTagFilter::All,
             metadata: data.metadata.clone(),
             instances: data.instances.clone(),
             backend_handle: data.backend_handle.clone(),
+            _subscriptions: vec![view_sub, search_sub],
+        }
+    }
+
+    fn set_tag_filter(&mut self, filter: InstanceTagFilter, cx: &mut Context<Self>) {
+        self.tag_filter = filter.clone();
+        let query = self.search_input.read(cx).value().to_string();
+        self.instance_table.update(cx, |table, cx| {
+            table.delegate_mut().set_filter(query, filter, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn handle_dropped_files(&self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App) {
+        let mut accepted = 0usize;
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            if matches!(ext.as_deref(), Some("mrpack" | "zip")) {
+                let modal_action = ModalAction::default();
+                self.backend_handle.send(MessageToBackend::CreateInstanceFromFile {
+                    file: path.clone(),
+                    modal_action: modal_action.clone(),
+                });
+                crate::modals::generic::show_notification(
+                    window,
+                    cx,
+                    t::instance::content::install::error().into(),
+                    modal_action,
+                );
+                accepted += 1;
+            }
+        }
+        if accepted == 0 && !paths.is_empty() {
+            let note: Notification = (
+                NotificationType::Warning,
+                SharedString::from(t::aurora::mrpack_drop_unsupported()),
+            )
+                .into();
+            window.push_notification(note.autohide(true), cx);
         }
     }
 }
 
 impl Page for InstancesPage {
     fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search = div().w(px(220.0)).child(Input::new(&self.search_input).prefix(PandoraIcon::Search).small());
         let create_instance = Button::new("create_instance")
             .primary()
             .icon(PandoraIcon::Plus)
@@ -62,7 +145,7 @@ impl Page for InstancesPage {
         let select_view = div()
             .child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
 
-        h_flex().gap_3().child(create_instance).child(select_view)
+        h_flex().gap_3().items_center().child(search).child(create_instance).child(select_view)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
@@ -75,17 +158,71 @@ impl Page for InstancesPage {
 
 impl Render for InstancesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match InterfaceConfig::get(cx).instances_view_mode {
+        let (all_tags, has_pinned) = self.instance_table.read_with(cx, |table, cx| {
+            (table.delegate().all_tags(cx), table.delegate().has_pinned(cx))
+        });
+
+        let filter_strip = if has_pinned || !all_tags.is_empty() || self.tag_filter != InstanceTagFilter::All {
+            let mut strip = components::tab_strip(cx)
+                .child(
+                    components::tab(
+                        "instances-filter-all",
+                        t::aurora::instances_filter_all(),
+                        self.tag_filter == InstanceTagFilter::All,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tag_filter(InstanceTagFilter::All, cx))),
+                );
+            if has_pinned || self.tag_filter == InstanceTagFilter::Pinned {
+                strip = strip.child(
+                    components::tab(
+                        "instances-filter-pinned",
+                        t::aurora::instances_filter_pinned(),
+                        self.tag_filter == InstanceTagFilter::Pinned,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tag_filter(InstanceTagFilter::Pinned, cx))),
+                );
+            }
+            for tag in all_tags {
+                let selected = matches!(&self.tag_filter, InstanceTagFilter::Tag(active) if active.eq_ignore_ascii_case(&tag));
+                let tag_clone = tag.clone();
+                strip = strip.child(
+                    components::tab(SharedString::from(format!("instances-filter-tag-{tag}")), tag, selected, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_tag_filter(InstanceTagFilter::Tag(tag_clone.clone()), cx);
+                        })),
+                );
+            }
+            Some(h_flex().px(SPACE_3).pt(SPACE_2).flex_wrap().gap(SPACE_2).child(strip))
+        } else {
+            None
+        };
+
+        let body: AnyElement = match InterfaceConfig::get(cx).instances_view_mode {
             InstancesViewMode::Cards => {
                 let cards = self.instance_table.update(cx, |table, cx| {
-                    table.delegate().render_cards(cx)
+                    table.delegate_mut().render_cards(cx)
                 });
-                div().size_full().p(crate::aurora_ui::tokens::SPACE_3).child(cards).into_any_element()
+                div().size_full().p(SPACE_3).child(cards).into_any_element()
             },
             InstancesViewMode::List => {
-                DataTable::new(&self.instance_table).bordered(false).into_any_element()
+                self.instance_table.update(cx, |table, cx| table.delegate_mut().rebuild_filtered(cx));
+                div().flex_1().min_h_0().child(DataTable::new(&self.instance_table).bordered(false)).into_any_element()
             },
-        }
+        };
+
+        v_flex()
+            .id("instances-drop-target")
+            .size_full()
+            .drag_over(|style, _: &ExternalPaths, _, cx| {
+                style.bg(cx.theme().accent.opacity(0.15))
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_dropped_files(paths.paths(), window, cx);
+            }))
+            .when_some(filter_strip, |this, strip| this.child(strip))
+            .child(body)
     }
 }
 

@@ -450,6 +450,15 @@ pub enum MessageToBackend {
         update: UpdatePrompt,
         modal_action: ModalAction,
     },
+    /// Manually checks for a newer signed Aurora Launcher release.
+    CheckForLauncherUpdate {
+        channel: tokio::sync::oneshot::Sender<Result<Option<UpdatePrompt>, Arc<str>>>,
+    },
+    /// Creates a Desktop or Start Menu shortcut to Aurora Launcher.
+    CreateLauncherShortcut {
+        location: LauncherShortcutLocation,
+        channel: tokio::sync::oneshot::Sender<Result<Arc<str>, Arc<str>>>,
+    },
     ImportFromOtherLauncher {
         launcher: OtherLauncher,
         import_job: ImportFromOtherLauncherJob,
@@ -871,6 +880,12 @@ pub struct BisectState {
     pub culprit_file: Option<Arc<str>>,
     pub culprit_name: Option<Arc<str>>,
     pub active_test_names: Vec<Arc<str>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherShortcutLocation {
+    Desktop,
+    StartMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

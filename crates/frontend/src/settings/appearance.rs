@@ -1,7 +1,15 @@
 use std::rc::Rc;
 
 use gpui::*;
-use gpui_component::{ActiveTheme, Sizable, ThemeRegistry, button::Button, h_flex, input::{Input, InputEvent, InputState}, select::{Select, SelectEvent}};
+use gpui_component::{
+    ActiveTheme, Sizable, ThemeRegistry,
+    button::Button,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    select::{Select, SelectEvent},
+    slider::{Slider, SliderEvent, SliderState},
+    v_flex,
+};
 
 use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot}};
 
@@ -160,32 +168,187 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
         .into_any_element()
 }
 
-/// A `#RRGGBB` field for any other color; invalid input is ignored.
+/// Full HSV accent picker paired with a `#RRGGBB` input field and live color preview swatch.
 fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
-    let mut initialized = false;
-    let state = window.use_keyed_state("aurora-custom-theme-color", cx, |window, cx| {
-        initialized = true;
+    use crate::aurora_ui::{
+        components,
+        theme::parse_theme_color,
+        tokens::{CONTROL_SM, FIELD_SM, SPACE_1, SPACE_2},
+    };
+
+    let current = current_theme_color(cx);
+    let (cur_h, cur_s, cur_v) = hex_to_hsv(&current).unwrap_or((231.0, 52.0, 75.0));
+
+    let mut hex_init = false;
+    let hex_state = window.use_keyed_state("aurora-custom-theme-color", cx, |window, cx| {
+        hex_init = true;
         let mut state = InputState::new(window, cx).placeholder(crate::aurora_ui::theme::DEFAULT_THEME_COLOR);
-        state.set_value(current_theme_color(cx), window, cx);
+        state.set_value(current.clone(), window, cx);
         state
     });
-    // Follow swatch changes unless the user is typing.
-    let current = current_theme_color(cx);
-    if !initialized && !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value() != current {
-        state.update(cx, |state, cx| state.set_value(current, window, cx));
+
+    let mut sliders_init = false;
+    let hsv_states = window.use_keyed_state("aurora-hsv-sliders", cx, |_, cx| {
+        sliders_init = true;
+        let h = cx.new(|_| SliderState::new().min(0.0).max(360.0).step(1.0).default_value(cur_h));
+        let s = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(cur_s));
+        let v = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(cur_v));
+        (h, s, v, current.clone())
+    });
+
+    let (h_slider, s_slider, v_slider, last_synced) = hsv_states.read(cx).clone();
+
+    if !hex_init && !hex_state.read(cx).focus_handle(cx).is_focused(window) && hex_state.read(cx).value() != current {
+        hex_state.update(cx, |state, cx| state.set_value(current.clone(), window, cx));
     }
-    if initialized {
-        cx.subscribe_in(&state, window, |_, input, event: &InputEvent, _, cx| {
+    if !sliders_init && last_synced != current {
+        h_slider.update(cx, |s, cx| s.set_value(cur_h, window, cx));
+        s_slider.update(cx, |s, cx| s.set_value(cur_s, window, cx));
+        v_slider.update(cx, |s, cx| s.set_value(cur_v, window, cx));
+        hsv_states.update(cx, |tuple, _| tuple.3 = current.clone());
+    }
+
+    if hex_init {
+        cx.subscribe_in(&hex_state, window, |_, input, event: &InputEvent, _, cx| {
             if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 return;
             }
             let value = input.read(cx).value().trim().to_uppercase();
-            if crate::aurora_ui::theme::parse_theme_color(&value).is_some() {
+            if parse_theme_color(&value).is_some() {
                 set_theme_color(value.into(), cx);
             }
-        }).detach();
+        })
+        .detach();
     }
-    div().w(crate::aurora_ui::tokens::FIELD_SM).child(Input::new(&state).small()).into_any_element()
+
+    if sliders_init {
+        for slider in [&h_slider, &s_slider, &v_slider] {
+            let h_entity = h_slider.clone();
+            let s_entity = s_slider.clone();
+            let v_entity = v_slider.clone();
+            let hsv_tracker = hsv_states.clone();
+            cx.subscribe_in(slider, window, move |_, _, event: &SliderEvent, _, cx| {
+                let SliderEvent::Change(_) = event else {
+                    return;
+                };
+                let h = h_entity.read(cx).value().start();
+                let s = s_entity.read(cx).value().start();
+                let v = v_entity.read(cx).value().start();
+                let hex: SharedString = hsv_to_hex(h, s, v).into();
+                hsv_tracker.update(cx, |tuple, _| tuple.3 = hex.clone());
+                set_theme_color(hex, cx);
+            })
+            .detach();
+        }
+    }
+
+    let preview_color = parse_theme_color(&current).unwrap_or(cx.theme().primary);
+    let muted = cx.theme().muted_foreground;
+    let h_val = h_slider.read(cx).value().start().round() as i32;
+    let s_val = s_slider.read(cx).value().start().round() as i32;
+    let v_val = v_slider.read(cx).value().start().round() as i32;
+
+    v_flex()
+        .w(px(260.0))
+        .gap(SPACE_2)
+        .child(
+            h_flex()
+                .gap(SPACE_2)
+                .items_center()
+                .child(components::raised(div().size(CONTROL_SM).bg(preview_color)))
+                .child(div().w(FIELD_SM).child(Input::new(&hex_state).small())),
+        )
+        .child(
+            v_flex()
+                .gap(SPACE_1)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t::aurora::hsv_hue())
+                        .child(format!("{h_val}°")),
+                )
+                .child(Slider::new(&h_slider)),
+        )
+        .child(
+            v_flex()
+                .gap(SPACE_1)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t::aurora::hsv_saturation())
+                        .child(format!("{s_val}%")),
+                )
+                .child(Slider::new(&s_slider)),
+        )
+        .child(
+            v_flex()
+                .gap(SPACE_1)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t::aurora::hsv_brightness())
+                        .child(format!("{v_val}%")),
+                )
+                .child(Slider::new(&v_slider)),
+        )
+        .into_any_element()
+}
+
+fn hex_to_hsv(hex: &str) -> Option<(f32, f32, f32)> {
+    let digits = hex.strip_prefix('#')?;
+    if digits.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&digits[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&digits[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&digits[4..6], 16).ok()? as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let h = if delta <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / delta).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    let s = if max <= 1e-6 { 0.0 } else { (delta / max) * 100.0 };
+    let v = max * 100.0;
+    Some((h.clamp(0.0, 360.0), s.clamp(0.0, 100.0), v.clamp(0.0, 100.0)))
+}
+
+fn hsv_to_hex(h: f32, s: f32, v: f32) -> String {
+    let h = h.rem_euclid(360.0);
+    let s = (s / 100.0).clamp(0.0, 1.0);
+    let v = (v / 100.0).clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let r = ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let g = ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let b = ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 /// Dark, Light and Auto as a sunken tab strip.
@@ -273,4 +436,24 @@ fn create_font_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget 
     SettingItemWidget::Any(Rc::new(move |_, _| {
         Select::new(&dropdown).menu_width(px(200.0)).into_any_element()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hex_to_hsv, hsv_to_hex};
+
+    #[::core::prelude::v1::test]
+    fn hsv_hex_round_trips_presets() {
+        for (_, preset) in crate::aurora_ui::theme::THEME_COLOR_PRESETS {
+            let (h, s, v) = hex_to_hsv(preset).expect("preset parses");
+            let round = hsv_to_hex(h, s, v);
+            let (h2, s2, v2) = hex_to_hsv(&round).expect("round-trip parses");
+            assert!((h - h2).abs() <= 2.0, "hue drift for {preset} -> {round}");
+            assert!((s - s2).abs() <= 2.0, "sat drift for {preset} -> {round}");
+            assert!((v - v2).abs() <= 2.0, "val drift for {preset} -> {round}");
+        }
+        assert_eq!(hsv_to_hex(0.0, 100.0, 100.0), "#FF0000");
+        assert_eq!(hsv_to_hex(120.0, 100.0, 100.0), "#00FF00");
+        assert_eq!(hsv_to_hex(240.0, 100.0, 100.0), "#0000FF");
+    }
 }

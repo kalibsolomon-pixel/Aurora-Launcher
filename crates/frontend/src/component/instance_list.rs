@@ -3,7 +3,14 @@ use std::sync::Arc;
 use bridge::{instance::InstanceStatus, message::MessageToBackend};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable, StyledExt, button::{Button, ButtonVariants}, h_flex, menu::{DropdownMenu, PopupMenuItem}, separator::Separator, table::{Column, ColumnSort, TableDelegate, TableState}, v_flex
+    ActiveTheme, Sizable, StyledExt, WindowExt,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::{Input, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
+    separator::Separator,
+    table::{Column, ColumnSort, TableDelegate, TableState},
+    v_flex,
 };
 use indexmap::IndexMap;
 
@@ -14,9 +21,20 @@ use crate::{
     }, icon::PandoraIcon, interface_config::InterfaceConfig, root, ui
 };
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum InstanceTagFilter {
+    #[default]
+    All,
+    Pinned,
+    Tag(String),
+}
+
 pub struct InstanceList {
     columns: Vec<Column>,
     items: Vec<InstanceEntry>,
+    filtered_indices: Vec<usize>,
+    search_query: String,
+    tag_filter: InstanceTagFilter,
     reorderable_state: Entity<ReorderableState>,
     data: DataEntities,
     _instance_added_subscription: Subscription,
@@ -41,21 +59,24 @@ impl InstanceList {
                     return;
                 }
                 table.delegate_mut().items.insert(0, event.instance.clone());
+                table.delegate_mut().rebuild_filtered(cx);
                 cx.notify();
             });
             let _instance_removed_subscription = cx.subscribe::<_, InstanceRemovedEvent>(&instances, |table, _, event, cx| {
                 table.delegate_mut().items.retain(|instance| {
                     instance.id != event.id
                 });
+                table.delegate_mut().rebuild_filtered(cx);
                 cx.notify();
             });
             let _instance_modified_subscription = cx.subscribe::<_, InstanceModifiedEvent>(&instances, |table, _, event, cx| {
                 if let Some(entry) = table.delegate_mut().items.iter_mut().find(|entry| entry.id == event.instance.id) {
                     *entry = event.instance.clone();
+                    table.delegate_mut().rebuild_filtered(cx);
                     cx.notify();
                 }
             });
-            let instance_list = Self {
+            let mut instance_list = Self {
                 columns: vec![
                     Column::new("controls", "")
                         .width(150.)
@@ -63,7 +84,7 @@ impl InstanceList {
                         .movable(false)
                         .resizable(false),
                     Column::new("name", t::instance::name())
-                        .width(150.)
+                        .width(220.)
                         .fixed_left()
                         .sortable()
                         .resizable(true),
@@ -78,20 +99,97 @@ impl InstanceList {
                         .resizable(true),
                 ],
                 items,
+                filtered_indices: Vec::new(),
+                search_query: String::new(),
+                tag_filter: InstanceTagFilter::All,
                 reorderable_state: ReorderableState::new(window, cx),
                 data: data.clone(),
                 _instance_added_subscription,
                 _instance_removed_subscription,
                 _instance_modified_subscription,
             };
+            instance_list.rebuild_filtered(cx);
             TableState::new(instance_list, window, cx)
         })
     }
 
-    pub fn render_cards(&self, cx: &mut App) -> AnyElement {
+    pub fn set_filter(&mut self, query: String, tag_filter: InstanceTagFilter, cx: &App) {
+        self.search_query = query;
+        self.tag_filter = tag_filter;
+        self.rebuild_filtered(cx);
+    }
+
+    pub fn all_tags(&self, cx: &App) -> Vec<String> {
+        let config = InterfaceConfig::get(cx);
+        let mut tags = Vec::new();
+        for item in &self.items {
+            for tag in config.tags_for_instance(&item.name) {
+                if !tags.iter().any(|existing: &String| existing.eq_ignore_ascii_case(tag)) {
+                    tags.push(tag.clone());
+                }
+            }
+        }
+        tags.sort_by_key(|t| t.to_ascii_lowercase());
+        tags
+    }
+
+    pub fn has_pinned(&self, cx: &App) -> bool {
+        let config = InterfaceConfig::get(cx);
+        self.items.iter().any(|item| config.is_instance_pinned(&item.name))
+    }
+
+    pub fn rebuild_filtered(&mut self, cx: &App) {
+        let config = InterfaceConfig::get(cx);
+        let query = self.search_query.trim().to_ascii_lowercase();
+        let mut indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                let pinned = config.is_instance_pinned(&item.name);
+                let tags = config.tags_for_instance(&item.name);
+                let passes_tag = match &self.tag_filter {
+                    InstanceTagFilter::All => true,
+                    InstanceTagFilter::Pinned => pinned,
+                    InstanceTagFilter::Tag(wanted) => tags.iter().any(|t| t.eq_ignore_ascii_case(wanted)),
+                };
+                if !passes_tag {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                item.name.to_ascii_lowercase().contains(&query)
+                    || item.configuration.minecraft_version.to_ascii_lowercase().contains(&query)
+                    || item.configuration.loader.pretty_name().to_ascii_lowercase().contains(&query)
+                    || item
+                        .configuration
+                        .group
+                        .as_deref()
+                        .is_some_and(|g| g.to_ascii_lowercase().contains(&query))
+                    || tags.iter().any(|t| t.to_ascii_lowercase().contains(&query))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        // Float pinned instances first while preserving existing order inside each group.
+        indices.sort_by_key(|&idx| !config.is_instance_pinned(&self.items[idx].name));
+        self.filtered_indices = indices;
+    }
+
+    pub fn render_cards(&mut self, cx: &mut App) -> AnyElement {
+        self.rebuild_filtered(cx);
+        if self.filtered_indices.is_empty() {
+            return div()
+                .p(SPACE_3)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(t::common::no_results())
+                .into_any_element();
+        }
         let mut by_group = IndexMap::<Option<Arc<str>>, Vec<Div>>::default();
 
-        for item in &self.items {
+        for &idx in &self.filtered_indices {
+            let item = &self.items[idx];
             let group = item.configuration.group.clone();
             let rendered = self.render_card(item, cx);
             by_group.entry(group).or_default().push(rendered);
@@ -241,6 +339,32 @@ impl InstanceList {
 
         let play_button = render_play_button(item, index, self.data.clone());
 
+        let is_pinned = InterfaceConfig::get(cx).is_instance_pinned(&item.name);
+        let tags: Vec<String> = InterfaceConfig::get(cx).tags_for_instance(&item.name).to_vec();
+        let warning_color = cx.theme().warning;
+        let muted = cx.theme().muted_foreground;
+
+        let pin_button = div()
+            .text_color(if is_pinned { warning_color } else { muted })
+            .child(
+                Button::new(("pin-instance", index))
+                    .ghost()
+                    .small()
+                    .icon(PandoraIcon::Star)
+                    .tooltip(if is_pinned {
+                        t::aurora::instance_unpin()
+                    } else {
+                        t::aurora::instance_pin()
+                    })
+                    .on_click({
+                        let name = item.name.to_string();
+                        move |_, _, cx| {
+                            InterfaceConfig::get_mut(cx).toggle_instance_pinned(&name);
+                            cx.refresh_windows();
+                        }
+                    }),
+            );
+
         let menu = Button::new(("menu", index))
             .ghost()
             .small()
@@ -248,8 +372,26 @@ impl InstanceList {
             .dropdown_menu_with_anchor(Anchor::TopRight, {
                 let instance = item.clone();
                 let data = self.data.clone();
-                move |this, _window, _cx| {
+                move |this, _window, cx| {
+                    let currently_pinned = InterfaceConfig::get(cx).is_instance_pinned(&instance.name);
                     this
+                        .item(PopupMenuItem::new(if currently_pinned {
+                            t::aurora::instance_unpin()
+                        } else {
+                            t::aurora::instance_pin()
+                        }).on_click({
+                            let name = instance.name.to_string();
+                            move |_, _, cx| {
+                                InterfaceConfig::get_mut(cx).toggle_instance_pinned(&name);
+                                cx.refresh_windows();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(t::aurora::instance_edit_tags()).on_click({
+                            let name = instance.name.clone();
+                            move |_, window, cx| {
+                                open_edit_tags_dialog(name.clone(), window, cx);
+                            }
+                        }))
                         .item(PopupMenuItem::new("Move to Group").on_click({
                             let instance_id = instance.id;
                             let instance_name = instance.name.clone();
@@ -264,7 +406,6 @@ impl InstanceList {
             });
 
         // An Aurora card: the menu sits on the card's padding edge, and every gap comes from the tokens.
-        let muted = cx.theme().muted_foreground;
         components::card(cx)
             .flex()
             .flex_col()
@@ -272,7 +413,7 @@ impl InstanceList {
             .gap(SPACE_3)
             .w_full()
             .min_w_64()
-            .child(div().absolute().right(SPACE_3).top(SPACE_3).child(menu))
+            .child(h_flex().absolute().right(SPACE_3).top(SPACE_3).gap(SPACE_1).child(pin_button).child(menu))
             .child(h_flex()
                 .w_full()
                 .gap(SPACE_3)
@@ -283,6 +424,14 @@ impl InstanceList {
                     .gap(SPACE_1)
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(item.name.clone()))
                     .child(div().text_sm().text_color(muted).child(loader_and_version))
+                    .when(!tags.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap(SPACE_1)
+                                .children(tags.iter().map(|tag| components::chip(tag.clone(), false, cx))),
+                        )
+                    })
                     .pr(SPACE_6)
                 )
             ).child(h_flex()
@@ -305,7 +454,7 @@ impl TableDelegate for InstanceList {
     }
 
     fn rows_count(&self, _cx: &App) -> usize {
-        self.items.len()
+        self.filtered_indices.len()
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> gpui_component::table::Column {
@@ -317,7 +466,7 @@ impl TableDelegate for InstanceList {
         col_ix: usize,
         sort: gpui_component::table::ColumnSort,
         _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) {
         if let Some(col) = self.columns.get_mut(col_ix) {
             match col.key.as_ref() {
@@ -331,14 +480,28 @@ impl TableDelegate for InstanceList {
                 }),
                 _ => {},
             }
+            self.rebuild_filtered(cx);
         }
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, _cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let item = &self.items[row_ix];
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let Some(&item_ix) = self.filtered_indices.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let item = &self.items[item_ix];
         if let Some(col) = self.columns.get(col_ix) {
             match col.key.as_ref() {
-                "name" => item.name.clone().into_any_element(),
+                "name" => {
+                    let is_pinned = InterfaceConfig::get(cx).is_instance_pinned(&item.name);
+                    let tags = InterfaceConfig::get(cx).tags_for_instance(&item.name).to_vec();
+                    h_flex()
+                        .gap(SPACE_2)
+                        .items_center()
+                        .when(is_pinned, |this| this.child(div().text_color(cx.theme().warning).child(PandoraIcon::Star)))
+                        .child(item.name.clone())
+                        .children(tags.into_iter().map(|tag| components::chip(tag, false, cx)))
+                        .into_any_element()
+                },
                 "version" => item.configuration.minecraft_version.as_str().into_any_element(),
                 "controls" => {
                     let play_button = render_play_button(item, row_ix, self.data.clone());
@@ -402,4 +565,54 @@ fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) ->
                 })
         },
     }
+}
+
+fn open_edit_tags_dialog(instance_name: SharedString, window: &mut Window, cx: &mut App) {
+    let existing = InterfaceConfig::get(cx).tags_for_instance(&instance_name).join(", ");
+    let input_state = cx.new(|cx| {
+        let mut state = InputState::new(window, cx)
+            .placeholder(t::aurora::instance_tags_placeholder())
+            .clean_on_escape();
+        state.set_value(existing, window, cx);
+        state
+    });
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let input_state = input_state.clone();
+        let save_name = instance_name.to_string();
+        let save_input = input_state.clone();
+        let muted = cx.theme().muted_foreground;
+        dialog
+            .overlay_closable(true)
+            .title(t::aurora::instance_tags_title(&instance_name))
+            .child(
+                v_flex()
+                    .gap(SPACE_2)
+                    .child(div().text_xs().text_color(muted).child(t::aurora::instance_tags_help()))
+                    .child(Input::new(&input_state).small()),
+            )
+            .footer(
+                h_flex()
+                    .gap(SPACE_2)
+                    .w_full()
+                    .justify_end()
+                    .child(
+                        Button::new("cancel_tags")
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("save_tags")
+                            .primary()
+                            .label(t::aurora::sync_save())
+                            .on_click(move |_, window, cx| {
+                                let raw = save_input.read(cx).value().to_string();
+                                let tags: Vec<String> = raw.split(',').map(|s| s.trim().to_owned()).collect();
+                                InterfaceConfig::get_mut(cx).set_instance_tags(&save_name, tags);
+                                cx.refresh_windows();
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+    });
 }

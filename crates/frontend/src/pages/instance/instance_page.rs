@@ -10,7 +10,7 @@ use gpui_component::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    entity::{DataEntities, instance::InstanceEntry}, game_output::GameOutputRoot, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{instance::{content_subpage::InstanceContentSubpage, logs_subpage::InstanceLogsSubpage, quickplay_subpage::{InstanceQuickplaySubpage, QuickplayLayout}, settings_subpage::InstanceSettingsSubpage}, page::Page}, root
+    entity::{DataEntities, instance::InstanceEntry}, game_output::GameOutputRoot, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{instance::{content_subpage::InstanceContentSubpage, logs_subpage::InstanceLogsSubpage, quickplay_subpage::{InstanceQuickplaySubpage, QuickplayLayout}, screenshots_subpage::InstanceScreenshotsSubpage, settings_subpage::InstanceSettingsSubpage}, page::Page}, root
 };
 
 use super::content_subpage::ContentType;
@@ -231,6 +231,7 @@ impl Render for InstancePage {
             (t::aurora::resource_packs(), InstanceSubpageType::ResourcePacks),
             (t::instance::content::shaders(), InstanceSubpageType::Shaders),
             (t::instance::worlds(), InstanceSubpageType::Worlds),
+            (t::aurora::screenshots(), InstanceSubpageType::Screenshots),
             (t::instance::logs::title(), InstanceSubpageType::Logs),
             (t::settings::title(), InstanceSubpageType::Settings),
         ];
@@ -264,6 +265,7 @@ pub enum InstanceSubpageType {
     Logs,
     Mods,
     Worlds,
+    Screenshots,
     ResourcePacks,
     Shaders,
     Settings,
@@ -285,6 +287,9 @@ impl InstanceSubpageType {
             })),
             InstanceSubpageType::Worlds => InstanceSubpage::Worlds(cx.new(|cx| {
                 InstanceQuickplaySubpage::new(instance, data, QuickplayLayout::Worlds, window, cx)
+            })),
+            InstanceSubpageType::Screenshots => InstanceSubpage::Screenshots(cx.new(|cx| {
+                InstanceScreenshotsSubpage::new(instance, window, cx)
             })),
             InstanceSubpageType::Logs => InstanceSubpage::Logs(cx.new(|cx| {
                 InstanceLogsSubpage::new(instance, data, backend_handle, window, cx)
@@ -316,6 +321,7 @@ impl InstanceSubpageType {
 pub enum InstanceSubpage {
     Quickplay(Entity<InstanceQuickplaySubpage>),
     Worlds(Entity<InstanceQuickplaySubpage>),
+    Screenshots(Entity<InstanceScreenshotsSubpage>),
     Logs(Entity<InstanceLogsSubpage>),
     Mods(Entity<InstanceContentSubpage>),
     ResourcePacks(Entity<InstanceContentSubpage>),
@@ -329,6 +335,7 @@ impl InstanceSubpage {
         match self {
             InstanceSubpage::Quickplay(_) => InstanceSubpageType::Quickplay,
             InstanceSubpage::Worlds(_) => InstanceSubpageType::Worlds,
+            InstanceSubpage::Screenshots(_) => InstanceSubpageType::Screenshots,
             InstanceSubpage::Logs(_) => InstanceSubpageType::Logs,
             InstanceSubpage::Mods(_) => InstanceSubpageType::Mods,
             InstanceSubpage::ResourcePacks(_) => InstanceSubpageType::ResourcePacks,
@@ -342,6 +349,7 @@ impl InstanceSubpage {
         match self {
             Self::Quickplay(entity) => entity.into_any_element(),
             Self::Worlds(entity) => entity.into_any_element(),
+            Self::Screenshots(entity) => entity.into_any_element(),
             Self::Logs(entity) => entity.into_any_element(),
             Self::Mods(entity) => entity.into_any_element(),
             Self::ResourcePacks(entity) => entity.into_any_element(),

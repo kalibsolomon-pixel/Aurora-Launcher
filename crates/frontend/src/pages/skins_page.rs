@@ -32,6 +32,7 @@ pub struct SkinsPage {
     copy_skin_popover_open: bool,
     copy_skin_input: Entity<InputState>,
     add_from_file_task: Task<()>,
+    favourites_only: bool,
     data: DataEntities,
     skin_thumbnail_cache: Entity<SkinThumbnailCache>,
 }
@@ -56,6 +57,7 @@ impl SkinsPage {
             copy_skin_popover_open: false,
             copy_skin_input: cx.new(|cx| InputState::new(window, cx)),
             add_from_file_task: Task::ready(()),
+            favourites_only: false,
             data: data.clone(),
             skin_thumbnail_cache: SkinThumbnailCache::new(cx),
         }
@@ -421,7 +423,27 @@ impl Render for SkinsPage {
                 Either::Right(l.skins.iter())
             }
         });
-        let skins = active_skin.iter().chain(skin_library_iter).enumerate();
+        let config = InterfaceConfig::get(cx);
+        let mut skin_items: Vec<(bool, UniqueBytes, String, bool)> = Vec::new();
+        if let Some(active) = &active_skin {
+            let key = skin_key(active);
+            let is_fav = config.is_skin_favourite(&key);
+            if !self.favourites_only || is_fav {
+                skin_items.push((true, active.clone(), key, is_fav));
+            }
+        }
+        for skin in skin_library_iter {
+            if active_skin.as_ref().is_some_and(|a| a == skin) {
+                continue;
+            }
+            let key = skin_key(skin);
+            let is_fav = config.is_skin_favourite(&key);
+            if !self.favourites_only || is_fav {
+                skin_items.push((false, skin.clone(), key, is_fav));
+            }
+        }
+        // Keep active skin first (if present), then float favourites above the rest.
+        skin_items.sort_by_key(|(is_active, _, _, is_fav)| (!*is_active, !*is_fav));
 
         library = library
             .child(h_flex()
@@ -567,25 +589,36 @@ impl Render for SkinsPage {
                     .compact()
                     .on_click(cx.listener(|_, _, _, cx| {
                         InterfaceConfig::get_mut(cx).skin_list_show_3d ^= true;
-                    }))))
-            .child(h_flex().w_full().gap_2().flex_wrap().children(skins.filter_map(|(i, skin)| {
-                let selected = &self.selected_skin == skin;
-                let active = if let Some(active_skin) = &active_skin {
-                    active_skin == skin
-                } else {
-                    false
-                };
-                if active && i > 0 {
-                    return None;
-                }
+                    })))
+                .child({
+                    let mut btn = Button::new("toggle-skin-favourites")
+                        .icon(PandoraIcon::Star)
+                        .label(t::aurora::skins_favourites_only())
+                        .small()
+                        .compact()
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.favourites_only = !page.favourites_only;
+                            cx.notify();
+                        }));
+                    if self.favourites_only {
+                        btn = btn.primary();
+                    }
+                    btn
+                }))
+            .child(h_flex().w_full().gap_2().flex_wrap().children(skin_items.into_iter().enumerate().map(|(i, (active, skin, key, is_fav))| {
+                let selected = self.selected_skin == skin;
 
                 let variant = if active && let Some(v) = active_skin_variant {
                     v
                 } else {
-                    crate::skin_renderer::determine_skin_variant(skin).unwrap_or(SkinVariant::Classic)
+                    crate::skin_renderer::determine_skin_variant(&skin).unwrap_or(SkinVariant::Classic)
                 };
 
                 let show_3d = InterfaceConfig::get(cx).skin_list_show_3d;
+                let custom_name = InterfaceConfig::get(cx).skin_name(&key).map(str::to_owned);
+                let warning_color = cx.theme().warning;
+                let muted_color = cx.theme().muted_foreground;
+                let bg_pill = cx.theme().background.opacity(0.82);
 
                 let padding = if selected {
                     px(7.0)
@@ -595,7 +628,7 @@ impl Render for SkinsPage {
 
                 let skin_child: AnyElement = if show_3d {
                     let thumbnail = self.skin_thumbnail_cache.update(cx, |cache, cx| {
-                        cache.get_or_queue(skin, variant, cx)
+                        cache.get_or_queue(&skin, variant, cx)
                     });
                     let thumb_w = px(crate::skin_thumbnail_cache::THUMB_WIDTH as f32);
                     let thumb_h = px(crate::skin_thumbnail_cache::THUMB_HEIGHT as f32);
@@ -619,8 +652,57 @@ impl Render for SkinsPage {
                     ).into_any_element()
                 };
 
-                Some(div()
+                let fav_btn = div()
+                    .absolute()
+                    .right(px(4.0))
+                    .top(px(4.0))
+                    .text_color(if is_fav { warning_color } else { muted_color })
+                    .child(
+                        Button::new(("fav-skin", i))
+                            .icon(PandoraIcon::Star)
+                            .ghost()
+                            .compact()
+                            .small()
+                            .tooltip(if is_fav {
+                                t::aurora::skins_favourite_remove()
+                            } else {
+                                t::aurora::skins_favourite_add()
+                            })
+                            .on_click({
+                                let key = key.clone();
+                                cx.listener(move |_, _, window, cx| {
+                                    InterfaceConfig::get_mut(cx).toggle_skin_favourite(&key);
+                                    cx.stop_propagation();
+                                    window.prevent_default();
+                                    cx.notify();
+                                })
+                            }),
+                    );
+
+                let rename_btn = div()
+                    .absolute()
+                    .left(px(4.0))
+                    .top(px(4.0))
+                    .child(
+                        Button::new(("rename-skin", i))
+                            .icon(PandoraIcon::Type)
+                            .ghost()
+                            .compact()
+                            .small()
+                            .tooltip(t::aurora::skins_rename())
+                            .on_click({
+                                let key = key.clone();
+                                cx.listener(move |_, _, window, cx| {
+                                    cx.stop_propagation();
+                                    window.prevent_default();
+                                    open_rename_skin_dialog(key.clone(), window, cx);
+                                })
+                            }),
+                    );
+
+                div()
                     .id(("select-skin", i))
+                    .relative()
                     .rounded(radius)
                     .text_base()
                     .p(padding)
@@ -635,10 +717,29 @@ impl Render for SkinsPage {
                             .hover(|style| style.bg(secondary_hover))
                     })
                     .child(skin_child)
+                    .child(rename_btn)
+                    .child(fav_btn)
+                    .when_some(custom_name, |this, name| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .right(px(6.0))
+                                .bottom(px(6.0))
+                                .px_1()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(bg_pill)
+                                .text_xs()
+                                .text_center()
+                                .truncate()
+                                .child(name),
+                        )
+                    })
                     .when_else(active, |this| {
                         this.child(Icon::new(PandoraIcon::Flag).absolute().right(padding).bottom(padding))
                     }, |this| {
-                        this.child(Button::new("delete-skin")
+                        this.child(Button::new(("delete-skin", i))
                             .icon(PandoraIcon::Trash2)
                             .block_mouse_except_scroll()
                             .danger()
@@ -653,7 +754,7 @@ impl Render for SkinsPage {
                                 let active_skin = active_skin.clone();
                                 cx.listener(move |page, _, window, cx| {
                                     page.data.backend_handle.send(MessageToBackend::RemoveFromSkinLibrary {
-                                        skin: { skin.clone() }
+                                        skin: skin.clone()
                                     });
                                     cx.stop_propagation();
                                     window.prevent_default();
@@ -681,7 +782,7 @@ impl Render for SkinsPage {
                             };
                             page.select_skin(skin.clone(), variant, cx);
                         })
-                    }))
+                    })
             })));
 
         h_flex().p(SPACE_3)
@@ -705,4 +806,58 @@ impl Render for SkinsPage {
                 })))
             .overflow_hidden()
     }
+}
+
+/// Deterministic 128-bit FNV-1a key for skin bytes so favourites and custom names persist across restarts.
+fn skin_key(bytes: &UniqueBytes) -> String {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    let slice: &[u8] = bytes;
+    for &b in slice {
+        hash ^= b as u128;
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    format!("{hash:032x}")
+}
+
+fn open_rename_skin_dialog(key: String, window: &mut Window, cx: &mut App) {
+    let current = InterfaceConfig::get(cx).skin_name(&key).unwrap_or("").to_owned();
+    let input_state = cx.new(|cx| {
+        let mut state = InputState::new(window, cx)
+            .placeholder(t::aurora::skins_rename_placeholder())
+            .clean_on_escape();
+        state.set_value(current, window, cx);
+        state
+    });
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        let input_state = input_state.clone();
+        let save_input = input_state.clone();
+        let save_key = key.clone();
+        dialog
+            .overlay_closable(true)
+            .title(t::aurora::skins_rename())
+            .child(Input::new(&input_state).small())
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .w_full()
+                    .justify_end()
+                    .child(
+                        Button::new("cancel-rename-skin")
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("save-rename-skin")
+                            .primary()
+                            .label(t::aurora::sync_save())
+                            .on_click(move |_, window, cx| {
+                                let raw = save_input.read(cx).value().to_string();
+                                InterfaceConfig::get_mut(cx).set_skin_name(&save_key, Some(raw));
+                                cx.refresh_windows();
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+    });
 }

@@ -27,6 +27,7 @@ use crate::{
 pub struct InstanceLogsSubpage {
     instance: InstanceID,
     instance_name: SharedString,
+    crash_reports_dir: Arc<Path>,
     data: DataEntities,
     backend_handle: BackendHandle,
     log_content: Option<Entity<ReadonlyTextFieldWithControls>>,
@@ -54,10 +55,12 @@ impl InstanceLogsSubpage {
         let instance = instance.read(cx);
         let instance_id = instance.id;
         let instance_name = instance.name.clone();
+        let crash_reports_dir: Arc<Path> = instance.dot_minecraft_folder.join("crash-reports").into();
 
         let mut this = Self {
             instance: instance_id,
             instance_name,
+            crash_reports_dir,
             data: data.clone(),
             backend_handle,
             log_content: None,
@@ -123,8 +126,18 @@ impl InstanceLogsSubpage {
                     page.no_available_logs = true;
                 } else {
                     let items = result.paths.into_iter().filter_map(|path| {
+                        let raw_name = path.file_name()?.to_string_lossy();
+                        let is_crash = path
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .is_some_and(|n| n == "crash-reports");
+                        let label: Arc<str> = if is_crash {
+                            Arc::from(format!("[Crash] {raw_name}"))
+                        } else {
+                            Arc::from(raw_name)
+                        };
                         Some(NamedDropdownItem {
-                            name: DropdownName::new(Arc::from(path.file_name()?.to_string_lossy())),
+                            name: DropdownName::new(label),
                             item: path,
                         })
                     }).collect();
@@ -341,16 +354,28 @@ impl Render for InstanceLogsSubpage {
             }
         }
 
-        header = header.child(
-            Button::new("diagnose_crash")
-                .label(t::aurora::crash_diagnose_button())
-                .compact()
-                .small()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let selected = this.last_selected_path.clone();
-                    this.diagnose_log(selected, true, window, cx);
-                })),
-        );
+        header = header
+            .child(
+                Button::new("diagnose_crash")
+                    .label(t::aurora::crash_diagnose_button())
+                    .compact()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let selected = this.last_selected_path.clone();
+                        this.diagnose_log(selected, true, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("open_crash_folder")
+                    .icon(PandoraIcon::FolderOpen)
+                    .label(t::aurora::logs_open_crash_folder())
+                    .compact()
+                    .small()
+                    .on_click({
+                        let dir = self.crash_reports_dir.clone();
+                        move |_, window, cx| crate::open_folder(&dir, window, cx)
+                    }),
+            );
 
         if let Some(clean_old_logs_text) = self.clean_old_logs_text.clone() {
             header = header.child(Button::new("cleanold").label(clean_old_logs_text).primary().compact().small().on_click({
