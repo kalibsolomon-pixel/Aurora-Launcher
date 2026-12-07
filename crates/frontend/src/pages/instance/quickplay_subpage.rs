@@ -105,7 +105,7 @@ impl InstanceQuickplaySubpage {
     }
 
     /// World rows, most recently played first, filtered by `query` and cut to `limit`.
-    fn world_rows(&self, query: &str, limit: usize, cx: &mut App) -> Option<Vec<AnyElement>> {
+    fn world_rows(&self, query: &str, limit: usize, show_backups: bool, cx: &mut App) -> Option<Vec<AnyElement>> {
         let target = self.target(cx);
         let mut worlds: Vec<InstanceWorldSummary> = self.instance.read(cx).worlds.read(cx).as_ref()?.to_vec();
         worlds.sort_by(|a, b| b.last_played.cmp(&a.last_played));
@@ -115,7 +115,7 @@ impl InstanceQuickplaySubpage {
             .filter(|world| query.is_empty() || world.title.to_lowercase().contains(query))
             .take(limit)
         {
-            rows.push(quick_play::world_row(("play-world", rows.len()), &target, world, false, &self.data, cx));
+            rows.push(quick_play::world_row(rows.len(), &target, world, false, show_backups, &self.data, cx));
         }
         Some(rows)
     }
@@ -161,7 +161,7 @@ impl InstanceQuickplaySubpage {
         let rows = if showing_servers {
             self.server_rows("", OVERVIEW_ROWS, false, cx)
         } else {
-            self.world_rows("", OVERVIEW_ROWS, cx)
+            self.world_rows("", OVERVIEW_ROWS, false, cx)
         };
         let (muted, foreground) = (cx.theme().muted_foreground, cx.theme().foreground);
         let show_all = div()
@@ -222,7 +222,7 @@ impl InstanceQuickplaySubpage {
         };
         let world_query = Self::query(&self.world_search, cx);
         let server_query = Self::query(&self.server_search, cx);
-        let worlds = quick_play::row_list(self.world_rows(&world_query, usize::MAX, cx), "world-rows", cx);
+        let worlds = quick_play::row_list(self.world_rows(&world_query, usize::MAX, true, cx), "world-rows", cx);
         let servers = quick_play::row_list(self.server_rows(&server_query, usize::MAX, true, cx), "server-rows", cx);
 
         h_flex()

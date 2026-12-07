@@ -16,6 +16,7 @@ pub mod performance;
 pub mod readiness;
 pub mod rollback;
 pub mod versions;
+pub mod world_backups;
 
 /// A mod that Aurora Launcher manages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

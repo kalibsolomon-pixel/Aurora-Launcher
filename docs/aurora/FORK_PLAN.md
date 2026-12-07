@@ -165,7 +165,7 @@ lacks. Work proceeds roughly in this order:
 5. Crash cause detection and Mod Bisect. (Done.)
 6. Aurora Client update safety: a review before applying, the previous JAR kept
    for rollback, and old JAR cleanup. (Done.)
-7. World backups and restore.
+7. World backups and restore. (Done.)
 8. Playtime ranges (7 days, 30 days, all time) and favourite servers.
 9. Instances page search, tags, pinning and `.mrpack` drag and drop; a
    screenshots gallery and game log extras (severity filter, follow tail, crash
@@ -241,6 +241,17 @@ Done so far:
   Aurora installs and updates to remove stale `.part` files and old unreferenced
   cached JARs from `aurora/jars/` while keeping anything referenced by pending
   updates or rollback backups.
+- World backups and restore: `crates/aurora/src/world_backups.rs` and
+  `crates/backend/src/world_backups.rs` create compressed local ZIP backups of
+  singleplayer worlds under `<instance_root>/.world-backups/<world_dir>/`
+  (skipping `session.lock`, rejecting symlinks/reparse points and path
+  traversal, enforcing a 50,000-file / 4 GiB cap, and refusing create/restore
+  while Minecraft is running). Restores automatically snapshot a `pre_restore`
+  backup of the current world first, extract into private staging, swap
+  atomically, roll back on failure, and reload the instance's worlds list. Each
+  world row on the Worlds tab has a Backups button opening the World Backups
+  modal (`crates/frontend/src/modals/world_backups.rs`) with optional labels,
+  inline restore/delete confirmations, and fading status notifications.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

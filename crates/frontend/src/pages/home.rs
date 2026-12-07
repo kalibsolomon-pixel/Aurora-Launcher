@@ -269,7 +269,7 @@ impl HomePage {
             }
             worlds.sort_by(|(_, a), (_, b)| b.last_played.cmp(&a.last_played));
             for (index, (target, world)) in worlds.iter().take(QUICK_PLAY_ROWS).enumerate() {
-                rows.push(quick_play::world_row(("home-world", index), target, world, true, &self.data, cx));
+                rows.push(quick_play::world_row(index, target, world, true, false, &self.data, cx));
             }
         }
         let rows = if rows.is_empty() && loading { None } else { Some(rows) };

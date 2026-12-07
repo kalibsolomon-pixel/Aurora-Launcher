@@ -5531,3 +5531,45 @@ en = "Roll back ${product: &str} to ${version: &str}?"
 en = "This restores the verified ${version: &str} JAR into your mods folder and removes ${current: &str}. Your other mods and config are untouched."
 [aurora.rollback_confirm_loader]
 en = "Pinned Fabric Loader will also be restored to ${loader: &str}."
+[aurora.world_backups_button]
+en = "Backups"
+[aurora.world_backups_title]
+en = "Backups — ${world: &str}"
+[aurora.world_backups_label_placeholder]
+en = "Optional label (e.g. Before Ender Dragon)"
+[aurora.world_backups_create]
+en = "Create backup"
+[aurora.world_backups_creating]
+en = "Creating backup..."
+[aurora.world_backups_restoring]
+en = "Restoring backup..."
+[aurora.world_backups_deleting]
+en = "Deleting backup..."
+[aurora.world_backups_loading]
+en = "Loading backups..."
+[aurora.world_backups_empty]
+en = "No backups yet. Create one before trying new mods or risky builds."
+[aurora.world_backups_manual_label]
+en = "Manual backup"
+[aurora.world_backups_pre_restore_label]
+en = "Pre-restore backup"
+[aurora.world_backups_restore]
+en = "Restore"
+[aurora.world_backups_delete]
+en = "Delete"
+[aurora.world_backups_confirm_restore_title]
+en = "Restore backup (${name: &str})?"
+[aurora.world_backups_confirm_restore_body]
+en = "A pre-restore safety backup of your current world will be saved automatically before restoring."
+[aurora.world_backups_confirm_restore_button]
+en = "Confirm restore"
+[aurora.world_backups_confirm_delete_title]
+en = "Delete backup (${name: &str})?"
+[aurora.world_backups_confirm_delete_body]
+en = "This permanently removes the backup archive. Your current world is not affected."
+[aurora.world_backups_created_toast]
+en = "Backup created for ${world: &str}."
+[aurora.world_backups_restored_toast]
+en = "Restored ${world: &str}. A pre-restore backup was saved automatically."
+[aurora.world_backups_deleted_toast]
+en = "Deleted world backup."

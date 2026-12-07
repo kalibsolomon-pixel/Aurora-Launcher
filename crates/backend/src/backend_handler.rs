@@ -80,6 +80,30 @@ impl BackendState {
             MessageToBackend::RequestLoadWorlds { id } => {
                 tokio::task::spawn(Instance::load_worlds(self.clone(), id));
             },
+            MessageToBackend::ListWorldBackups { id, world_dir, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.list_world_backups(id, &world_dir));
+                });
+            },
+            MessageToBackend::CreateWorldBackup { id, world_dir, label, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.create_world_backup(id, &world_dir, label.as_deref()));
+                });
+            },
+            MessageToBackend::RestoreWorldBackup { id, world_dir, backup_id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.restore_world_backup(id, &world_dir, &backup_id));
+                });
+            },
+            MessageToBackend::DeleteWorldBackup { id, world_dir, backup_id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.delete_world_backup(id, &world_dir, &backup_id));
+                });
+            },
             MessageToBackend::RequestLoadServers { id } => {
                 tokio::task::spawn(Instance::load_servers(self.clone(), id));
             },

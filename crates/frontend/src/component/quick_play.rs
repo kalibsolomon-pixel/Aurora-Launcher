@@ -276,12 +276,14 @@ pub fn row_list(rows: Option<Vec<AnyElement>>, id: &'static str, cx: &App) -> An
     }
 }
 
-/// A world row with Play. With `show_instance`, the detail line names the instance the world belongs to.
+/// A world row with Play (and an optional Backups action on the Worlds tab). With `show_instance`, the detail line
+/// names the instance the world belongs to.
 pub fn world_row(
-    key: impl Into<ElementId>,
+    key: usize,
     target: &LaunchTarget,
     world: &InstanceWorldSummary,
     show_instance: bool,
+    show_backups: bool,
     data: &DataEntities,
     cx: &mut App,
 ) -> AnyElement {
@@ -296,15 +298,43 @@ pub fn world_row(
     };
     let (id, name, data) = (target.id, target.name.clone(), data.clone());
     let level = world.level_path.file_name().map(|name| name.to_owned()).unwrap_or_default();
-    let play = quick_action(key, t::aurora::play_world(), cx).on_click(move |_, window, cx| {
+    let mut actions: Vec<AnyElement> = Vec::new();
+    if show_backups
+        && let Some(world_dir) = world.level_path.file_name().and_then(|n| n.to_str())
+    {
+        let world_dir: std::sync::Arc<str> = std::sync::Arc::from(world_dir);
+        let world_title: SharedString = world.title.to_string().into();
+        let backend_handle = data.backend_handle.clone();
+        actions.push(
+            Button::new(("world-backups", key))
+                .ghost()
+                .compact()
+                .small()
+                .icon(PandoraIcon::Archive)
+                .tooltip(t::aurora::world_backups_button())
+                .on_click(move |_, window, cx| {
+                    crate::modals::world_backups::open_world_backups_modal(
+                        id,
+                        world_dir.clone(),
+                        world_title.clone(),
+                        backend_handle.clone(),
+                        window,
+                        cx,
+                    );
+                })
+                .into_any_element(),
+        );
+    }
+    let play = quick_action(("play-world", key), t::aurora::play_world(), cx).on_click(move |_, window, cx| {
         root::start_instance(id, name.clone(), Some(QuickPlayLaunch::Singleplayer(level.clone())), &data, window, cx);
     });
+    actions.push(play.into_any_element());
     let detail = div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(detail);
     quick_row(
         icon,
         world.title.to_string().into(),
         detail.into_any_element(),
-        vec![play.into_any_element()],
+        actions,
         cx,
     )
     .into_any_element()

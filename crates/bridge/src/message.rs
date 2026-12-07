@@ -236,6 +236,33 @@ pub enum MessageToBackend {
     RequestLoadWorlds {
         id: InstanceID,
     },
+    /// Lists local ZIP backups for a singleplayer world on an instance.
+    ListWorldBackups {
+        id: InstanceID,
+        world_dir: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<Vec<WorldBackupSummary>, Arc<str>>>,
+    },
+    /// Creates a local ZIP backup of a singleplayer world (requires the instance to be stopped).
+    CreateWorldBackup {
+        id: InstanceID,
+        world_dir: Arc<str>,
+        label: Option<Arc<str>>,
+        channel: tokio::sync::oneshot::Sender<Result<WorldBackupSummary, Arc<str>>>,
+    },
+    /// Atomically restores a local ZIP backup (automatically saving a `pre_restore` safety backup first).
+    RestoreWorldBackup {
+        id: InstanceID,
+        world_dir: Arc<str>,
+        backup_id: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<Option<WorldBackupSummary>, Arc<str>>>,
+    },
+    /// Deletes a single local ZIP backup for a world.
+    DeleteWorldBackup {
+        id: InstanceID,
+        world_dir: Arc<str>,
+        backup_id: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<(), Arc<str>>>,
+    },
     RequestLoadServers {
         id: InstanceID,
     },
@@ -844,4 +871,13 @@ pub struct BisectState {
     pub culprit_file: Option<Arc<str>>,
     pub culprit_name: Option<Arc<str>>,
     pub active_test_names: Vec<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldBackupSummary {
+    pub id: Arc<str>,
+    pub world_directory: Arc<str>,
+    pub created_at_ms: u64,
+    pub size_bytes: u64,
+    pub label: Option<Arc<str>>,
 }
