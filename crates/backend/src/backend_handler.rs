@@ -1734,6 +1734,13 @@ impl BackendState {
 
                 self.update_http_clients().await;
             },
+            MessageToBackend::SetDiscordRichPresence { config } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.discord_rpc = config;
+                });
+
+                self.sync_discord_presence();
+            },
             MessageToBackend::SetProxyPassword { password } => {
                 match self.secret_storage.get_or_init(PlatformSecretStorage::new).await {
                     Ok(storage) => {
@@ -2286,6 +2293,7 @@ impl BackendState {
                 });
             },
             MessageToBackend::Quit => {
+                self.discord_rpc.shutdown();
                 self.should_quit.store(true, Ordering::Relaxed);
             },
             MessageToBackend::MoveInstanceToGroup { instance_id, group } => {

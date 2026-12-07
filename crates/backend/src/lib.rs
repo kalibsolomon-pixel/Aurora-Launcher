@@ -14,6 +14,7 @@ mod aurora_mods;
 mod crash_bisect;
 mod curseforge_manual_download;
 mod directories;
+mod discord_rpc;
 mod duplicate;
 mod export;
 mod fs;

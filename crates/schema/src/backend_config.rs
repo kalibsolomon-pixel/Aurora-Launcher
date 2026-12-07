@@ -24,6 +24,38 @@ pub struct BackendConfig {
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "is_default_jvm_binary_configuration")]
     pub jvm_binary: Option<InstanceJvmBinaryConfiguration>,
+    #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "is_default_discord_rpc")]
+    pub discord_rpc: DiscordRichPresenceConfig,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct DiscordRichPresenceConfig {
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub enabled: bool,
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub show_instance_name: bool,
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub show_version: bool,
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub show_loader: bool,
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub show_elapsed_time: bool,
+}
+
+impl Default for DiscordRichPresenceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_instance_name: true,
+            show_version: true,
+            show_loader: true,
+            show_elapsed_time: true,
+        }
+    }
+}
+
+fn is_default_discord_rpc(cfg: &DiscordRichPresenceConfig) -> bool {
+    *cfg == DiscordRichPresenceConfig::default()
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]

@@ -897,6 +897,10 @@ impl Instance {
         self.configuration = new.configuration;
     }
 
+    pub fn session_started_unix_ms(&self) -> Option<i64> {
+        self.session_started_unix_ms
+    }
+
     pub fn update_session(&mut self) {
         let running = !self.processes.is_empty();
         if running {

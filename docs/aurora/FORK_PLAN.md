@@ -173,7 +173,7 @@ lacks. Work proceeds roughly in this order:
    HSV accent picker, a manual launcher update check and launcher shortcuts.
    (Done.)
 10. Storage manager and install recovery. (Done.)
-11. Discord Rich Presence, reimplemented from scratch.
+11. Discord Rich Presence, reimplemented from scratch. (Done.)
 
 Done so far:
 
@@ -293,6 +293,16 @@ Done so far:
   Java, bisect/rollback manifests) and a one-click cache & metadata repair that
   cleans stale staging files, resets metadata, and removes only SHA-1-mismatched
   asset objects and corrupt library JARs so the next Play re-verifies cleanly.
+- Discord Rich Presence: `crates/backend/src/discord_rpc.rs` implements local
+  Discord desktop IPC v1 from scratch (Windows named pipes `discord-ipc-0..9`
+  with `PeekNamedPipe` timeouts, Unix domain sockets across XDG/Flatpak/Snap
+  paths, strict 64 KiB frame bounds, and a lazily spawned background worker
+  that clears presence cleanly on disable or quit). Persisted in
+  `BackendConfig::discord_rpc` (`enabled: false` by default) and configured in
+  Settings → General under Discord Rich Presence with granular privacy toggles
+  (instance name, Minecraft version, mod loader, elapsed play time). Never
+  transmits accounts, tokens, file paths, launch arguments, or server
+  addresses.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

@@ -11,6 +11,7 @@ use gpui_component::{
     h_flex,
     notification::{Notification, NotificationType},
     select::{Select, SelectEvent},
+    switch::Switch,
 };
 
 use crate::{
@@ -96,6 +97,111 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         ..Default::default()
                     },
                     // todo: Only hide when OBS is open
+                ].into(),
+                searched_items: None
+            },
+            SettingGroup {
+                title: Some(t::aurora::discord_section),
+                items: vec![
+                    SettingItem {
+                        title: t::aurora::discord_enabled,
+                        description: t::aurora::discord_enabled_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("discord-rpc-enabled")
+                                .checked(backend.discord_rpc.enabled)
+                                .on_click(cx.listener(|root, val, _, cx| {
+                                    let Some(mut cfg) = root.backend_config().map(|b| b.discord_rpc.clone()) else {
+                                        return;
+                                    };
+                                    if cfg.enabled != *val {
+                                        cfg.enabled = *val;
+                                        root.set_discord_rpc(cfg, cx);
+                                    }
+                                }))
+                                .into_any_element()
+                        })),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::discord_show_instance,
+                        description: t::aurora::discord_show_instance_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("discord-rpc-show-instance")
+                                .checked(backend.discord_rpc.show_instance_name)
+                                .disabled(!backend.discord_rpc.enabled)
+                                .on_click(cx.listener(|root, val, _, cx| {
+                                    let Some(mut cfg) = root.backend_config().map(|b| b.discord_rpc.clone()) else {
+                                        return;
+                                    };
+                                    if cfg.show_instance_name != *val {
+                                        cfg.show_instance_name = *val;
+                                        root.set_discord_rpc(cfg, cx);
+                                    }
+                                }))
+                                .into_any_element()
+                        })),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::discord_show_version,
+                        description: t::aurora::discord_show_version_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("discord-rpc-show-version")
+                                .checked(backend.discord_rpc.show_version)
+                                .disabled(!backend.discord_rpc.enabled)
+                                .on_click(cx.listener(|root, val, _, cx| {
+                                    let Some(mut cfg) = root.backend_config().map(|b| b.discord_rpc.clone()) else {
+                                        return;
+                                    };
+                                    if cfg.show_version != *val {
+                                        cfg.show_version = *val;
+                                        root.set_discord_rpc(cfg, cx);
+                                    }
+                                }))
+                                .into_any_element()
+                        })),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::discord_show_loader,
+                        description: t::aurora::discord_show_loader_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("discord-rpc-show-loader")
+                                .checked(backend.discord_rpc.show_loader)
+                                .disabled(!backend.discord_rpc.enabled)
+                                .on_click(cx.listener(|root, val, _, cx| {
+                                    let Some(mut cfg) = root.backend_config().map(|b| b.discord_rpc.clone()) else {
+                                        return;
+                                    };
+                                    if cfg.show_loader != *val {
+                                        cfg.show_loader = *val;
+                                        root.set_discord_rpc(cfg, cx);
+                                    }
+                                }))
+                                .into_any_element()
+                        })),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::discord_show_elapsed,
+                        description: t::aurora::discord_show_elapsed_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("discord-rpc-show-elapsed")
+                                .checked(backend.discord_rpc.show_elapsed_time)
+                                .disabled(!backend.discord_rpc.enabled)
+                                .on_click(cx.listener(|root, val, _, cx| {
+                                    let Some(mut cfg) = root.backend_config().map(|b| b.discord_rpc.clone()) else {
+                                        return;
+                                    };
+                                    if cfg.show_elapsed_time != *val {
+                                        cfg.show_elapsed_time = *val;
+                                        root.set_discord_rpc(cfg, cx);
+                                    }
+                                }))
+                                .into_any_element()
+                        })),
+                        ..Default::default()
+                    },
                 ].into(),
                 searched_items: None
             }

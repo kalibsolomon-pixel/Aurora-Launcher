@@ -193,6 +193,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
         should_quit: AtomicBool::new(false),
         content_install_semaphore: Semaphore::new(8),
         manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
+        discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
     };
 
     log::debug!("Doing initial backend load");
@@ -201,6 +202,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
         state.send.send(state.account_info.write().get().create_update_message());
         state.load_all_instances().await;
     });
+    state.sync_discord_presence();
 
     runtime.spawn(state.start(recv, watcher_rx));
 
@@ -255,6 +257,7 @@ pub struct BackendState {
     pub should_quit: AtomicBool,
     pub content_install_semaphore: Semaphore,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
+    pub discord_rpc: crate::discord_rpc::DiscordRpcManager,
 }
 
 pub struct CachedMinecraftProfile {
@@ -608,6 +611,51 @@ impl BackendState {
         }
 
         self.quit_coordinator.set_can_quit(!any_process_alive);
+        self.sync_discord_presence();
+    }
+
+    pub fn sync_discord_presence(&self) {
+        let rpc_config = self.config.lock().get().discord_rpc.clone();
+        if !rpc_config.enabled {
+            self.discord_rpc.sync(&rpc_config, None);
+            return;
+        }
+
+        let snapshot = {
+            let mut instance_state = self.instance_state.write();
+            let mut chosen: Option<crate::discord_rpc::RunningGameSnapshot> = None;
+            for instance in instance_state.instances.iter_mut() {
+                let running = !instance.processes.is_empty();
+                let launching = !running
+                    && instance
+                        .launch_keepalive
+                        .as_ref()
+                        .is_some_and(|keepalive| keepalive.is_alive());
+                if !running && !launching {
+                    continue;
+                }
+                let started_at_unix_secs = instance
+                    .session_started_unix_ms()
+                    .and_then(|ms| u64::try_from(ms / 1000).ok());
+                let instance_name = instance.name.to_string();
+                let config = instance.configuration.get();
+                let candidate = crate::discord_rpc::RunningGameSnapshot {
+                    instance_name,
+                    minecraft_version: config.minecraft_version.to_string(),
+                    loader_name: config.loader.pretty_name().to_owned(),
+                    started_at_unix_secs,
+                    launching,
+                };
+                if running {
+                    chosen = Some(candidate);
+                    break;
+                }
+                chosen.get_or_insert(candidate);
+            }
+            chosen
+        };
+
+        self.discord_rpc.sync(&rpc_config, snapshot.as_ref());
     }
 
     pub async fn update_http_clients(&self) {

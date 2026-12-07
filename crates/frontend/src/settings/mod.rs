@@ -4,7 +4,7 @@ use bridge::{handle::BackendHandle, message::MessageToBackend};
 use gpui::{*, prelude::*};
 use gpui_component::{ActiveTheme, Root, StyledExt, WindowExt, h_flex, input::{Input, InputEvent, InputState}, notification::{Notification, NotificationType}, separator::Separator, spinner::Spinner, switch::Switch, v_flex};
 use schema::{
-    backend_config::{BackendConfig, ProxyConfig},
+    backend_config::{BackendConfig, DiscordRichPresenceConfig, ProxyConfig},
     instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
 
@@ -56,6 +56,24 @@ impl SettingsRoot {
 
         self.backend_handle.send(MessageToBackend::SetProxyConfiguration {
             config: proxy_settings,
+        });
+
+        self.update_backend_configuration(cx);
+    }
+
+    pub fn set_discord_rpc(&mut self, config: DiscordRichPresenceConfig, cx: &mut Context<Self>) {
+        if self.actual_backend_config.is_some() {
+            self.on_receive_backend_config = if self.temp_backend_config.is_some() {
+                OnReceiveBackendConfig::RequestAgainThenClearTemp
+            } else {
+                OnReceiveBackendConfig::ClearTemp
+            };
+            let pending = self.temp_backend_config.get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
+            pending.discord_rpc = config.clone();
+        }
+
+        self.backend_handle.send(MessageToBackend::SetDiscordRichPresence {
+            config,
         });
 
         self.update_backend_configuration(cx);
