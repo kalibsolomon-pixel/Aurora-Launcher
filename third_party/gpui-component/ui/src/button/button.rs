@@ -558,10 +558,12 @@ impl RenderOnce for Button {
                         Size::Small => this
                             .h_6()
                             .px_2()
-                            .when(self.compact, |this| this.min_w_6().px_1p5()),
+                            .when(self.compact, |this| {
+                                this.min_w_6().when_else(bevel, |t| t.px_2(), |t| t.px_1p5())
+                            }),
                         Size::Medium => this
                             .h_8()
-                            .px_2p5()
+                            .when_else(bevel, |t| t.px_3(), |t| t.px_2p5())
                             .when(self.compact, |this| this.min_w_8().px_2()),
                         Size::Large => this
                             .h_8()

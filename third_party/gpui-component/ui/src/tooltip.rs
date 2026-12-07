@@ -105,22 +105,31 @@ impl Render for Tooltip {
             }
         };
 
+        let bevel = crate::bevel::enabled(cx);
+
         div().child(
             // Wrap in a child, to ensure the left margin is applied to the tooltip
             BaseTooltip::new("tooltip-popup")
                 .h_flex()
+                .relative()
                 .font_family(cx.theme().font_family.clone())
                 .m_3()
                 .bg(cx.theme().tokens.popover)
                 .text_color(cx.theme().popover_foreground)
-                .bg(cx.theme().tokens.popover)
-                .border_1()
-                .border_color(cx.theme().border)
-                .shadow_md()
+                .when(!bevel, |this| {
+                    this.border_1()
+                        .border_color(cx.theme().border)
+                        .shadow_md()
+                        .py_0p5()
+                        .px_2()
+                })
+                .when(bevel, |this| {
+                    this.shadow(crate::bevel::drop_shadow())
+                        .py_1()
+                        .px_2()
+                })
                 .rounded(cx.theme().radius)
                 .justify_between()
-                .py_0p5()
-                .px_2()
                 .text_sm()
                 .gap_3()
                 .refine_style(&self.style)
@@ -138,6 +147,12 @@ impl Render for Tooltip {
                             .text_color(cx.theme().muted_foreground)
                             .child(kbd.appearance(false)),
                     )
+                })
+                .when(bevel, |this| {
+                    this.child(crate::bevel::overlay(
+                        crate::bevel::Bevel::Raised,
+                        crate::bevel::BAND_SM,
+                    ))
                 }),
         )
     }

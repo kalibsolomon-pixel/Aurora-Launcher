@@ -66,3 +66,25 @@ pub const GROOVE: Pixels = px(2.0);
 /// Width of a scrollbar, equal to `SPACE_3` at the default font size so it sits inside a page's or well's padding
 /// (shared with gpui-component).
 pub const SCROLLBAR_GUTTER: Pixels = gpui_component::bevel::SCROLLBAR_GUTTER;
+
+#[cfg(test)]
+mod tests {
+    use gpui_component::Size;
+
+    #[test]
+    fn library_input_padding_aligns_with_token_grid() {
+        for size in [Size::XSmall, Size::Small, Size::Medium, Size::Large] {
+            let px_val = size.input_px().as_f32();
+            let py_val = size.input_py().as_f32();
+            assert_eq!(px_val % 4.0, 0.0, "{size:?} input_px {px_val} is not on the 4 px grid");
+            assert_eq!(py_val % 4.0, 0.0, "{size:?} input_py {py_val} is not on the 4 px grid");
+        }
+    }
+
+    #[test]
+    fn aurora_logo_mark_is_embedded_png() {
+        let asset = crate::Assets::get("images/aurora-mark.png")
+            .expect("images/aurora-mark.png must be embedded in frontend assets");
+        assert!(asset.data.starts_with(b"\x89PNG\r\n\x1a\n"), "aurora-mark.png must be a valid PNG");
+    }
+}

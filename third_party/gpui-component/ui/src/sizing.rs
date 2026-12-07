@@ -143,25 +143,25 @@ impl Size {
         }
     }
 
-    /// Returns the horizontal input padding.
+    /// Returns the horizontal input padding (aligned to Aurora's 4 px token grid).
     pub fn input_px(&self) -> Pixels {
         match self {
             Self::Large => px(12.),
-            Self::Medium => px(10.),
+            Self::Medium => px(12.),
             Self::Small => px(8.),
             Self::XSmall => px(4.),
             _ => px(8.),
         }
     }
 
-    /// Returns the vertical input padding.
+    /// Returns the vertical input padding (aligned to Aurora's 4 px token grid).
     pub fn input_py(&self) -> Pixels {
         match self {
-            Size::Large => px(10.),
-            Size::Medium => px(8.),
-            Size::Small => px(2.),
+            Size::Large => px(8.),
+            Size::Medium => px(4.),
+            Size::Small => px(0.),
             Size::XSmall => px(0.),
-            _ => px(2.),
+            _ => px(0.),
         }
     }
 }
@@ -286,7 +286,7 @@ impl<T: Styled> StyleSized<T> for T {
         match size {
             Size::Large => self.py_2(),
             Size::Medium => self.py_1(),
-            Size::Small => self.py_0p5(),
+            Size::Small => self.py_1(),
             _ => self.py_1(),
         }
     }
@@ -390,5 +390,15 @@ mod tests {
         assert_eq!(Size::from_str("XS"), Size::XSmall);
         assert_eq!(Size::from_str("SMALL"), Size::Small);
         assert_eq!(Size::from_str("Md"), Size::Medium);
+    }
+
+    #[test]
+    fn test_input_padding_aligns_with_token_grid() {
+        for size in [Size::XSmall, Size::Small, Size::Medium, Size::Large] {
+            let px_val = size.input_px().as_f32();
+            let py_val = size.input_py().as_f32();
+            assert_eq!(px_val % 4.0, 0.0, "{size:?} input_px {px_val} not on 4px grid");
+            assert_eq!(py_val % 4.0, 0.0, "{size:?} input_py {py_val} not on 4px grid");
+        }
     }
 }

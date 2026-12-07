@@ -410,10 +410,11 @@ impl RenderOnce for Input {
         );
         state.set_editor_paddings(
             if state.presentation(cx).is_multi_line() {
+                let py = self.size.input_py().max(px(4.));
                 Edges {
-                    top: self.size.input_py(),
+                    top: py,
                     right: self.size.input_px(),
-                    bottom: self.size.input_py(),
+                    bottom: py,
                     left: self.size.input_px(),
                 }
             } else {
@@ -502,9 +503,8 @@ impl RenderOnce for Input {
             || (frame_focus_handle.contains_focused(window, cx) && !presentation.is_disabled());
 
         let gap_x = match self.size {
-            Size::Small => px(4.),
-            Size::Large => px(8.),
-            _ => px(6.),
+            Size::XSmall | Size::Small => px(4.),
+            _ => px(8.),
         };
 
         let (bg, _) = input_style(presentation.is_disabled(), cx);

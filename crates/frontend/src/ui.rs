@@ -972,17 +972,26 @@ fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Aurora's mark: an accent square with a bevel, sized like a list icon.
-fn aurora_mark(cx: &App) -> AnyElement {
-    use crate::aurora_ui::{components, tokens::ICON_SIDEBAR};
-    components::raised(components::accent_face(cx)
+/// Aurora's mark: the official teal-and-violet ribbon on a dark graphite bevelled square tile.
+fn aurora_mark(_cx: &App) -> AnyElement {
+    use crate::aurora_ui::{components, tokens::{ICON_SIDEBAR, SPACE_1}};
+    let tile = div()
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(rgb(0x232632), 0.0),
+            linear_color_stop(rgb(0x161820), 1.0),
+        ))
         .flex()
         .items_center()
         .justify_center()
         .size(ICON_SIDEBAR)
-        .text_lg()
-        .font_weight(FontWeight::BOLD)
-        .child("A"))
+        .p(SPACE_1)
+        .child(
+            gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        );
+    components::raised(tile)
 }
 
 /// An instance's icon (its own image or its fallback icon) at `size`, with a raised bevel.

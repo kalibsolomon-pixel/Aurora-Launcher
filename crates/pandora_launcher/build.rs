@@ -4,6 +4,7 @@ fn main() {
 
 #[cfg(windows)]
 fn windows() {
+    println!("cargo:rerun-if-changed=../../package/windows.ico");
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../package/windows.ico");
     res.set("ProductName", "Aurora Launcher");

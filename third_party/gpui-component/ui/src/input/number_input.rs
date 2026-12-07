@@ -188,14 +188,15 @@ impl RenderOnce for NumberInput {
         // The visual frame wraps the complete spinbutton. BaseNumberInput routes
         // application children into its text slot, so putting the ring on that
         // element would incorrectly surround only the editable middle region.
+        let bevel = crate::bevel::enabled(cx);
         div()
+            .relative()
             .flex_1()
             .input_h(self.size)
             .rounded(cx.theme().radius)
             .when(self.appearance, |this| {
                 this.bg(bg)
-                    .border_1()
-                    .border_color(border_color)
+                    .when(!bevel, |this| this.border_1().border_color(border_color))
                     .when(focused, |this| {
                         this.border_1().border_color(cx.theme().ring)
                     })
@@ -203,6 +204,12 @@ impl RenderOnce for NumberInput {
             .refine_style(&self.style)
             .when(self.disabled, |this| this.opacity(0.5))
             .child(content)
+            .when(self.appearance && bevel, |this| {
+                this.child(crate::bevel::overlay(
+                    crate::bevel::Bevel::Inset,
+                    crate::bevel::BAND_SM,
+                ))
+            })
             .when(
                 focused && self.appearance && self.focus_ring_enabled,
                 |this| this.focus_ring_style(window, cx),

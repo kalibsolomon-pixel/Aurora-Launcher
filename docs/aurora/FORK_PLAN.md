@@ -130,9 +130,11 @@ Built after the UI revamp, because it must point at a published 3.0 release.
 Owner decision (2026-12-07): concept C2, specified in `UI_DESIGN.md`.
 
 Done on `next`: design tokens and themes, gem-facet bevels in Aurora's
-gpui-component (buttons, inputs, selects, switches, checkboxes, menus, popovers,
-dialogs, notifications, group boxes, sidebar menus, scrollbars), the window
-frame bevel, the sidebar, the instance page (header with Aurora and Ephemera
+gpui-component (buttons, inputs, number inputs, selects, switches, checkboxes,
+menus, popovers, tooltips, dialogs, notifications, group boxes, sidebar menus,
+scrollbars), library input and button padding aligned to the 4 px token grid,
+the Aurora ribbon logo artwork (sidebar mark and Windows/packaging icons),
+the window frame bevel, the sidebar, the instance page (header with Aurora and Ephemera
 chips, tabs in mockup order, Overview with the Playtime chart and Quick play
 card, Worlds, Mods, a full-width tab bar), a Home dashboard in place of
 Pandora's Quickplay page, framed artwork, Material Symbols instance icons (with
@@ -143,9 +145,6 @@ Settings window, Customization, content rows, the Instances
 grid, Discover, Skins, Import, Syncing and the Quickplay page. Primary actions
 use the theme color. Per-day playtime history is recorded, and the 2.x importer
 carries 2.x's daily history over.
-
-Not yet done: tooltips, the Aurora logo artwork, and aligning library input
-padding with the token grid.
 
 ### 4b. Bringing back 2.x features
 
