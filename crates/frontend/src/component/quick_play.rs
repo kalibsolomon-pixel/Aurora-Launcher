@@ -666,7 +666,8 @@ pub fn server_row(
     if show_instance {
         facts.push(div().truncate().child(target.name.clone()).into_any_element());
     }
-    if !InterfaceConfig::get(cx).hide_server_addresses {
+    let generic_name = server.name.trim().eq_ignore_ascii_case("Minecraft Server");
+    if !InterfaceConfig::get(cx).hide_server_addresses && !generic_name && *server.name != *server.ip {
         facts.push(div().truncate().child(SharedString::from(server.ip.to_string())).into_any_element());
     }
     if let Some(players) = server.status.as_ref().and_then(|status| status.players.as_ref()) {

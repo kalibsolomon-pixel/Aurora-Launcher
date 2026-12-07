@@ -924,6 +924,8 @@ impl Render for ModrinthSearchPage {
                 let check = components::well(cx)
                     .flex_none()
                     .size(rems(1.0))
+                    .border_1()
+                    .border_color(cx.theme().muted_foreground.opacity(0.6))
                     .flex()
                     .items_center()
                     .justify_center()

@@ -55,6 +55,7 @@ pub(super) fn create_page() -> SettingPage {
                     SettingItem {
                         title: t::settings::network::launcher_proxy::use_auth,
                         description: t::settings::network::launcher_proxy::use_auth_desc,
+                        active_when: Some(|backend| backend.proxy.enabled),
                         widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
                             Switch::new("enable-proxy-auth").checked(backend.proxy.auth_enabled).on_click(cx.listener(|root, val, _, cx| {
                                 let Some(mut proxy_settings) = root.backend_config().map(|b| b.proxy.clone()) else {

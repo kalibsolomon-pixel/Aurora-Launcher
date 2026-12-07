@@ -173,7 +173,7 @@ fn create_memory_min_widget() -> SettingItemWidget {
                 });
             }
         }
-        NumberInput::new(&state).w(px(200.0)).disabled(!memory.enabled).into_any_element()
+        NumberInput::new(&state).w(px(200.0)).suffix(t::common::size::mib()).disabled(!memory.enabled).into_any_element()
     }))
 }
 
@@ -221,7 +221,7 @@ fn create_memory_max_widget() -> SettingItemWidget {
                 });
             }
         }
-        NumberInput::new(&state).w(px(200.0)).disabled(!memory.enabled).into_any_element()
+        NumberInput::new(&state).w(px(200.0)).suffix(t::common::size::mib()).disabled(!memory.enabled).into_any_element()
     }))
 }
 

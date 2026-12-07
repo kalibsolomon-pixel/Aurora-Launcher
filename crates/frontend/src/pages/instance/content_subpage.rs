@@ -750,7 +750,7 @@ impl Render for InstanceContentSubpage {
             .when(matches!(self.content_type, ContentType::Mods) && self.bisect_state.is_none(), |this| {
                 this.child(
                     Button::new("mod_bisect_start")
-                        .icon(PandoraIcon::Search)
+                        .icon(PandoraIcon::GitBranch)
                         .label(t::aurora::bisect_start())
                         .tooltip(t::aurora::bisect_tooltip())
                         .compact()

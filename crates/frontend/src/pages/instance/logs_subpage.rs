@@ -370,6 +370,7 @@ impl Render for InstanceLogsSubpage {
                     .compact()
                     .small()
                     .disabled(self.no_available_logs)
+                    .when(self.no_available_logs, |button| button.tooltip(t::aurora::diagnose_unavailable()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let selected = this.last_selected_path.clone();
                         this.diagnose_log(selected, true, window, cx);

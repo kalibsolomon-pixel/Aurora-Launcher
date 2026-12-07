@@ -175,7 +175,6 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
 /// Full HSV accent picker paired with a `#RRGGBB` input field and live color preview swatch.
 fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
     use crate::aurora_ui::{
-        components,
         theme::parse_theme_color,
         tokens::{CONTROL_LG, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2, SPACE_3},
     };
@@ -310,14 +309,22 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     h_flex()
         .w(SLIDER_FIELD_WIDTH + FIELD_SM)
         .max_w_full()
-        .items_start()
+        .items_stretch()
         .gap(SPACE_3)
         .child(
             v_flex()
                 .flex_none()
                 .w(FIELD_SM)
                 .gap(SPACE_2)
-                .child(components::raised(div().w_full().h(CONTROL_LG).bg(preview_color)))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex_1()
+                        .min_h(CONTROL_LG)
+                        .bg(preview_color)
+                        .child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, crate::aurora_ui::tokens::BEVEL_SM)),
+                )
                 .child(Input::new(&hex_state).small()),
         )
         .child(sliders)
@@ -402,15 +409,11 @@ fn theme_mode_strip(cx: &mut Context<SettingsRoot>) -> AnyElement {
 
 /// Expands or collapses every advanced option.
 fn advanced_toggle(cx: &mut Context<SettingsRoot>) -> AnyElement {
-    use crate::aurora_ui::{components::{ActionKind, action_button}, tokens::CONTROL_MD};
-
     let expanded = InterfaceConfig::get(cx).show_advanced_customization;
-    action_button("aurora-advanced-toggle", ActionKind::Neutral, CONTROL_MD, cx)
-        .child(if expanded { t::aurora::hide_advanced() } else { t::aurora::show_advanced() })
-        .child(if expanded { PandoraIcon::ChevronUp } else { PandoraIcon::ChevronDown })
-        .on_click(|_, _, cx| {
-            let config = InterfaceConfig::get_mut(cx);
-            config.show_advanced_customization = !config.show_advanced_customization;
+    gpui_component::switch::Switch::new("aurora-advanced-toggle")
+        .checked(expanded)
+        .on_click(|value: &bool, _, cx| {
+            InterfaceConfig::get_mut(cx).show_advanced_customization = *value;
             cx.refresh_windows();
         })
         .into_any_element()

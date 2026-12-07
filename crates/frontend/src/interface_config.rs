@@ -320,6 +320,8 @@ impl InterfaceConfig {
         });
         // Radius and accent changes must also reach the base layer (scrollbars, resize handles).
         gpui_component::Theme::sync_base(cx);
+        // Scrollbars always show, so a clipped list reads as scrollable.
+        gpui_component::Theme::set_scrollbar_mode(gpui_component::scroll::ScrollbarMode::Always, cx);
         cx.refresh_windows();
     }
 }

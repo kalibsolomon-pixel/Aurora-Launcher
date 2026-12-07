@@ -957,16 +957,11 @@ impl InstanceSettingsSubpage {
                             names.push(conflict.display_name.to_string());
                         }
                     }
-                    let warning = cx.theme().warning;
-                    col = col.child(
-                        h_flex()
-                            .gap(SPACE_2)
-                            .items_start()
-                            .text_sm()
-                            .text_color(warning)
-                            .child(div().flex_none().child(PandoraIcon::TriangleAlert))
-                            .child(div().flex_1().min_w_0().child(t::aurora::ephemera_conflict_hint(&names.join(", ")))),
-                    );
+                    col = col.child(components::warning_callout(
+                        PandoraIcon::TriangleAlert,
+                        t::aurora::ephemera_conflict_hint(&names.join(", ")),
+                        cx,
+                    ));
                 }
                 col.into_any_element()
             },
@@ -1498,7 +1493,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
                 .child(v_flex()
                     .gap_1()
-                    .opacity(if memory_override_enabled { 1.0 } else { 0.45 })
+                    .opacity(if memory_override_enabled { 1.0 } else { 0.6 })
                     .child(h_flex()
                         .gap(SPACE_3)
                         .child(div().w(rems(4.5)).text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::memory_minimum()))
@@ -1522,7 +1517,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.45 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
+                .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.6 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
             )
             .child(v_flex()
                 .gap_1()
@@ -1601,7 +1596,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.45 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
+                .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.6 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
             );
 
         #[cfg(target_os = "linux")]

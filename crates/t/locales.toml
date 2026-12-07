@@ -4722,7 +4722,7 @@ tr = "Vekil sunucu parolası (kimlik doğrulama etkin olduğunda)"
 ru = "Пароль прокси (при включённой аутентификации)"
 hu = "Proxy jelszó (ha bevan kapcsolva a hitelesítés)"
 [settings.network.launcher_proxy.password_hidden]
-en = "••••••••"
+en = "Hidden"
 ru = "(скрыт)"
 
 [skins.title]
@@ -5877,7 +5877,7 @@ en = "Minimum"
 [aurora.memory_maximum]
 en = "Maximum"
 [aurora.sync_waiting_short]
-en = "Waiting for ${count: &str}"
+en = "Waiting to link (${count: &str})"
 [aurora.sync_waiting_banner]
 en = "Waiting to link: ${names: &str}. Folders link when each instance is next closed or started."
 [aurora.skins_view_tilt]
@@ -5888,3 +5888,17 @@ en = "Not played yet"
 en = "Content"
 [aurora.content_enabled_count]
 en = "${count: &str} on"
+[aurora.diagnose_unavailable]
+en = "Available once the instance has a log"
+[aurora.storage_by_instance]
+en = "By instance"
+[aurora.count_mod]
+en = "Mod"
+[aurora.count_resource_pack]
+en = "Resource pack"
+[aurora.count_shader]
+en = "Shader"
+[aurora.count_world]
+en = "World"
+[aurora.count_server]
+en = "Server"

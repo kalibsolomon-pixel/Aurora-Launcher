@@ -925,7 +925,7 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
                 .child(div().font_weight(FontWeight::MEDIUM).truncate().child(readable_title(&filename)))
                 // Exactly one line, even when the description has line breaks: the list gives every row the first
                 // row's height, so a taller row would run into the next one.
-                .child(div().text_sm().line_height(DETAIL_LINE).h(DETAIL_LINE).overflow_hidden().child(styled_text));
+                .child(div().text_sm().text_color(secondary).line_height(DETAIL_LINE).h(DETAIL_LINE).overflow_hidden().child(styled_text));
             return (description1, None);
         }
 

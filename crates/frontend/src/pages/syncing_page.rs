@@ -80,7 +80,7 @@ const KNOWN: &[Known] = &[
         path: "schematics",
         is_file: false,
         label: t::aurora::sync_schematics,
-        icon: PandoraIcon::Grid2x2,
+        icon: PandoraIcon::Frame,
     },
     Known {
         path: "flashback",
@@ -104,7 +104,7 @@ const KNOWN: &[Known] = &[
         path: "Distant_Horizons_server_data",
         is_file: false,
         label: t::aurora::sync_dh,
-        icon: PandoraIcon::Mountain,
+        icon: PandoraIcon::TreePine,
     },
     Known {
         path: ".voxy",
@@ -556,7 +556,6 @@ impl SyncingPage {
                 }
             }
         }
-        let warning = cx.theme().warning;
 
         v_flex()
             .gap(SPACE_2)
@@ -567,15 +566,11 @@ impl SyncingPage {
                     .child(div().text_sm().text_color(muted).child(t::aurora::sync_shared_help())),
             )
             .when(!waiting.is_empty() && !group.members.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .gap(SPACE_2)
-                        .items_start()
-                        .text_sm()
-                        .text_color(warning)
-                        .child(div().flex_none().child(PandoraIcon::Clock))
-                        .child(div().flex_1().min_w_0().child(t::aurora::sync_waiting_banner(&waiting.join(", ")))),
-                )
+                this.child(components::warning_callout(
+                    PandoraIcon::Clock,
+                    t::aurora::sync_waiting_banner(&waiting.join(", ")),
+                    cx,
+                ))
             })
             .child(div().grid().grid_cols(3).gap(SPACE_2).children(tiles))
             .child(
@@ -645,16 +640,22 @@ impl SyncingPage {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_sm().child(label))
+                    .child(
+                        h_flex()
+                            .gap(SPACE_1)
+                            .child(div().truncate().text_sm().child(label))
+                            .when(status.as_ref().is_some_and(|(_, is_warning)| *is_warning), |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(warning)
+                                        .child(gpui_component::Icon::new(PandoraIcon::Clock).size_3()),
+                                )
+                            }),
+                    )
                     .child(div().truncate().text_xs().text_color(muted).child(SharedString::from(path.to_string())))
-                    .when_some(status, |this, (status, is_warning)| {
-                        this.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if is_warning { warning } else { muted })
-                                .child(status),
-                        )
+                    .when_some(status.filter(|(_, is_warning)| !is_warning), |this, (status, _)| {
+                        this.child(div().truncate().text_xs().text_color(muted).child(status))
                     }),
             )
             .child(if busy {

@@ -539,8 +539,7 @@ impl Render for LauncherUI {
             let mut pages = v_flex().gap(SPACE_1);
             for (_, group_entries) in page_groups {
                 for (show, title, _, page) in *group_entries {
-                    // Instances live in their own section below.
-                    if !*show || *page == PageType::Instances {
+                    if !*show {
                         continue;
                     }
                     let page = page.clone();
@@ -561,7 +560,6 @@ impl Render for LauncherUI {
                 }
             }
 
-            let on_instances = page_type == PageType::Instances;
             let instances_header = h_flex()
                 .px(SPACE_2)
                 .pt(SPACE_4)
@@ -569,7 +567,7 @@ impl Render for LauncherUI {
                 .gap(SPACE_2)
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if on_instances { cx.theme().primary } else { muted })
+                .text_color(muted)
                 .child(div()
                     .id("instances-section")
                     .flex_1()

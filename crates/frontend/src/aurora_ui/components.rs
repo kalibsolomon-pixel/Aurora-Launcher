@@ -42,6 +42,23 @@ pub fn well(cx: &App) -> Div {
     div().relative().bg(cx.theme().tab_bar).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
 }
 
+/// A warning the user should read before acting: an icon and text on a faint warning-tinted panel.
+pub fn warning_callout(icon: impl IntoElement, text: impl IntoElement, cx: &App) -> Div {
+    let warning = cx.theme().warning;
+    h_flex()
+        .w_full()
+        .gap(SPACE_2)
+        .items_start()
+        .px(SPACE_3)
+        .py(SPACE_2)
+        .bg(warning.opacity(0.08))
+        .border_1()
+        .border_color(warning.opacity(0.3))
+        .text_sm()
+        .child(div().flex_none().text_color(warning).child(icon))
+        .child(div().flex_1().min_w_0().child(text))
+}
+
 /// The groove between rows: a dark line over a light line, together `GROOVE` tall.
 pub fn groove() -> Div {
     div()

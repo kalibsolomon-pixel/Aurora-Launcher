@@ -421,9 +421,11 @@ impl Render for SkinsPage {
                             .child(h_flex()
                                 .id("toggle-capes")
                                 .mb_4()
+                                .gap(SPACE_1)
+                                .cursor_pointer()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .child(PandoraIcon::ChevronRight)
                                 .child(t::skins::capes())
-                                .child(PandoraIcon::ChevronLeft)
                                 .on_click(|_, _, cx| {
                                     InterfaceConfig::get_mut(cx).collapse_capes_in_skins_page = false;
                                 })
@@ -494,9 +496,11 @@ impl Render for SkinsPage {
                             .child(h_flex()
                                 .id("toggle-capes")
                                 .mb_1()
+                                .gap(SPACE_1)
+                                .cursor_pointer()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(t::skins::capes())
                                 .child(PandoraIcon::ChevronDown)
+                                .child(t::skins::capes())
                                 .on_click(|_, _, cx| {
                                     InterfaceConfig::get_mut(cx).collapse_capes_in_skins_page = true;
                                 }))

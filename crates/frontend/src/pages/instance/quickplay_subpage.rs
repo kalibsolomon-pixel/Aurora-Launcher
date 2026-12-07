@@ -268,22 +268,29 @@ impl InstanceQuickplaySubpage {
             None => (None, None),
         };
         let tiles = [
-            ("content-mods", PandoraIcon::Puzzle, t::instance::content::mods(), with_enabled(mods), InstanceSubpageType::Mods),
+            ("content-mods", PandoraIcon::Puzzle, (t::aurora::count_mod(), t::instance::content::mods()), with_enabled(mods), InstanceSubpageType::Mods),
             (
                 "content-packs",
                 PandoraIcon::Layers,
-                t::aurora::resource_packs(),
+                (t::aurora::count_resource_pack(), t::aurora::resource_packs()),
                 with_enabled(packs),
                 InstanceSubpageType::ResourcePacks,
             ),
-            ("content-shaders", PandoraIcon::Sun, t::instance::content::shaders(), with_enabled(shaders), InstanceSubpageType::Shaders),
-            ("content-worlds", PandoraIcon::Mountain, t::instance::worlds(), (worlds, None), InstanceSubpageType::Worlds),
-            ("content-servers", PandoraIcon::Server, t::instance::servers(), (servers, None), InstanceSubpageType::Worlds),
+            (
+                "content-shaders",
+                PandoraIcon::Sun,
+                (t::aurora::count_shader(), t::instance::content::shaders()),
+                with_enabled(shaders),
+                InstanceSubpageType::Shaders,
+            ),
+            ("content-worlds", PandoraIcon::Mountain, (t::aurora::count_world(), t::instance::worlds()), (worlds, None), InstanceSubpageType::Worlds),
+            ("content-servers", PandoraIcon::Server, (t::aurora::count_server(), t::instance::servers()), (servers, None), InstanceSubpageType::Worlds),
         ];
 
         let theme = cx.theme();
         let (muted, hover, primary) = (theme.muted_foreground, theme.secondary, theme.primary);
-        let tiles = tiles.into_iter().map(|(id, icon, label, (count, detail), subpage)| {
+        let tiles = tiles.into_iter().map(|(id, icon, (one, many), (count, detail), subpage)| {
+            let label = if count == Some(1) { one } else { many };
             components::raised_face(cx)
                 .child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, BEVEL_SM))
                 .hover(move |style| style.bg(hover))

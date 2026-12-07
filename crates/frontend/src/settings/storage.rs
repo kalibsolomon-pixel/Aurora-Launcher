@@ -297,9 +297,8 @@ impl Render for StorageManagerView {
                 .child(
                     h_flex()
                         .justify_between()
-                        .text_xs()
+                        .pt(SPACE_2)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted)
                         .child(t::aurora::storage_runtimes())
                         .child(format_size(overview.runtimes_bytes)),
                 )
@@ -352,10 +351,9 @@ impl Render for StorageManagerView {
                     .gap(SPACE_1)
                     .child(
                         div()
-                            .text_xs()
+                            .pt(SPACE_2)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted)
-                            .child(t::aurora::storage_instances()),
+                            .child(t::aurora::storage_by_instance()),
                     )
                     .child(inst_box),
             );

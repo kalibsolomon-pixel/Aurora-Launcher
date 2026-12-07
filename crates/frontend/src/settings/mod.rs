@@ -490,7 +490,7 @@ impl SettingsRoot {
                         .gap(SPACE_4)
                         .w_full()
                         .py(SPACE_2)
-                        .when(inactive, |row| row.opacity(0.45))
+                        .when(inactive, |row| row.opacity(0.6))
                         .child(v_flex()
                             .flex_1()
                             .max_w_3_5()
