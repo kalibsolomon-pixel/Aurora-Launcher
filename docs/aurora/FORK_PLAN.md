@@ -151,6 +151,37 @@ carries 2.x's daily history over.
 Not yet done: tooltips, the Aurora logo artwork, and aligning library input
 padding with the token grid.
 
+### 4b. Bringing back 2.x features
+
+Owner decisions (2026-12-07), from a review of what 2.x had that the new build
+lacks. Work proceeds roughly in this order:
+
+1. Shell: content centred, larger and more comfortable, better use of icons,
+   especially in the sidebar.
+2. Performance modes (Efficient, Balanced, Performance, Custom: low-latency GC
+   presets, memory advice from the machine, Windows EcoQoS opt-out). Ephemera's
+   smooth gameplay depends partly on what the launcher sets. Per-instance window
+   resolution and fullscreen.
+3. Ephemera renderer conflict handling (Sodium, Iris, VulkanMod, Nvidium), and
+   adding Aurora Client or Ephemera to an existing Fabric instance.
+4. Play readiness: why Play won't work and the fix, shown as the launcher's
+   fading notifications.
+5. Crash cause detection and Mod Bisect.
+6. Aurora Client update safety: a review before applying, the previous JAR kept
+   for rollback, and old JAR cleanup.
+7. World backups and restore.
+8. Playtime ranges (7 days, 30 days, all time) and favourite servers.
+9. Instances page search, tags, pinning and `.mrpack` drag and drop; a
+   screenshots gallery and game log extras (severity filter, follow tail, crash
+   labels, crash folder); skin favourites, rename and preview controls; a full
+   HSV accent picker, a manual launcher update check and launcher shortcuts.
+10. Storage manager and install recovery.
+11. Discord Rich Presence, reimplemented from scratch.
+
+Not carried over: account session status, mod update pinning, modpack merge
+review, content origin labels, a downloads queue, the Borealis background, a
+command palette, a tray icon, the media widget, and Pulsar (for now).
+
 ### 5. Release
 
 Signed builds and installers per `RELEASING`, update manifests, then `next`

@@ -31,10 +31,10 @@ pub fn accent_face(cx: &App) -> Div {
         .text_color(cx.theme().primary_foreground)
 }
 
-/// A raised card: gradient face, `BEVEL_MD` edges, drop shadow and `SPACE_3` padding. Content stays inside the
+/// A raised card: gradient face, `BEVEL_MD` edges, drop shadow and `SPACE_4` padding. Content stays inside the
 /// padding, so the bevel overlay can be the first child.
 pub fn card(cx: &App) -> Div {
-    raised_face(cx).relative().p(SPACE_3).shadow(drop_shadow()).child(bevel::overlay(Bevel::Raised, BEVEL_MD))
+    raised_face(cx).relative().p(SPACE_4).shadow(drop_shadow()).child(bevel::overlay(Bevel::Raised, BEVEL_MD))
 }
 
 /// A sunken well for fields, tab strips, charts and chips. Its padding is the caller's, from the tokens.
