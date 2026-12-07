@@ -698,7 +698,7 @@ impl ModMetadataManager {
         let authors = if let Some(authors) = modrinth_index_json.authors && let Some(authors) = create_authors_string(&authors) {
             authors.into()
         } else if let Some(author) = modrinth_index_json.author {
-            format!("By {}", author.name()).into()
+            format!("by {}", author.name()).into()
         } else {
             "".into()
         };
@@ -841,7 +841,7 @@ impl ModMetadataManager {
         }
 
         let authors = if let Some(author) = manifest_json.author {
-            format!("By {}", author).into()
+            format!("by {}", author).into()
         } else {
             "".into()
         };
@@ -1093,7 +1093,7 @@ fn crop_to_content(image: &DynamicImage) -> Option<DynamicImage> {
 
 fn create_authors_string(authors: &[Person]) -> Option<String> {
     if !authors.is_empty() {
-        let mut authors_string = "By ".to_owned();
+        let mut authors_string = "by ".to_owned();
         let mut first = true;
         for author in authors {
             if first {
