@@ -255,10 +255,34 @@ pub enum MessageToBackend {
         jvm_flags: Option<InstanceJvmFlagsConfiguration>,
         jvm_binary: Option<InstanceJvmBinaryConfiguration>,
     },
+    /// Shares (or stops sharing) a file or folder within one sync group.
     SetSyncing {
+        group: Arc<str>,
         target: Arc<str>,
         is_file: bool,
         value: bool,
+    },
+    CreateSyncGroup {
+        name: Arc<str>,
+    },
+    RenameSyncGroup {
+        group: Arc<str>,
+        name: Arc<str>,
+    },
+    /// Removes a group. Its members stop syncing and each keeps a copy of what the group shared.
+    DeleteSyncGroup {
+        group: Arc<str>,
+    },
+    /// Makes `group` the one new instances join (or no group, with `value` false).
+    SetSyncGroupJoinNew {
+        group: Arc<str>,
+        value: bool,
+    },
+    /// Moves an instance into a sync group, or out of syncing with `None`. Leaving a group keeps a copy of what it
+    /// shared.
+    SetInstanceSyncGroup {
+        id: InstanceID,
+        group: Option<Arc<str>>,
     },
     CleanupOldLogFiles {
         instance: InstanceID,
@@ -436,10 +460,30 @@ pub struct SyncTargetState {
 }
 
 #[derive(Debug)]
+pub struct SyncGroupState {
+    pub id: Arc<str>,
+    pub name: Arc<str>,
+    pub join_new: bool,
+    /// Names of the instances in the group.
+    pub members: Vec<Arc<str>>,
+    pub targets: BTreeMap<Arc<str>, SyncTargetState>,
+    /// Where the group's shared copy lives.
+    pub folder: Arc<Path>,
+}
+
+#[derive(Debug)]
+pub struct SyncInstanceState {
+    pub id: InstanceID,
+    pub name: Arc<str>,
+    /// The group the instance is in, if any.
+    pub group: Option<Arc<str>>,
+}
+
+#[derive(Debug)]
 pub struct SyncState {
     pub sync_folder: Arc<Path>,
-    pub targets: BTreeMap<Arc<str>, SyncTargetState>,
-    pub total_count: usize,
+    pub groups: Vec<SyncGroupState>,
+    pub instances: Vec<SyncInstanceState>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

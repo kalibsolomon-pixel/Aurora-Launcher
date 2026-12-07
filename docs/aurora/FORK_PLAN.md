@@ -139,7 +139,10 @@ dialogs, notifications, group boxes, sidebar menus, scrollbars), the window
 frame bevel, the sidebar, the instance page (header with Aurora and Ephemera
 chips, tabs in mockup order, Overview with the Playtime chart and Quick play
 card, Worlds, Mods, a full-width tab bar), a Home dashboard in place of
-Pandora's Quickplay page, framed artwork, the
+Pandora's Quickplay page, framed artwork, Material Symbols instance icons (with
+the 2.x icons imported), sync groups (Pandora's syncing migrated to an "All
+instances" group; folders merge when shared and leave a copy when unshared),
+the
 Settings window, Customization, content rows, the Instances
 grid, Discover, Skins, Import, Syncing and the Quickplay page. Primary actions
 use the theme color. Per-day playtime history is recorded, and the 2.x importer

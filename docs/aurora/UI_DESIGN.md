@@ -143,6 +143,13 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   then the update action ("Up to date" for current managed mods), delete and
   the toggle. Resource pack file names are shown without Minecraft formatting
   codes.
+- **Syncing:** a header card (what syncing does, a new group field, the synced
+  folder), then a card per sync group: its name with rename and delete, the
+  "New instances join" switch, member chips with an inline editor (a switch per
+  instance; an instance is in one group at a time), and a three-column grid of
+  shareable folders and files, each a tile with its switch and how it stands
+  across the members, plus a field for any other path. Instances in no group
+  are listed last.
 - **Settings window:** opens at three quarters of the display's width and
   four fifths of its height (960 to 1440 by 640 to 1040 px), with a 200 px
   sidebar; the selected page is raised like the main sidebar's selected item,

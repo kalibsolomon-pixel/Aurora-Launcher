@@ -17,7 +17,7 @@ use indexmap::IndexSet;
 use parking_lot::{Mutex, RwLock};
 use reqwest::{StatusCode, redirect::Policy};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-use schema::{auxiliary::AuxiliaryContentMeta, backend_config::{BackendConfig, ProxyConfig, SyncTargets}, content::{ContentInstallReason, ContentSource}, curseforge::{CachedCurseforgeFileInfo, CurseforgeGetFilesRequest}, instance::InstanceConfiguration, loader::Loader, minecraft_profile::MinecraftProfileResponse};
+use schema::{auxiliary::AuxiliaryContentMeta, backend_config::{BackendConfig, ProxyConfig}, content::{ContentInstallReason, ContentSource}, curseforge::{CachedCurseforgeFileInfo, CurseforgeGetFilesRequest}, instance::InstanceConfiguration, loader::Loader, minecraft_profile::MinecraftProfileResponse};
 use strum::IntoEnumIterator;
 use tokio::sync::{OnceCell, Semaphore, mpsc::Receiver};
 use ustr::Ustr;
@@ -112,6 +112,11 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
     let secret_storage = Arc::new(OnceCell::new());
 
     let mut config: Persistent<BackendConfig> = Persistent::load(directories.config_json.clone());
+    if config.get().sync_groups.is_empty() {
+        config.modify(|config| {
+            config.migrate_sync_targets("All instances");
+        });
+    }
     let proxy_config = config.get().proxy.clone();
     let proxy_password: Option<String> = if proxy_config.enabled && proxy_config.auth_enabled {
         runtime.block_on(async {
@@ -790,19 +795,8 @@ impl BackendState {
     }
 
     pub fn apply_syncing_to_instance(&self, id: InstanceID) {
-        let mut instances = self.instance_state.write();
-
-        let (disable, path) = if let Some(instance) = instances.instances.get_mut(id) {
-            (instance.configuration.get().disable_file_syncing, instance.dot_minecraft_path.clone())
-        } else {
-            return;
-        };
-
-        if disable {
-            crate::syncing::apply_to_instance(&SyncTargets::default(), &self.directories, path, &mut instances);
-        } else {
-            crate::syncing::apply_to_instance(&self.config.lock().get().sync_targets, &self.directories, path, &mut instances);
-        }
+        let groups = self.config.lock().get().sync_groups.clone();
+        crate::syncing::apply_to_instance(&groups, &self.directories, id, &mut self.instance_state.write());
     }
 
     pub fn restore_mods_folder_if_stopped(&self, instance: &mut Instance) {

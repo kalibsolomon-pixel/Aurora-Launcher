@@ -5271,3 +5271,83 @@ en = "${count: &str} icons"
 en = "All"
 [aurora.default_icon]
 en = "Use default block"
+[aurora.sync_saves]
+en = "Worlds"
+[aurora.sync_config]
+en = "Mod settings"
+[aurora.sync_shaderpacks]
+en = "Shader packs"
+[aurora.sync_screenshots]
+en = "Screenshots"
+[aurora.sync_downloads]
+en = "Server resource packs"
+[aurora.sync_schematics]
+en = "Litematica schematics"
+[aurora.sync_flashback]
+en = "Flashback replays"
+[aurora.sync_xaero]
+en = "Xaero's maps"
+[aurora.sync_journeymap]
+en = "JourneyMap"
+[aurora.sync_dh]
+en = "Distant Horizons"
+[aurora.sync_voxy]
+en = "Voxy"
+[aurora.sync_bobby]
+en = "Bobby chunks"
+[aurora.sync_options]
+en = "Options"
+[aurora.sync_servers]
+en = "Server list"
+[aurora.sync_hotbars]
+en = "Saved hotbars"
+[aurora.sync_commands]
+en = "Command history"
+[aurora.sync_new_group_name]
+en = "New group name"
+[aurora.sync_new_group]
+en = "New group"
+[aurora.sync_title]
+en = "Sync groups"
+[aurora.sync_intro]
+en = "Instances in a group share the folders and files you switch on. Shared folders stay in one place, so a world or a screenshot shows up in every instance of the group; shared files are copied from whichever instance changed them last when an instance starts. Turning a folder on merges what each instance already had, keeping both copies when names clash, and an instance that stops sharing keeps its own copy."
+[aurora.sync_new_join_chip]
+en = "New instances join"
+[aurora.sync_rename]
+en = "Rename group"
+[aurora.sync_delete]
+en = "Delete group (members keep a copy of what it shared)"
+[aurora.sync_new_join]
+en = "New instances join"
+[aurora.sync_done]
+en = "Done"
+[aurora.sync_edit_members]
+en = "Edit members"
+[aurora.sync_members]
+en = "Members"
+[aurora.sync_in_group]
+en = "In ${group: &str}; switching moves it here"
+[aurora.sync_not_syncing]
+en = "Not syncing"
+[aurora.sync_members_help]
+en = "An instance is in one group at a time. Close an instance before moving it."
+[aurora.sync_no_members]
+en = "No instances yet. Use Edit members to add some."
+[aurora.sync_custom_placeholder]
+en = "Another file or folder, such as config/sodium"
+[aurora.sync_shared]
+en = "Shared"
+[aurora.sync_shared_help]
+en = "Switch on what this group shares."
+[aurora.sync_waiting]
+en = "${count: &str} waiting: ${names: &str} (linked when next closed or started)"
+[aurora.sync_file_status]
+en = "Kept in step across ${total: &str}"
+[aurora.sync_folder_status]
+en = "Shared by ${count: &str} of ${total: &str}"
+[aurora.sync_outside]
+en = "Not syncing"
+[aurora.sync_outside_help]
+en = "These instances are in no group. Add them to a group with Edit members."
+[aurora.sync_save]
+en = "Save"

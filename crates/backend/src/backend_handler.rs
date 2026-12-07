@@ -1168,53 +1168,150 @@ impl BackendState {
                 _ = channel.send(result);
             },
             MessageToBackend::GetSyncState { channel } => {
-                let result = crate::syncing::get_sync_state(&self.config.lock().get().sync_targets, &mut *self.instance_state.write(), &self.directories);
-
-                match result {
-                    Ok(state) => {
-                        _ = channel.send(state);
-                    },
-                    Err(error) => {
-                        self.send.send_error(format!("Error while getting sync state: {error}"));
-                    },
+                let groups = self.config.lock().get().sync_groups.clone();
+                let state = crate::syncing::get_sync_state(&groups, &mut self.instance_state.write(), &self.directories);
+                _ = channel.send(state);
+            },
+            MessageToBackend::SetSyncing { group, target, is_file, value } => {
+                if !crate::syncing::is_valid_target(&target) {
+                    self.send.send_warning(format!("Unable to sync {target}: it is not a path inside the instance"));
+                    return;
+                }
+                let groups = {
+                    let mut config = self.config.lock();
+                    if !config.get().sync_groups.iter().any(|existing| existing.id == group) {
+                        return;
+                    }
+                    config.modify(|config| {
+                        if let Some(entry) = config.sync_groups.iter_mut().find(|existing| existing.id == group) {
+                            let (set, other_set) =
+                                if is_file { (&mut entry.files, &mut entry.folders) } else { (&mut entry.folders, &mut entry.files) };
+                            other_set.remove(&target);
+                            if value {
+                                set.insert(target.clone());
+                            } else {
+                                set.remove(&target);
+                            }
+                        }
+                    });
+                    config.get().sync_groups.clone()
+                };
+                let Some(entry) = groups.iter().find(|existing| existing.id == group) else {
+                    return;
+                };
+                let problems = crate::syncing::apply_target(
+                    entry,
+                    &groups,
+                    &target,
+                    is_file,
+                    value,
+                    &mut self.instance_state.write(),
+                    &self.directories,
+                );
+                if !problems.is_empty() {
+                    self.send.send_warning(format!("Some instances could not be updated for {target}:\n{}", problems.join("\n")));
                 }
             },
-            MessageToBackend::SetSyncing { target, is_file, value } => {
-                let mut write = self.config.lock();
-
-                let result = if value {
-                    crate::syncing::enable_all(&target, is_file, &mut *self.instance_state.write(), &self.directories)
-                } else {
-                    crate::syncing::disable_all(&target, is_file, &self.directories).map(|_| true)
-                };
-
-                match result {
-                    Ok(success) => {
-                        if !success {
-                            self.send.send_error("Unable to enable syncing");
-                            return;
-                        }
-                    },
-                    Err(error) => {
-                        self.send.send_error(format!("Error while enabling syncing: {error}"));
-                        return;
-                    },
+            MessageToBackend::CreateSyncGroup { name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
                 }
-
-                write.modify(|config| {
-                    let (set, other_set) = if is_file {
-                        (&mut config.sync_targets.files, &mut config.sync_targets.folders)
-                    } else {
-                        (&mut config.sync_targets.folders, &mut config.sync_targets.files)
-                    };
-
-                    other_set.remove(&target);
-                    if value {
-                        _ = set.insert(target);
-                    } else {
-                        set.remove(&target);
+                let id: Arc<str> = uuid::Uuid::new_v4().simple().to_string()[..12].into();
+                self.config.lock().modify(|config| {
+                    config.sync_groups.push(schema::backend_config::SyncGroup {
+                        id,
+                        name: name.into(),
+                        join_new: false,
+                        ..Default::default()
+                    });
+                });
+            },
+            MessageToBackend::RenameSyncGroup { group, name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
+                }
+                self.config.lock().modify(|config| {
+                    if let Some(entry) = config.sync_groups.iter_mut().find(|existing| existing.id == group) {
+                        entry.name = name.into();
                     }
                 });
+            },
+            MessageToBackend::DeleteSyncGroup { group } => {
+                // Every member leaves first, keeping a copy of what the group shared.
+                let groups = self.config.lock().get().sync_groups.clone();
+                let Some(entry) = groups.iter().find(|existing| existing.id == group) else {
+                    return;
+                };
+                let members = crate::syncing::members(entry, &groups, &mut self.instance_state.write());
+                if let Some(running) = members.iter().find(|member| member.running) {
+                    self.send.send_warning(format!("Close {} before deleting its sync group", running.name));
+                    return;
+                }
+                for member in &members {
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(member.id) {
+                        instance.configuration.modify(|configuration| {
+                            configuration.sync_group = None;
+                            configuration.disable_file_syncing = true;
+                        });
+                    }
+                }
+                self.config.lock().modify(|config| config.sync_groups.retain(|existing| existing.id != group));
+                for member in &members {
+                    self.apply_syncing_to_instance(member.id);
+                }
+            },
+            MessageToBackend::SetSyncGroupJoinNew { group, value } => {
+                // Instances that were following the old choice stay where they are; only instances that have never
+                // been assigned (and new ones) follow the new one.
+                let groups = self.config.lock().get().sync_groups.clone();
+                {
+                    let mut instances = self.instance_state.write();
+                    for instance in instances.instances.iter_mut() {
+                        let configuration = instance.configuration.get();
+                        if configuration.sync_group.is_none() && !configuration.disable_file_syncing {
+                            let current = crate::syncing::group_for(configuration, &groups).map(|entry| entry.id.clone());
+                            instance.configuration.modify(|configuration| match current {
+                                Some(id) => configuration.sync_group = Some(id.as_ref().into()),
+                                None => configuration.disable_file_syncing = true,
+                            });
+                        }
+                    }
+                }
+                self.config.lock().modify(|config| {
+                    for entry in &mut config.sync_groups {
+                        entry.join_new = value && entry.id == group;
+                    }
+                });
+            },
+            MessageToBackend::SetInstanceSyncGroup { id, group } => {
+                let groups = self.config.lock().get().sync_groups.clone();
+                if group.as_ref().is_some_and(|group| !groups.iter().any(|existing| &existing.id == group)) {
+                    return;
+                }
+                {
+                    let mut instances = self.instance_state.write();
+                    let Some(instance) = instances.instances.get_mut(id) else {
+                        return;
+                    };
+                    if !instance.processes.is_empty() || !instance.closing_processes.is_empty() {
+                        self.send.send_warning(format!("Close {} before changing its sync group", instance.name));
+                        return;
+                    }
+                    instance.configuration.modify(|configuration| match &group {
+                        Some(group) => {
+                            configuration.sync_group = Some(group.as_ref().into());
+                            configuration.disable_file_syncing = false;
+                        },
+                        None => {
+                            configuration.sync_group = None;
+                            configuration.disable_file_syncing = true;
+                        },
+                    });
+                }
+                // Unshares what the old group linked (keeping copies) and links what the new one shares.
+                self.apply_syncing_to_instance(id);
             },
             MessageToBackend::GetBackendConfiguration { channel } => {
                 _ = channel.send(self.config.lock().get().clone());

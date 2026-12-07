@@ -10,8 +10,12 @@ use crate::instance::{
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct BackendConfig {
+    /// Pandora's single set of synced files and folders, shared by every instance. Read only to migrate it into the
+    /// "All instances" sync group; see [`BackendConfig::migrate_sync_targets`].
     #[serde(default, skip_serializing_if = "is_default_sync_targets", deserialize_with = "try_deserialize_sync_targets")]
     pub sync_targets: SyncTargets,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::try_deserialize")]
+    pub sync_groups: Vec<SyncGroup>,
     #[serde(default, skip_serializing_if = "crate::skip_if_default", deserialize_with = "crate::try_deserialize")]
     pub proxy: ProxyConfig,
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "is_default_memory_configuration")]
@@ -93,6 +97,46 @@ impl ProxyProtocol {
     }
 }
 
+/// The id of the sync group made from Pandora's single set of sync targets. Its shared store is the root of the
+/// synced folder, where those targets already live.
+pub const DEFAULT_SYNC_GROUP: &str = "default";
+
+/// Instances that share some of their files and folders. Folders are linked to the group's own shared copy; files
+/// are copied from whichever member changed them last when an instance starts.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct SyncGroup {
+    pub id: Arc<str>,
+    pub name: Arc<str>,
+    /// Whether instances that were never assigned a group, including new ones, belong to this group. At most one
+    /// group has it.
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub join_new: bool,
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub files: BTreeSet<Arc<str>>,
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub folders: BTreeSet<Arc<str>>,
+}
+
+impl BackendConfig {
+    /// Turns Pandora's shared sync targets into the "All instances" group, which unassigned and new instances join,
+    /// so existing syncing keeps working. Returns whether anything changed. With no groups at all, the same group is
+    /// created empty, so there is always a place to start.
+    pub fn migrate_sync_targets(&mut self, all_instances_name: &str) -> bool {
+        if !self.sync_groups.is_empty() {
+            return false;
+        }
+        let targets = std::mem::take(&mut self.sync_targets);
+        self.sync_groups.push(SyncGroup {
+            id: DEFAULT_SYNC_GROUP.into(),
+            name: all_instances_name.into(),
+            join_new: true,
+            files: targets.files,
+            folders: targets.folders,
+        });
+        true
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct SyncTargets {
     pub files: BTreeSet<Arc<str>>,
@@ -168,5 +212,29 @@ impl LegacySyncTarget {
             LegacySyncTarget::Bobby => (".bobby", false),
             LegacySyncTarget::Litematic => ("schematics", false),
         }
+    }
+}
+
+#[cfg(test)]
+mod sync_group_tests {
+    use super::*;
+
+    #[test]
+    fn pandora_sync_targets_become_the_all_instances_group() {
+        let mut config: BackendConfig =
+            serde_json::from_str(r#"{"sync_targets":{"files":["options.txt"],"folders":["saves"]}}"#).unwrap();
+        assert!(config.migrate_sync_targets("All instances"));
+        assert_eq!(config.sync_groups.len(), 1);
+        let group = &config.sync_groups[0];
+        assert_eq!((&*group.id, &*group.name, group.join_new), (DEFAULT_SYNC_GROUP, "All instances", true));
+        assert!(group.files.contains("options.txt") && group.folders.contains("saves"));
+        assert!(config.sync_targets.files.is_empty() && config.sync_targets.folders.is_empty());
+        // Groups are migrated once.
+        assert!(!config.migrate_sync_targets("All instances"));
+
+        let saved = serde_json::to_value(&config).unwrap();
+        assert!(saved.get("sync_targets").is_none());
+        let reloaded: BackendConfig = serde_json::from_value(saved).unwrap();
+        assert_eq!(reloaded.sync_groups, config.sync_groups);
     }
 }
