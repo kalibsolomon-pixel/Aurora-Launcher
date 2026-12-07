@@ -295,6 +295,8 @@ impl HomePage {
                             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.clone()))
                             .child(div().truncate().text_sm().text_color(muted).child(detail)),
                     )
+                    // The tile opens its instance.
+                    .child(div().flex_none().text_color(muted).child(PandoraIcon::ChevronRight))
                     .on_click(move |_, window, cx| {
                         root::switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
                     })

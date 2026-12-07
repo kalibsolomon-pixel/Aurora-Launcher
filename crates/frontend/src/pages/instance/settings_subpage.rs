@@ -1491,7 +1491,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
                 .child(v_flex()
                     .gap_1()
-                    .opacity(if memory_override_enabled { 1.0 } else { 0.6 })
+                    .opacity(if memory_override_enabled { 1.0 } else { 0.7 })
                     .child(h_flex()
                         .gap(SPACE_3)
                         .child(div().w(rems(4.5)).text_sm().child(t::aurora::memory_minimum()))
@@ -1515,7 +1515,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.6 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
+                .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.7 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
             )
             .child(v_flex()
                 .gap_1()
@@ -1594,7 +1594,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.6 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
+                .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.7 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
             );
 
         #[cfg(target_os = "linux")]
