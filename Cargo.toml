@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/backend", "crates/bridge", "crates/reqwest_client", "crates/frontend", "crates/pandora_launcher", "crates/nbt", "crates/schema", "crates/auth"]
+members = ["crates/backend", "crates/bridge", "crates/reqwest_client", "crates/frontend", "crates/pandora_launcher", "crates/nbt", "crates/schema", "crates/auth", "crates/aurora"]
 
 default-members = ["crates/pandora_launcher"]
 
@@ -24,6 +24,7 @@ zbus-lockstep-macros = { path = "patches/zbus-lockstep-macros" }
 
 [workspace.dependencies]
 auth = { path = "crates/auth" }
+aurora = { path = "crates/aurora" }
 backend = { path = "crates/backend" }
 bridge = { path = "crates/bridge" }
 command = { path = "crates/command" }

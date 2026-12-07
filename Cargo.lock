@@ -597,6 +597,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora"
+version = "5.3.1"
+dependencies = [
+ "hex",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "auth"
 version = "5.3.1"
 dependencies = [
