@@ -566,7 +566,7 @@ impl Render for SkinsPage {
                         })
                     }))
                 .child(Popover::new("copy-skin-popover")
-                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::Download).primary().small().compact())
+                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::Download).small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()
@@ -600,7 +600,7 @@ impl Render for SkinsPage {
                             })
                         })))
                 .child(Popover::new("add-url-popover")
-                    .trigger(Button::new("add-url").label(t::skins::add_from_url()).icon(PandoraIcon::Link).primary().small().compact())
+                    .trigger(Button::new("add-url").label(t::skins::add_from_url()).icon(PandoraIcon::Link).small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()
@@ -838,15 +838,23 @@ impl Render for SkinsPage {
                     })
             })));
 
+        // The preview and the library each sit on a raised card.
         h_flex().size_full().p(SPACE_3)
             .gap(SPACE_3)
-            .child(v_flex()
+            .child(crate::aurora_ui::components::card(cx)
+                .flex()
+                .flex_col()
                 .gap(SPACE_3)
                 .h_full()
                 .min_h_0()
                 .child(controls)
                 .child(self.player_model_widget.clone()))
-            .child(library
+            .child(crate::aurora_ui::components::card(cx)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(library
+                .size_full()
                 .overflow_y_scrollbar()
                 .drag_over(|style, _: &ExternalPaths, _, cx| {
                     style.bg(cx.theme().accent.opacity(0.5))
@@ -857,7 +865,7 @@ impl Render for SkinsPage {
                             source: UrlOrFile::File { path: path.clone() }
                         });
                     }
-                })))
+                }))))
             .overflow_hidden()
     }
 }
