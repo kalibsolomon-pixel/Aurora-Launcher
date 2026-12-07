@@ -31,9 +31,9 @@ pub mod version_manifest;
 
 pub static USER_AGENT: Lazy<String> = Lazy::new(|| {
     if let Some(version) = option_env!("PANDORA_RELEASE_VERSION") {
-        format!("PandoraLauncher/{version} (https://github.com/Moulberry/PandoraLauncher)")
+        format!("AuroraLauncher/{version} (https://github.com/kalibsolomon-pixel/Aurora-Launcher)")
     } else {
-        "PandoraLauncher/dev (https://github.com/Moulberry/PandoraLauncher)".to_string()
+        "AuroraLauncher/dev (https://github.com/kalibsolomon-pixel/Aurora-Launcher)".to_string()
     }
 });
 

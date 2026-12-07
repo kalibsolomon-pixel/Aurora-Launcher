@@ -438,6 +438,10 @@ impl MetadataManager {
     ) -> MetaLoadState<I::T> {
         log::debug!("Loading metadata {:?}", item);
 
+        if item.host() == schema::curseforge::CURSEFORGE_API_HOST && !schema::curseforge::curseforge_enabled() {
+            return MetaLoadState::Error(MetaLoadError::Error("CurseForge is not available in this build".into()));
+        }
+
         let request = item.request(http_client);
         let expected_hash = item.data_hash().and_then(|sha1| {
             let mut expected_hash = [0u8; 20];

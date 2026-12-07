@@ -1,8 +1,6 @@
 use std::{path::{Path, PathBuf}, sync::Arc};
 
-use auth::{credentials::AccountCredentials, models::{TokenWithExpiry, XstsToken}, secret::PlatformSecretStorage};
 use bridge::{import::ImportFromOtherLauncherJob, modal_action::ModalAction};
-use chrono::DateTime;
 use schema::{instance::{InstanceConfiguration, LwjglLibraryPath}, loader::Loader};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -226,16 +224,10 @@ enum MultiMCAccount {
         active: Option<bool>,
         profile: Option<MultiMCAccountProfile>
     },
+    // Tokens are deliberately not deserialized; see import_accounts_from_multimc.
     MSA {
         active: Option<bool>,
         profile: Option<MultiMCAccountProfile>,
-        #[serde(rename = "msa-client-id")]
-        msa_client_id: Option<Arc<str>>,
-        msa: Option<MultiMCAccountToken>,
-        utoken: Option<MultiMCAccountToken>,
-        #[serde(rename = "xrp-mc")]
-        xrp_mc: Option<MultiMCAccountToken>,
-        ygg: Option<MultiMCAccountToken>,
     }
 }
 
@@ -243,19 +235,6 @@ enum MultiMCAccount {
 struct MultiMCAccountProfile {
     id: Uuid,
     name: Arc<str>,
-}
-
-#[derive(Deserialize, Debug)]
-struct MultiMCAccountToken {
-    token: Arc<str>,
-    extra: Option<MultiMCAccountTokenExtra>,
-    refresh_token: Option<Arc<str>>,
-    exp: Option<i64>,
-}
-
-#[derive(Deserialize, Debug)]
-struct MultiMCAccountTokenExtra {
-    uhs: Option<Arc<str>>,
 }
 
 pub async fn import_from_multimc(backend: &BackendState, import_job: ImportFromOtherLauncherJob, modal_action: ModalAction) {
@@ -279,14 +258,6 @@ async fn import_accounts_from_multimc(backend: &BackendState, import_job: &Impor
 
     let Ok(accounts_json) = serde_json::from_slice::<MultiMCAccountsJson>(&accounts_bytes) else {
         return;
-    };
-
-    let secret_storage = match backend.secret_storage.get_or_init(PlatformSecretStorage::new).await {
-        Ok(secret_storage) => secret_storage,
-        Err(error) => {
-            log::error!("Error initializing secret storage: {error}");
-            return;
-        }
     };
 
     tracker.set_count(1);
@@ -324,72 +295,8 @@ async fn import_accounts_from_multimc(backend: &BackendState, import_job: &Impor
         }
     });
 
-    let tracker = modal_action.push_tracker("Importing credentials".into());
-    tracker.set_total(num_accounts);
-
-    for account in accounts_json.accounts {
-        if let MultiMCAccount::MSA { active: _, profile, msa_client_id, msa, utoken, xrp_mc, ygg } = account {
-            let Some(profile) = profile else {
-                continue;
-            };
-
-            let mut credentials = AccountCredentials::default();
-            let mut non_default_creds = false;
-
-            let now = chrono::Utc::now();
-
-            if let Some(msa) = msa && let Some(exp) = msa.exp {
-                if let Some(msa_client_id) = msa_client_id && msa.refresh_token.is_some() {
-                    non_default_creds = true;
-                    credentials.msa_refresh = msa.refresh_token;
-                    credentials.msa_refresh_force_client_id = Some(msa_client_id);
-                }
-                if let Some(exp) = DateTime::from_timestamp_secs(exp) && exp < now {
-                    non_default_creds = true;
-                    credentials.msa_access = Some(TokenWithExpiry {
-                        token: msa.token,
-                        expiry: exp,
-                    });
-                }
-            }
-            if let Some(xbl) = utoken && let Some(exp) = xbl.exp {
-                if let Some(exp) = DateTime::from_timestamp_secs(exp) && exp < now {
-                    non_default_creds = true;
-                    credentials.xbl = Some(TokenWithExpiry {
-                        token: xbl.token,
-                        expiry: exp,
-                    });
-                }
-            }
-            if let Some(xsts) = xrp_mc
-                && let Some(exp) = xsts.exp
-                && let Some(extra) = xsts.extra
-                && let Some(uhs) = extra.uhs
-            {
-                if let Some(exp) = DateTime::from_timestamp_secs(exp) && exp < now {
-                    non_default_creds = true;
-                    credentials.xsts = Some(XstsToken {
-                        token: xsts.token,
-                        expiry: exp,
-                        userhash: uhs
-                    });
-                }
-            }
-            if let Some(ygg) = ygg && let Some(exp) = ygg.exp {
-                if let Some(exp) = DateTime::from_timestamp_secs(exp) && exp < now {
-                    non_default_creds = true;
-                    credentials.access_token = Some(TokenWithExpiry {
-                        token: ygg.token,
-                        expiry: exp,
-                    });
-                }
-            }
-
-            if non_default_creds {
-                _ = secret_storage.write_credentials(profile.id, &credentials).await;
-            }
-        }
-    }
+    // Only account names are imported. The other launcher's tokens were issued to its own Microsoft
+    // client ID, which Aurora never uses, so each imported account signs in again.
 
     tracker.set_count(num_accounts);
     tracker.set_finished(bridge::modal_action::ProgressTrackerFinishType::Normal);

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 build = "build.rs"
 
+[[bin]]
+name = "aurora-launcher"
+path = "src/main.rs"
+
 [dependencies]
 frontend.workspace = true
 backend.workspace = true

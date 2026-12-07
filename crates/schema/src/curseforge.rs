@@ -7,7 +7,13 @@ use ustr::Ustr;
 use crate::loader::Loader;
 
 pub const CURSEFORGE_SEARCH_URL: &str = "https://api.curseforge.com/v1/mods/search";
-pub const CURSEFORGE_API_KEY: &str = "$2a$10$YXf6dyJfJZM4zeChdr.RDOvWN.L48AN0dQShQO8/cVc5ho1wA8ZbS";
+pub const CURSEFORGE_API_HOST: &str = "api.curseforge.com";
+// Aurora has no CurseForge API key yet. Without one, CurseForge is never contacted and its UI is hidden.
+pub const CURSEFORGE_API_KEY: Option<&str> = option_env!("AURORA_CURSEFORGE_API_KEY");
+
+pub const fn curseforge_enabled() -> bool {
+    CURSEFORGE_API_KEY.is_some()
+}
 pub const MINECRAFT_GAME_ID: u32 = 432;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]

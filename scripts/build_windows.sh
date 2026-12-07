@@ -10,40 +10,46 @@ version=${1#v}
 export PANDORA_RELEASE_VERSION=$version
 
 cargo build --release --frozen --target x86_64-pc-windows-msvc
-strip target/x86_64-pc-windows-msvc/release/pandora_launcher.exe
+strip target/x86_64-pc-windows-msvc/release/aurora-launcher.exe
 
 mkdir -p dist
 
-mv target/x86_64-pc-windows-msvc/release/pandora_launcher dist/PandoraLauncher-Windows-x86_64.exe
+mv target/x86_64-pc-windows-msvc/release/aurora-launcher.exe dist/aurora-launcher.exe
 
 cargo install cargo-packager
 env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\
-'  "name": "pandora-launcher",'\
+'  "name": "aurora-launcher",'\
 '  "outDir": "./dist",'\
-'  "productName": "Pandora Launcher",'\
+'  "productName": "Aurora Launcher",'\
 '  "version": "'"$version"'",'\
-'  "identifier": "com.moulberry.pandoralauncher",'\
+'  "identifier": "com.aurora.AuroraLauncher",'\
 '  "resources": [],'\
-'  "authors": ["Moulberry"],'\
-'  "binaries": [{ "path": "PandoraLauncher-Windows-x86_64.exe", "main": true }],'\
+'  "authors": ["SolomonTheWise"],'\
+'  "binaries": [{ "path": "aurora-launcher.exe", "main": true }],'\
 '  "icons": ["package/windows.ico"]'\
 '}'
 
-mv -f dist/PandoraLauncher-Windows-x86_64.exe dist/PandoraLauncher-Windows-x86_64-Portable.exe
-mv -f 'dist/PandoraLauncher-Windows-x86_64_'$version'_x64-setup.exe' dist/PandoraLauncher-Windows-x86_64-Setup.exe
+portable="Aurora.Launcher_${version}_x64-portable.exe"
+mv -f dist/aurora-launcher.exe "dist/$portable"
+mv -f dist/*_x64-setup.exe "dist/Aurora.Launcher_${version}_x64-setup.exe"
 
 if [[ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]]; then
-    cargo packager signer sign dist/PandoraLauncher-Windows-x86_64-Portable.exe
+    if [[ -z "$GITHUB_REPOSITORY_URL" ]]; then
+        echo "GITHUB_REPOSITORY_URL is required to write the update manifest"
+        exit 1
+    fi
+
+    cargo packager signer sign "dist/$portable"
 
     echo "{
     \"version\": \"$version\",
     \"downloads\": {
         \"x86_64\": {
             \"executable\": {
-                \"download\": \"https://github.com/Moulberry/PandoraLauncher/releases/download/v$version/PandoraLauncher-Windows-x86_64-Portable.exe\",
-                \"size\": $(wc -c < dist/PandoraLauncher-Windows-x86_64-Portable.exe),
-                \"sha1\": \"$(sha1sum dist/PandoraLauncher-Windows-x86_64-Portable.exe | cut -d ' ' -f 1)\",
-                \"sig\": \"$(cat dist/PandoraLauncher-Windows-x86_64-Portable.exe.sig)\"
+                \"download\": \"$GITHUB_REPOSITORY_URL/releases/download/v$version/$portable\",
+                \"size\": $(wc -c < "dist/$portable"),
+                \"sha1\": \"$(sha1sum "dist/$portable" | cut -d ' ' -f 1)\",
+                \"sig\": \"$(cat "dist/$portable.sig")\"
             }
         }
     }

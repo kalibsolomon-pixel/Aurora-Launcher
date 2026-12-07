@@ -105,7 +105,7 @@ impl Render for QuickplayPage {
                 .w_full()
                 .text_color(cx.theme().button_danger_foreground)
                 .flex_wrap()
-                .child("This 'quickplay' feature is very new, so expect issues.\nThe builtin mod lists were made with modern versions of Minecraft in mind, so you might run into problems when trying older versions of the game.\nIf you do encounter problems or have a suggestion for a mod which should be included in the presets, let me know on the discord"))
+                .child("This 'quickplay' feature is very new, so expect issues.\nThe builtin mod lists were made with modern versions of Minecraft in mind, so you might run into problems when trying older versions of the game.\nIf you do encounter problems or have a suggestion for a mod which should be included in the presets, please report it using the bug report button"))
     }
 }
 

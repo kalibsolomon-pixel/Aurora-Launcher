@@ -35,9 +35,10 @@ and updates, then revamps the UI.
 
 Replace everything that belongs to Moulberry before any public build:
 
-- Microsoft client ID: Aurora's own registration from compile-time
-  `AURORA_MICROSOFT_CLIENT_ID`. Without it, sign-in fails clearly. Never fall
-  back to Pandora's client ID.
+- Microsoft client ID: Aurora's own public registration (the same ID 2.x uses),
+  overridable with `AURORA_MICROSOFT_CLIENT_ID`. Redirect is `http://localhost`
+  at path `/`. Never Pandora's client ID; the MultiMC/Prism importer no longer
+  copies tokens issued to those launchers.
 - CurseForge: remove Pandora's API key. Read an optional compile-time key; with
   none, CurseForge requests are disabled and the CurseForge source is hidden in
   the UI.
@@ -48,6 +49,23 @@ Replace everything that belongs to Moulberry before any public build:
   executable and package metadata (`aurora-launcher.exe`, `Aurora Launcher`),
   icons, Discord and documentation links.
 - Keep Pandora's MIT copyright notice and add Aurora's alongside it.
+
+Done on `next`: client ID and redirect, CurseForge gate and hidden UI, MultiMC
+token import removed, data directory, socket, credential namespaces (application
+ID `com.aurora.AuroraLauncher`), user agent, window identity, launcher name and
+sandbox name, locale text, Discord fallback removed, executable `aurora-launcher`
+with Windows version metadata, Windows and Linux icons, build scripts and update
+URLs from `GITHUB_REPOSITORY_URL`, README and LICENSE.
+
+Left for later phases:
+
+- macOS icon (`package/mac.icns`), the icon SVG sources and the in-app logo
+  (`assets/icons/pandora.svg`): UI revamp.
+- Flatpak metadata (`package/flatpak`) and CI (`.github/workflows`, branch and
+  signing secrets): release phase.
+- Internal names (`Pandora*` types, the `pandora_launcher` crate directory, the
+  `.pandora.` instance metadata prefix and the Java `LaunchWrapper` class) stay
+  as they are to keep upstream merges simple.
 
 ### 2. Aurora Client and Ephemera
 

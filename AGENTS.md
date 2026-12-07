@@ -21,15 +21,22 @@ Aurora Launcher is a fork of [Pandora Launcher](https://github.com/Moulberry/Pan
 - Put Aurora-specific behavior in `crates/aurora`. Keep edits to upstream crates
   small and focused so upstream merges stay easy. The planned UI revamp is the
   deliberate exception.
-- Follow `rustfmt.toml`. Add a dependency only when implemented behavior needs it.
+- Format new Aurora code with `rustfmt.toml`, but never reformat upstream files
+  wholesale; upstream is not rustfmt-clean and mass formatting breaks merges.
+- Add a dependency only when implemented behavior needs it.
 
 ## Identity
 
 - Public name **Aurora Launcher**; Windows executable `aurora-launcher.exe`.
 - Never ship Pandora's (or any other application's) Microsoft client ID,
-  CurseForge API key, update signing key or update URL. Aurora's values come
-  from compile-time environment variables such as `AURORA_MICROSOFT_CLIENT_ID`;
-  when one is missing the feature is disabled or fails clearly, never falls back.
+  CurseForge API key, update signing key or update URL. Sign-in uses Aurora's
+  public Microsoft application ID (`crates/auth/src/constants.rs`, overridable
+  with `AURORA_MICROSOFT_CLIENT_ID`) and its `http://localhost` redirect at
+  path `/`. Refresh tokens issued to another client ID are never used; importers
+  bring in account names only.
+- Other values come from compile-time variables (see the README). When one is
+  missing the feature is disabled or fails clearly; it never falls back to
+  Pandora's value.
 - CurseForge stays disconnected and hidden in the UI until Aurora has its own
   API key. Keep the code so it can be re-enabled.
 - Use Aurora's own data directory. Never read from or write to Pandora's data,
@@ -72,5 +79,5 @@ Aurora Launcher is a fork of [Pandora Launcher](https://github.com/Moulberry/Pan
 cargo run
 cargo build --release
 cargo test --workspace
-cargo fmt --all -- --check
+rustfmt --check <new Aurora files>
 ```

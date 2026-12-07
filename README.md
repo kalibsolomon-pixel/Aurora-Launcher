@@ -1,6 +1,10 @@
-# Pandora Launcher
+# Aurora Launcher
 
-Work in progress
+Aurora Launcher is a Minecraft launcher for [Aurora Client](https://github.com/kalibsolomon-pixel/Aurora-Client)
+and [Ephemera](https://github.com/kalibsolomon-pixel/Ephemera). It is a fork of
+[Pandora Launcher](https://github.com/Moulberry/PandoraLauncher) by Moulberry.
+
+Work in progress. See [docs/aurora/FORK_PLAN.md](docs/aurora/FORK_PLAN.md) for the roadmap.
 
 ## Features
 - (Optional) sandboxing, to prevent mods from harming your system
@@ -8,34 +12,28 @@ Work in progress
 - Mod deduplication when installed through launcher (using reflinks or hard links)
 - Secure account credential management using platform keyrings
 - Uncapped live game log output
-- Content browser providing mods from Modrinth and CurseForge
+- Content browser providing mods from Modrinth (CurseForge is currently disabled)
 - Unique approach to modpack management (https://youtu.be/cdRVqd7b2BQ)
 - Native application (no Electron/Tauri)
 - No third-party metadata servers (no downtime, no delay when MC updates)
 - Automatic redaction of sensitive information (i.e. access tokens) in logs
 
-## FAQ
+## Building
 
-### Discord Server
+```sh
+cargo run
+cargo build --release
+```
 
-https://pandora.moulberry.com/discord
+Release builds read these optional compile-time variables:
 
-### Where can I suggest a feature/report a bug?
+| Variable | Purpose |
+| --- | --- |
+| `AURORA_MICROSOFT_CLIENT_ID` | Overrides Aurora's Microsoft application ID |
+| `AURORA_CURSEFORGE_API_KEY` | Enables CurseForge; without it CurseForge is never contacted and is hidden |
+| `PANDORA_RELEASE_VERSION`, `PANDORA_UPDATE_PUBKEY`, `GITHUB_REPOSITORY_URL` | Enable the signed self-updater |
+| `DISCORD_INVITE` | Shows the Discord button |
 
-Please use GitHub issues.
+## License
 
-### Why should I use Pandora over other launchers?
-
-1. If you like one of the features above
-2. If you like the general design/ux of the launcher, personally I find it very easy to use
-3. The launcher is designed to be performant, from storage space to cpu and memory usage
-
-### Will Pandora be monetized?
-
-Unlikely, for a few reasons:
-- I believe that it is wrong for launchers to be monetized without distributing revenue back to mod creators that give the launcher value in the first place. Since I don't have the infrastructure to be able to redistribute revenue to mod creators, this is a big barrier.
-- Dealing with monetization takes a lot of (ongoing) work, probably more work than creating the launcher itself.
-- I personally dislike advertisements.
-
-## Instance Page
-![Instance Page](https://raw.githubusercontent.com/Moulberry/PandoraLauncher/refs/heads/master/screenshots/instance.png)
+MIT. Aurora Launcher keeps Pandora Launcher's copyright notice; see [LICENSE](LICENSE).

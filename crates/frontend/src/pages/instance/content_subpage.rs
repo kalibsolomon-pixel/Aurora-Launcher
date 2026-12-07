@@ -290,6 +290,12 @@ impl Render for InstanceContentSubpage {
             let config = InterfaceConfig::get(cx);
             (config.preferred_add_content_source, self.content_type.sort_enabled_first(config))
         };
+        let source = match source {
+            PreferredAddContentSource::CurseForge if !schema::curseforge::curseforge_enabled() => {
+                PreferredAddContentSource::Modrinth
+            },
+            source => source,
+        };
 
         self.content_states.observe(self.content_type.content_folder());
 
@@ -337,7 +343,7 @@ impl Render for InstanceContentSubpage {
                     let file = PopupMenuItem::new(t::instance::content::install::from_file())
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_file));
 
-                    this.item(mr).item(cf).item(file)
+                    this.item(mr).when(schema::curseforge::curseforge_enabled(), |this| this.item(cf)).item(file)
                 }))
             .when(!self.needs_update_check && self.update_count > 0, |this| {
                 this.child(Button::new("update_all")

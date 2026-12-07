@@ -88,7 +88,7 @@ pub async fn start_server(
                 break;
             };
 
-            if url.path() != "/auth" {
+            if url.path() != "/" {
                 stream.write_all(NOT_FOUND_RESPONSE).await?;
                 break;
             }

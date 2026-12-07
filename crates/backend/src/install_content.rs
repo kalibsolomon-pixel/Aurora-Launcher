@@ -1085,8 +1085,8 @@ impl BackendState {
             .header("modrinth-download-meta", serde_json::to_string(&download_meta).unwrap_or_default());
 
         if let Ok(url) = url::Url::parse(&*url) {
-            if let Some(host) = url.host_str() && host.ends_with("forgecdn.net") {
-                builder = builder.header("x-api-key", CURSEFORGE_API_KEY);
+            if let Some(host) = url.host_str() && host.ends_with("forgecdn.net") && let Some(api_key) = CURSEFORGE_API_KEY {
+                builder = builder.header("x-api-key", api_key);
             }
         }
 

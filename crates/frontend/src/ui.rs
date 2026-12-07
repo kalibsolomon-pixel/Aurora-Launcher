@@ -306,6 +306,10 @@ impl LauncherUI {
                 Ok(LauncherPage::Modrinth(page))
             },
             PageType::Curseforge { installing_for } => {
+                if !schema::curseforge::curseforge_enabled() {
+                    return Err(PageType::Modrinth { installing_for: None });
+                }
+
                 let installing_for = installing_for.as_ref().map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
 
                 if let Some(None) = installing_for {
@@ -453,7 +457,7 @@ impl Render for LauncherUI {
             ]),
             (t::instance::content::title(), &[
                 (true, t::modrinth::name(), PandoraIcon::CircleCheck, PageType::Modrinth { installing_for: None }),
-                (true, t::curseforge::name(), PandoraIcon::Anvil, PageType::Curseforge { installing_for: None }),
+                (schema::curseforge::curseforge_enabled(), t::curseforge::name(), PandoraIcon::Anvil, PageType::Curseforge { installing_for: None }),
             ]),
             (t::instance::sync::files(), &[
                 (true, t::import::label(), PandoraIcon::Download, PageType::Import),
@@ -703,7 +707,7 @@ impl Render for LauncherUI {
                     open_bug_report_url(window, cx);
                 }
             });
-        let discord_invite = option_env!("DISCORD_INVITE").unwrap_or("https://pandora.moulberry.com/discord");
+        let discord_invite = option_env!("DISCORD_INVITE").unwrap_or("");
         let discord_button = div()
             .id("discord-button")
             .p_2()
