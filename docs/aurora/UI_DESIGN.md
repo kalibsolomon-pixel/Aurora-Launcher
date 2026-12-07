@@ -40,7 +40,8 @@ Rules:
 | `CONTROL_SM` | 24 | Inline row buttons, chips, toggles |
 | `CONTROL_MD` | 28 | Toolbar buttons, search fields, tab strip items |
 | `CONTROL_LG` | 40 | Primary Play button |
-| `ICON_ROW` | 28 | Instance or mod icon in a list row |
+| `ICON_ROW` | 28 | Instance icon in a sidebar or single-line row |
+| `ICON_LIST` | 40 | Content icon beside two lines of text (mods, resource packs, shaders) |
 | `ICON_HERO` | 56 | Instance icon in a page header |
 | `SIDEBAR_WIDTH` | 176 | Default sidebar width |
 

@@ -26,6 +26,8 @@ pub const FIELD_SM: Pixels = px(120.0);
 
 /// Instance or mod icon in a list row.
 pub const ICON_ROW: Pixels = px(28.0);
+/// Content icon beside two lines of text (mods, resource packs, shaders).
+pub const ICON_LIST: Pixels = px(40.0);
 /// Instance icon in a page header.
 pub const ICON_HERO: Pixels = px(56.0);
 

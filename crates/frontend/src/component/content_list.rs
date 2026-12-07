@@ -15,7 +15,7 @@ use schema::{content::ContentSource, loader::Loader, text_component::FlatTextCom
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
+use crate::{aurora_ui::{components, tokens::{ICON_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
 
 #[derive(Clone)]
 struct ContentEntryChild {
@@ -353,7 +353,7 @@ impl ContentListDelegate {
                     }
                 }))
             })
-            .px_2();
+            .px(SPACE_2);
 
         let controls = if let Some(expand_index) = expand_index {
             let expand_icon = if self.expanded.load(Ordering::Relaxed) == expand_index {
@@ -376,7 +376,7 @@ impl ContentListDelegate {
 
             v_flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACE_1)
                 .child(toggle_control)
                 .child(expand_control).into_any_element()
         } else {
@@ -384,15 +384,18 @@ impl ContentListDelegate {
         };
 
         let mut item_content = h_flex()
-            .gap_1()
+            .relative()
+            .gap(SPACE_2)
+            .py(SPACE_1)
             .child(controls)
-            .child(icon.size_16().min_w_16().min_h_16().grayscale(!summary.enabled))
+            .child(components::raised(icon.size(ICON_LIST).min_w(ICON_LIST).min_h(ICON_LIST).grayscale(!summary.enabled)))
             .when(!summary.enabled, |this| this.line_through())
             .line_height(rems(1.2))
-            .child(desc1.pl_2())
+            .child(desc1)
             .when_some(desc2, |div, desc2| div.child(desc2))
-            .border_1()
-            .when(selected, |content| content.border_color(cx.theme().selection).bg(cx.theme().selection.alpha(0.2)));
+            .when(selected, |content| content.bg(cx.theme().selection.alpha(0.2)))
+            // Rows are separated by the Aurora groove.
+            .child(components::groove().absolute().bottom_0().left_0());
 
         let mut right_buttons = Vec::new();
         if let Some(unzip_button) = unzip_button {
@@ -402,9 +405,9 @@ impl ContentListDelegate {
             right_buttons.push(update_button.into_any_element());
         }
         right_buttons.push(delete_button.into_any_element());
-        item_content = item_content.child(h_flex().absolute().right_4().gap_2().children(right_buttons));
+        item_content = item_content.child(h_flex().absolute().right(SPACE_3).gap(SPACE_2).children(right_buttons));
 
-        ListItem::new(("item", element_id)).p_1().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+        ListItem::new(("item", element_id)).px(SPACE_1).child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
             cx.stop_propagation();
             if click.standard_click() {
                 let delegate = this.delegate_mut();
@@ -507,8 +510,9 @@ impl ContentListDelegate {
             !visually_enabled, child.path.clone(), cx.theme().muted_foreground);
 
         let mut item_content = h_flex()
-            .gap_1()
-            .pl_4()
+            .gap(SPACE_2)
+            .py(SPACE_1)
+            .pl(SPACE_4)
             .child(
                 Switch::new(("toggle", element_id))
                     .checked(enabled && !child.disabled_third_party_downloads)
@@ -539,11 +543,11 @@ impl ContentListDelegate {
                             }
                         })
                     })
-                    .px_2()
+                    .px(SPACE_2)
             )
-            .child(icon.size_16().min_w_16().min_h_16().grayscale(!visually_enabled))
+            .child(components::raised(icon.size(ICON_LIST).min_w(ICON_LIST).min_h(ICON_LIST).grayscale(!visually_enabled)))
             .line_height(rems(1.2))
-            .child(desc1.pl_2().when(!visually_enabled, |this| this.line_through()))
+            .child(desc1.when(!visually_enabled, |this| this.line_through()))
             .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
 
         if child.disabled_third_party_downloads {
@@ -568,7 +572,7 @@ impl ContentListDelegate {
             }));
         }
 
-        ListItem::new(("item", element_id)).p_1().child(item_content)
+        ListItem::new(("item", element_id)).px(SPACE_1).child(item_content)
     }
 
     pub fn set_content(&mut self, new_content: &[InstanceContentSummary]) {
