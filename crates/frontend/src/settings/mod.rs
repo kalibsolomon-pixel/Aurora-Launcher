@@ -249,7 +249,13 @@ impl SettingsRoot {
                 .text_sm()
                 .overflow_x_hidden()
                 .whitespace_nowrap()
-                .child((page.title)())
+                .child(h_flex()
+                    .gap(SPACE_2)
+                    .child(div().flex_none().size(crate::aurora_ui::tokens::ICON_INLINE).child(symbols::icon(
+                        Some(page.symbol),
+                        if self.settings.selected_page == Some(page_ix) { cx.theme().primary } else { cx.theme().muted_foreground },
+                    )))
+                    .child((page.title)()))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     root.settings.selected_page = Some(page_ix);
                     root.settings.selected_group = None;
@@ -644,6 +650,8 @@ impl SettingGroup {
 #[derive(Clone)]
 struct SettingPage {
     title: fn() -> &'static str,
+    /// The Material Symbol shown beside the title in the sidebar.
+    symbol: &'static str,
     groups: Rc<[SettingGroup]>,
     searched_groups: Option<Rc<[usize]>>,
 }

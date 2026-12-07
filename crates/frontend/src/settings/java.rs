@@ -16,6 +16,7 @@ use crate::{
 pub(super) fn create_page() -> SettingPage {
     SettingPage {
         title: t::settings::java,
+        symbol: "coffee",
         groups: vec![
             SettingGroup {
                 title: Some(t::settings::java::defaults),

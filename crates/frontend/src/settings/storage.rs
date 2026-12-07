@@ -29,6 +29,7 @@ pub(super) fn create_page(data: &DataEntities, cx: &mut App) -> SettingPage {
 
     SettingPage {
         title: t::aurora::storage_title,
+        symbol: "hard_drive",
         groups: vec![SettingGroup {
             title: Some(t::aurora::storage_overview),
             items: vec![SettingItem {

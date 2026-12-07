@@ -10,6 +10,7 @@ use crate::{component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdo
 pub(super) fn create_page() -> SettingPage {
     SettingPage {
         title: t::settings::network,
+        symbol: "lan",
         groups: vec![
             SettingGroup {
                 title: Some(t::settings::network::launcher_proxy),

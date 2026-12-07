@@ -39,6 +39,8 @@ pub const SLIDER_FIELD_WIDTH: Rems = rems(16.25);
 pub const SKIN_TILE: Rems = rems(9.0);
 pub const SKIN_TEXTURE: Rems = rems(8.0);
 
+/// Icons inline with text, such as the Settings sidebar symbols.
+pub const ICON_INLINE: Rems = rems(1.25);
 /// Instance icon in the sidebar and world or server icon in a Quick play row.
 pub const ICON_ROW: Rems = rems(2.0);
 /// Content icon beside two lines of text (mods, resource packs, shaders).

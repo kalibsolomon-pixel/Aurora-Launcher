@@ -16,6 +16,7 @@ use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, Searcha
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
     SettingPage {
         title: t::aurora::customization,
+        symbol: "palette",
         groups: vec![
             SettingGroup {
                 title: Some(t::aurora::theme_color),

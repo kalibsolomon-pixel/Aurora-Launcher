@@ -28,6 +28,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
 
     SettingPage {
         title: t::settings::general,
+        symbol: "tune",
         groups: vec![
             SettingGroup {
                 title: None,
