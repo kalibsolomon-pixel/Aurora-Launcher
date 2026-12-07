@@ -336,7 +336,7 @@ impl InstanceList {
                     .child(Button::new((group_name.clone(), 0x23B40E19))
                         .ghost()
                         .small()
-                        .icon(PandoraIcon::Menu))
+                        .icon(PandoraIcon::EllipsisVertical))
                     .child(Button::new((group_name.clone(), 0x23B40E18))
                         .ghost()
                         .small()
@@ -366,10 +366,11 @@ impl InstanceList {
 
     fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>) -> Div {
         let index = item.id.index;
+        // Version first, as in the sidebar and on Home.
         let loader_and_version = format!(
-            "{} {}",
-            item.configuration.loader.pretty_name(),
+            "{} \u{b7} {}",
             item.configuration.minecraft_version.as_str(),
+            item.configuration.loader.pretty_name(),
         );
 
         let icon = crate::ui::instance_icon(item, ICON_HERO, cx);
@@ -439,7 +440,7 @@ impl InstanceList {
             .ghost()
             .small()
             .compact()
-            .icon(PandoraIcon::Menu)
+            .icon(PandoraIcon::EllipsisVertical)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let pinned = InterfaceConfig::get(cx).is_instance_pinned(&instance.name);
                 let pin_name = instance.name.clone();
