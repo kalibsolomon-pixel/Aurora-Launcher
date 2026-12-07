@@ -74,6 +74,7 @@ pub(super) fn create_page() -> SettingPage {
                         description: t::settings::network::launcher_proxy::username_desc,
                         widget: create_proxy_username_widget(),
                         active_when: Some(|backend| backend.proxy.enabled && backend.proxy.auth_enabled),
+                        indent: 2,
                         ..Default::default()
                     },
                     SettingItem {
@@ -81,6 +82,7 @@ pub(super) fn create_page() -> SettingPage {
                         description: t::settings::network::launcher_proxy::password_desc,
                         widget: create_proxy_password_widget(),
                         active_when: Some(|backend| backend.proxy.enabled && backend.proxy.auth_enabled),
+                        indent: 2,
                         ..Default::default()
                     },
                 ].into(),
@@ -133,7 +135,10 @@ fn create_proxy_protocol_widget() -> SettingItemWidget {
                 state.set_selected_value(&backend.proxy.protocol, window, cx)
             });
         }
-        Select::new(&state).menu_width(px(200.0)).into_any_element()
+        Select::new(&state)
+            .menu_width(px(200.0))
+            .disabled(!backend.proxy.enabled)
+            .into_any_element()
     }))
 }
 

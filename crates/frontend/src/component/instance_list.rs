@@ -385,7 +385,6 @@ impl InstanceList {
         };
 
         let play_button = render_play_button(item, index, self.data.clone());
-        let play_button = if matches!(item.status, InstanceStatus::NotRunning) { play_button.primary() } else { play_button };
 
         let is_pinned = InterfaceConfig::get(cx).is_instance_pinned(&item.name);
         let tags: Vec<String> = InterfaceConfig::get(cx).tags_for_instance(&item.name).to_vec();
@@ -431,6 +430,7 @@ impl InstanceList {
                     .pr(CONTROL_SM * 2.0 + SPACE_2)
                 )
             ).child(h_flex()
+                .pl(ICON_HERO + SPACE_3)
                 .gap(SPACE_2)
                 .child(play_button)
                 .child(Button::new(("view", index)).label(t::instance::view()).on_click({

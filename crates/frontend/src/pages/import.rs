@@ -145,9 +145,13 @@ fn source_tile(
         .p(SPACE_3)
         .cursor_pointer()
         .child(
-            div()
+            components::well(cx)
+                .flex()
                 .flex_none()
+                .items_center()
+                .justify_center()
                 .size(ICON_ROW)
+                .p(SPACE_1)
                 .map(|this| {
                     if symbol == AURORA_MARK {
                         this.child(

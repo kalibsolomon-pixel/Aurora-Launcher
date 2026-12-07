@@ -865,20 +865,27 @@ impl InstanceSettingsSubpage {
             },
             None => {
                 let backend = self.backend_handle.clone();
-                Button::new("add_aurora_client")
-                    .small()
-                    .icon(PandoraIcon::Plus)
-                    .label(t::aurora::add_client())
-                    .disabled(mods_locked)
-                    .on_click(move |_, window, cx| {
-                        crate::modals::add_aurora::open_add_aurora_product(
-                            instance_id,
-                            AuroraProduct::Client,
-                            backend.clone(),
-                            window,
-                            cx,
-                        );
-                    })
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Button::new("add_aurora_client")
+                            .small()
+                            .icon(PandoraIcon::Plus)
+                            .label(t::aurora::add_client())
+                            .disabled(mods_locked)
+                            .on_click(move |_, window, cx| {
+                                crate::modals::add_aurora::open_add_aurora_product(
+                                    instance_id,
+                                    AuroraProduct::Client,
+                                    backend.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(div().text_xs().text_color(muted).child(t::aurora::aurora_not_installed()))
                     .into_any_element()
             },
         };
@@ -935,20 +942,27 @@ impl InstanceSettingsSubpage {
             None => {
                 let backend = self.backend_handle.clone();
                 let mut col = v_flex().w_full().gap(SPACE_1).items_start().child(
-                    Button::new("add_ephemera")
-                        .small()
-                        .icon(PandoraIcon::Plus)
-                        .label(t::aurora::add_ephemera())
-                        .disabled(mods_locked)
-                        .on_click(move |_, window, cx| {
-                            crate::modals::add_aurora::open_add_aurora_product(
-                                instance_id,
-                                AuroraProduct::Ephemera,
-                                backend.clone(),
-                                window,
-                                cx,
-                            );
-                        }),
+                    h_flex()
+                        .gap(SPACE_2)
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            Button::new("add_ephemera")
+                                .small()
+                                .icon(PandoraIcon::Plus)
+                                .label(t::aurora::add_ephemera())
+                                .disabled(mods_locked)
+                                .on_click(move |_, window, cx| {
+                                    crate::modals::add_aurora::open_add_aurora_product(
+                                        instance_id,
+                                        AuroraProduct::Ephemera,
+                                        backend.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .child(div().text_xs().text_color(muted).child(t::aurora::aurora_not_installed())),
                 );
                 if !status.renderer_conflicts.is_empty() {
                     let mut names = Vec::new();
@@ -1788,6 +1802,7 @@ impl Render for InstanceSettingsSubpage {
             v_flex()
                 .w_full()
                 .gap(SPACE_3)
+                .pb(SPACE_6)
                 .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
                 .child(column(t::aurora::settings_column_instance(), basic_content, cx))
                 .child(column(t::aurora::settings_column_game(), runtime_content, cx))

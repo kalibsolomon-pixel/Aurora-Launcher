@@ -150,7 +150,11 @@ impl Page for InstancesPage {
 impl InstancesPage {
     /// Search, view and Create instance in the page, like every other page's controls, rather than the title bar.
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let search = div().w(SEARCH_WIDTH * 1.5).min_w_0().child(Input::new(&self.search_input).prefix(PandoraIcon::Search));
+        let search = div()
+            .flex_1()
+            .max_w(rems(36.0))
+            .min_w(SEARCH_WIDTH)
+            .child(Input::new(&self.search_input).prefix(PandoraIcon::Search));
         let create_instance = Button::new("create_instance")
             .primary()
             .icon(PandoraIcon::Plus)

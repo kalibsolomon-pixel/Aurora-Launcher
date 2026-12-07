@@ -178,10 +178,11 @@ impl Render for RotatingModel {
 
 impl Render for PlayerModelWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (yaw, pitch) = {
+        let (yaw, pitch, animation) = {
             let model_state = self.player_model_state.read(cx);
-            (model_state.yaw, model_state.pitch)
+            (model_state.yaw, model_state.pitch, model_state.animation)
         };
+        let anim_pct = (animation * 100.0).round() as i32;
 
         self.update_animations(window, cx);
 
@@ -345,10 +346,12 @@ impl Render for PlayerModelWidget {
                             this.animation_slider_state.update(cx, |s, cx| s.set_value(player_model::DEFAULT_ANIMATION as f32, window, cx));
                         }))))
                 .child(v_flex()
-                    .child(h_flex().w_full().justify_between().text_sm()
+                    .gap(SPACE_1)
+                    .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::skins::player_model::yaw(yaw as i32))
-                        .child(Button::new("play-yaw").compact().small().tooltip(t::aurora::skins_view_spin())
+                        .child(Button::new("play-yaw").compact().small()
                             .icon(PandoraIcon::pause_play(self.animating_yaw))
+                            .label(if self.animating_yaw { t::aurora::skins_stop() } else { t::aurora::skins_view_spin() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_yaw = !widget.animating_yaw;
                                 widget.last_render = Instant::now();
@@ -356,10 +359,12 @@ impl Render for PlayerModelWidget {
                             }))))
                     .child(Slider::new(&self.yaw_slider_state)))
                 .child(v_flex()
-                    .child(h_flex().w_full().justify_between().text_sm()
+                    .gap(SPACE_1)
+                    .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::skins::player_model::pitch(pitch as i32))
-                        .child(Button::new("play-pitch").compact().small().tooltip(t::aurora::skins_view_tilt())
+                        .child(Button::new("play-pitch").compact().small()
                             .icon(PandoraIcon::pause_play(self.animating_pitch))
+                            .label(if self.animating_pitch { t::aurora::skins_stop() } else { t::aurora::skins_view_tilt() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_pitch = !widget.animating_pitch;
                                 widget.last_render = Instant::now();
@@ -367,10 +372,12 @@ impl Render for PlayerModelWidget {
                             }))))
                     .child(Slider::new(&self.pitch_slider_state)))
                 .child(v_flex()
-                    .child(h_flex().w_full().justify_between().text_sm()
-                        .child(t::skins::player_model::animation())
-                        .child(Button::new("play-anim").compact().small().tooltip(t::aurora::skins_view_walk())
+                    .gap(SPACE_1)
+                    .child(h_flex().w_full().justify_between().items_center().text_sm()
+                        .child(t::aurora::skins_animation_pct(anim_pct))
+                        .child(Button::new("play-anim").compact().small()
                             .icon(PandoraIcon::pause_play(self.animating_animation))
+                            .label(if self.animating_animation { t::aurora::skins_stop() } else { t::aurora::skins_view_walk() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_animation = !widget.animating_animation;
                                 widget.last_render = Instant::now();

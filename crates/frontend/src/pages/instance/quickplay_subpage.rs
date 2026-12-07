@@ -352,14 +352,22 @@ impl InstanceQuickplaySubpage {
         };
         let world_query = Self::query(&self.world_search, cx);
         let server_query = Self::query(&self.server_search, cx);
-        let worlds = quick_play::row_list(self.world_rows(&world_query, usize::MAX, true, cx), "world-rows", cx);
-        let servers = quick_play::row_list(
-            self.server_rows(&server_query, usize::MAX, true, self.favourites_only, cx),
-            "server-rows",
-            cx,
-        );
+        let world_rows = self.world_rows(&world_query, usize::MAX, true, cx);
+        let server_rows = self.server_rows(&server_query, usize::MAX, true, self.favourites_only, cx);
+        let world_count = world_rows.as_ref().map(Vec::len);
+        let server_count = server_rows.as_ref().map(Vec::len);
+        let worlds = quick_play::row_list(world_rows, "world-rows", cx);
+        let servers = quick_play::row_list(server_rows, "server-rows", cx);
 
-        let worlds_header = div().font_weight(FontWeight::SEMIBOLD).child(t::instance::worlds()).into_any_element();
+        let muted = cx.theme().muted_foreground;
+        let worlds_header = h_flex()
+            .gap(SPACE_2)
+            .items_baseline()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::worlds()))
+            .when_some(world_count, |row, count| {
+                row.child(div().text_xs().text_color(muted).child(count.to_string()))
+            })
+            .into_any_element();
         let fav_toggle = {
             let mut btn = Button::new("servers-favourites-filter")
                 .small()
@@ -372,15 +380,22 @@ impl InstanceQuickplaySubpage {
                 }));
             if self.favourites_only {
                 btn = btn.primary();
-            } else {
-                btn = btn.ghost();
             }
             btn
         };
         let servers_header = h_flex()
             .gap(SPACE_2)
             .items_center()
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::instance::servers()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::servers()))
+                    .when_some(server_count, |row, count| {
+                        row.child(div().text_xs().text_color(muted).child(count.to_string()))
+                    }),
+            )
             .child(fav_toggle)
             .into_any_element();
 

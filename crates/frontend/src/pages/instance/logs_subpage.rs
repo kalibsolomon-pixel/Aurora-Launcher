@@ -26,6 +26,7 @@ use crate::{
 
 pub struct InstanceLogsSubpage {
     instance: InstanceID,
+    logs_dir: Arc<Path>,
     crash_reports_dir: Arc<Path>,
     data: DataEntities,
     backend_handle: BackendHandle,
@@ -53,10 +54,12 @@ impl InstanceLogsSubpage {
     ) -> Self {
         let instance = instance.read(cx);
         let instance_id = instance.id;
+        let logs_dir: Arc<Path> = instance.dot_minecraft_folder.join("logs").into();
         let crash_reports_dir: Arc<Path> = instance.dot_minecraft_folder.join("crash-reports").into();
 
         let mut this = Self {
             instance: instance_id,
+            logs_dir,
             crash_reports_dir,
             data: data.clone(),
             backend_handle,
@@ -375,6 +378,17 @@ impl Render for InstanceLogsSubpage {
                         let selected = this.last_selected_path.clone();
                         this.diagnose_log(selected, true, window, cx);
                     })),
+            )
+            .child(
+                Button::new("open_logs_folder")
+                    .icon(PandoraIcon::FolderOpen)
+                    .label(t::aurora::logs_open_logs_folder())
+                    .compact()
+                    .small()
+                    .on_click({
+                        let dir = self.logs_dir.clone();
+                        move |_, window, cx| crate::open_folder(&dir, window, cx)
+                    }),
             )
             .child(
                 Button::new("open_crash_folder")

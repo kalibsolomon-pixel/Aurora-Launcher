@@ -135,9 +135,12 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
         .child(
             h_flex()
                 .gap(SPACE_2)
-                .items_center()
+                .items_baseline()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
-                .when_some(scope, |this, scope| this.child(div().text_sm().text_color(muted).child(scope))),
+                .when_some(scope, |this, scope| {
+                    this.child(div().text_sm().text_color(muted).child("\u{b7}"))
+                        .child(div().text_sm().text_color(muted).child(scope))
+                }),
         )
         .child(
             div()
@@ -257,7 +260,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .justify_center()
             .text_xs()
             .whitespace_nowrap()
-            .text_color(if is_today { foreground } else { muted })
+            .text_color(if is_today { foreground } else { foreground.opacity(0.85) })
             .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
             .child(short_duration(secs));
         column.child(
@@ -284,8 +287,8 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .text_xs()
             .text_center()
             .whitespace_nowrap()
-            .text_color(if is_today { foreground } else { muted })
-            .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
+            .text_color(if !has_play { muted.opacity(0.45) } else if is_today { foreground } else { muted })
+            .when(has_play && is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
             .child(name)
     });
 
@@ -592,11 +595,6 @@ pub fn world_row(
         Some(png_icon) => png_render_cache::render(png_icon.clone(), cx),
         None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into()))),
     };
-    let detail: SharedString = if show_instance {
-        format!("{} \u{b7} {}", target.name, format_last_played(world.last_played)).into()
-    } else {
-        t::aurora::world_played(&format_last_played(world.last_played)).into()
-    };
     let (id, name, data) = (target.id, target.name.clone(), data.clone());
     let level = world.level_path.file_name().map(|name| name.to_owned()).unwrap_or_default();
     let mut actions: Vec<AnyElement> = Vec::new();
@@ -630,11 +628,27 @@ pub fn world_row(
         root::start_instance(id, name.clone(), Some(QuickPlayLaunch::Singleplayer(level.clone())), &data, window, cx);
     });
     actions.push(play.into_any_element());
-    let detail = div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(detail);
+    let detail = if show_instance {
+        h_flex()
+            .min_w_0()
+            .gap(SPACE_1)
+            .text_sm()
+            .child(div().truncate().text_color(cx.theme().foreground.opacity(0.85)).child(target.name.clone()))
+            .child(div().flex_none().text_color(cx.theme().muted_foreground).child("\u{b7}"))
+            .child(div().flex_none().text_color(cx.theme().muted_foreground).child(format_last_played(world.last_played)))
+            .into_any_element()
+    } else {
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .truncate()
+            .child(t::aurora::world_played(&format_last_played(world.last_played)))
+            .into_any_element()
+    };
     quick_row(
         icon,
         world.title.to_string().into(),
-        detail.into_any_element(),
+        detail,
         actions,
         cx,
     )
@@ -736,8 +750,14 @@ pub fn server_row(
         };
         let up = reorder.index.checked_sub(1);
         let down = (reorder.index + 1 < reorder.count).then_some(reorder.index + 1);
-        actions.push(arrow(Button::new(("server-up", key)).icon(PandoraIcon::ArrowUp), up).into_any_element());
-        actions.push(arrow(Button::new(("server-down", key)).icon(PandoraIcon::ArrowDown), down).into_any_element());
+        actions.push(
+            h_flex()
+                .gap(SPACE_HALF)
+                .mr(SPACE_1)
+                .child(arrow(Button::new(("server-up", key)).icon(PandoraIcon::ArrowUp), up))
+                .child(arrow(Button::new(("server-down", key)).icon(PandoraIcon::ArrowDown), down))
+                .into_any_element(),
+        );
     }
 
     let is_favourite = InterfaceConfig::get(cx).is_favourite_server(&server.ip);

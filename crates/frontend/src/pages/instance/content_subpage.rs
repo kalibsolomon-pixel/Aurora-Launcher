@@ -8,7 +8,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, Selectable
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -867,15 +867,15 @@ impl Render for InstanceContentSubpage {
         let filter_bar_controls = h_flex()
             .cursor_default()
             .block_mouse_except_scroll()
-            .gap_3()
+            .gap(SPACE_2)
             .items_center()
             .child(div().child(Select::new(&self.sort_dropdown).small().title_prefix(t::instance::content::sort_prefix())))
-            // A sort option, so a pressed toggle beside the sort menu rather than a switch that reads as
+            // A sort option, so a clear toggle button beside the sort menu rather than a switch that reads as
             // "turn everything on".
-            .child(Button::new("enabled_first")
+            .child({
+                let mut btn = Button::new("enabled_first")
                     .small()
                     .compact()
-                    .selected(sort_enabled_first)
                     .when(sort_enabled_first, |button| button.icon(PandoraIcon::Check))
                     .label(t::instance::content::enabled_first())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -899,8 +899,12 @@ impl Render for InstanceContentSubpage {
                             cx.notify();
                         });
                         cx.notify();
-                    }))
-            )
+                    }));
+                if sort_enabled_first {
+                    btn = btn.primary();
+                }
+                btn
+            })
             .absolute()
             .top(SPACE_1)
             .right(SPACE_3);

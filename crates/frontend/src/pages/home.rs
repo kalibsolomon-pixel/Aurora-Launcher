@@ -256,7 +256,15 @@ impl HomePage {
             .gap(SPACE_4)
             .p(SPACE_4)
             .child(crate::ui::instance_icon(home, ICON_FEATURE, cx))
-            .child(v_flex().flex_1().min_w_0().gap(SPACE_2).child(open).child(instance_chips(home, cx)))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(SPACE_1)
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t::aurora::home_continue_playing()))
+                    .child(open)
+                    .child(div().pt(SPACE_1).child(instance_chips(home, cx))),
+            )
             .child(h_flex().child(status_actions(home, &self.data, cx)).child(switcher))
     }
 
@@ -321,7 +329,9 @@ impl HomePage {
             .child(
                 h_flex()
                     .gap(SPACE_2)
+                    .items_baseline()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::instances_heading()))
+                    .child(div().text_sm().text_color(muted).child("\u{b7}"))
                     .child(div().text_sm().text_color(muted).child(t::aurora::instance_count(&instances.len().to_string())))
                     .child(div().flex_1())
                     .child(all),
@@ -398,7 +408,9 @@ impl HomePage {
             .child(
                 h_flex()
                     .gap(SPACE_2)
+                    .items_baseline()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("\u{b7}"))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::recent()))
                     .child(div().flex_1())
                     .child(tabs),

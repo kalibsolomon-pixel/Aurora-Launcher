@@ -253,10 +253,18 @@ impl Render for InstanceScreenshotsSubpage {
         let muted = cx.theme().muted_foreground;
         let screenshots_dir = self.screenshots_dir.clone();
 
+        let count = self.entries.len();
         let header = h_flex()
             .gap(SPACE_2)
             .items_center()
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::aurora::screenshots()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::screenshots()))
+                    .when(count > 0, |row| row.child(div().text_xs().text_color(muted).child(count.to_string()))),
+            )
             .child(
                 Button::new("screenshots_refresh")
                     .compact()
@@ -345,9 +353,13 @@ impl Render for InstanceScreenshotsSubpage {
                                 }),
                         )
                         .child(
-                            div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(caption),
+                            v_flex()
+                                .pt(SPACE_1)
+                                .px(SPACE_1)
+                                .gap(px(2.0))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(caption))
+                                .child(div().text_xs().text_color(muted.opacity(0.75)).truncate().child(subtitle)),
                         )
-                        .child(div().text_xs().text_color(muted).truncate().child(subtitle))
                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                 });
                 div()

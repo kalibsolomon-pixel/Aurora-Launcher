@@ -2598,7 +2598,7 @@ ru = "Песочница"
 fr = "Isolation (Sandbox)"
 it = "Isolazione (Sandbox)"
 [instance.security.sandbox.tooltip]
-en = "Sandbox the instance, preventing access to files and systems it shouldn't have access to"
+en = "Restrict game access to files and systems outside this instance"
 tr = "Profili korumalı alanda çalıştırarak erişmemesi gereken dosya ve sistemlere erişmesini engelle"
 pl = "Uruchom instancję w piaskownicy, zapobiegając dostępowi do plików i systemów, do których nie powinna mieć dostępu"
 de = "Sandboxe die Instanz, um den unbefugten Zugriff auf irrelevante Dateien und Systeme zu verhindern"
@@ -5845,7 +5845,7 @@ en = "${time: &str} played"
 [aurora.no_play_in]
 en = "No play in the ${range: &str}"
 [aurora.logs_empty_hint]
-en = "Game logs and crash reports appear here after you play this instance."
+en = "No recent log files found. Logs and crash reports appear here after a session."
 [aurora.colors]
 en = "Colors"
 [aurora.advanced_options]
@@ -5922,3 +5922,33 @@ en = "Folder"
 en = "+${count: &str} more"
 [aurora.file_added]
 en = "Added ${date: &str}"
+[aurora.skins_animation_pct]
+en = "Animation: ${pct: i32}%"
+[aurora.skins_stop]
+en = "Stop"
+[aurora.skins_drop_hint]
+en = "Drop a .png skin file here or click Add from file"
+[aurora.skins_sort_label]
+en = "Sort"
+[aurora.skins_view_2d]
+en = "2D"
+[aurora.skins_view_3d]
+en = "3D"
+[aurora.skins_folder_short]
+en = "Folder"
+[aurora.logs_open_logs_folder]
+en = "Logs folder"
+[aurora.sync_section_minecraft]
+en = "Minecraft"
+[aurora.sync_section_mods]
+en = "Mods & tools"
+[aurora.home_continue_playing]
+en = "Continue playing"
+[aurora.settings_subtitle]
+en = "Settings"
+[aurora.aurora_not_installed]
+en = "Not installed"
+[aurora.storage_other]
+en = "Other"
+[aurora.discover_choose_instance]
+en = "Install…"

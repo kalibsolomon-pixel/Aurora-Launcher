@@ -533,18 +533,23 @@ impl ModrinthSearchPage {
                             return None;
                         }
 
-                        let icon = icon_for(category).unwrap_or("icons/diamond.svg");
-                        let icon = Icon::empty().path(icon);
                         let translated_category = t::modrinth::category::get(category, false)
                             .unwrap_or("missing_translation");
-                        Some(h_flex().gap_1().child(icon).child(translated_category))
+                        Some(
+                            h_flex()
+                                .px(SPACE_1)
+                                .py(px(1.0))
+                                .bg(theme.tab_bar)
+                                .text_xs()
+                                .child(translated_category),
+                        )
                     })
                 }).collect();
                 const SHOWN_TAGS: usize = 3;
                 if categories.len() > SHOWN_TAGS {
                     let more = categories.len() - SHOWN_TAGS;
                     categories.truncate(SHOWN_TAGS);
-                    categories.push(h_flex().child(t::aurora::more_tags(&more.to_string())));
+                    categories.push(h_flex().text_xs().child(t::aurora::more_tags(&more.to_string())));
                 }
 
                 // The download count closes the meta line, so the right column holds only the action.
@@ -583,9 +588,14 @@ impl ModrinthSearchPage {
                 };
 
                 let primary_action = self.get_primary_action(&hit.project_id, cx);
+                let action_label = if self.install_for.is_none() && matches!(primary_action, PrimaryAction::Install) {
+                    SharedString::from(t::aurora::discover_choose_instance())
+                } else {
+                    primary_action.text()
+                };
 
                 let install_button = Button::new(("install", index))
-                    .label(primary_action.text())
+                    .label(action_label)
                     .icon(primary_action.icon())
                     .with_variant(primary_action.button_variant())
                     .on_click({

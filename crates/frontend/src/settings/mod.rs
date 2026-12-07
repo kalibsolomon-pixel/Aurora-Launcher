@@ -204,9 +204,12 @@ impl Render for SettingsRoot {
                 h_flex()
                     .gap(SPACE_2)
                     .items_center()
-                    .font_weight(FontWeight::SEMIBOLD)
                     .child(crate::ui::aurora_mark(cx))
-                    .child(t::aurora::settings_window_title()),
+                    .child(
+                        v_flex()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::settings_window_title()))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t::aurora::settings_subtitle())),
+                    ),
             )
             .child(Input::new(&self.search_state).prefix(PandoraIcon::Search).w_full())
             .children(self.render_sidebar_items(cx))
@@ -492,15 +495,22 @@ impl SettingsRoot {
                         .active_when
                         .zip(root.backend_config())
                         .is_some_and(|(active, backend)| !active(backend));
+                    let indent_level = if item.indent > 0 {
+                        item.indent
+                    } else if item.active_when.is_some() {
+                        1
+                    } else {
+                        0
+                    };
                     let item_element = h_flex()
                         .justify_between()
-                        .items_center()
+                        .when_else(item.align_top, |row| row.items_start(), |row| row.items_center())
                         .gap(SPACE_4)
                         .w_full()
                         .py(SPACE_2)
                         .when(inactive, |row| row.opacity(0.7))
-                        // A setting that depends on a switch sits indented under it.
-                        .when(item.active_when.is_some(), |row| row.pl(crate::aurora_ui::tokens::SPACE_6))
+                        // Settings that depend on a switch sit indented under it (two steps for nested dependencies).
+                        .when(indent_level > 0, |row| row.pl(crate::aurora_ui::tokens::SPACE_6 * indent_level as f32))
                         .child(v_flex()
                             .flex_1()
                             .max_w_3_5()
@@ -587,6 +597,10 @@ struct SettingItem {
     advanced: bool,
     /// The switch this setting depends on; while it is off, the whole row is dimmed so it reads as not in use.
     active_when: Option<fn(&BackendConfig) -> bool>,
+    /// Explicit nesting depth for dependent rows (0 derives 1 when `active_when` is set).
+    indent: u8,
+    /// Align label and control to the top of the row (for tall controls like the HSV picker).
+    align_top: bool,
     casefolded_title: Option<String>,
     casefolded_description: Option<String>,
 }
@@ -599,6 +613,8 @@ impl Clone for SettingItem {
             widget: self.widget.clone(),
             advanced: self.advanced,
             active_when: self.active_when,
+            indent: self.indent,
+            align_top: self.align_top,
             casefolded_title: None,
             casefolded_description: None
         }
@@ -613,6 +629,8 @@ impl Default for SettingItem {
             widget: SettingItemWidget::default(),
             advanced: false,
             active_when: None,
+            indent: 0,
+            align_top: false,
             casefolded_title: None,
             casefolded_description: None
         }

@@ -138,7 +138,7 @@ impl Render for StorageManagerView {
             .small()
             .compact()
             .icon(PandoraIcon::RefreshCcw)
-            .tooltip(t::aurora::storage_refresh())
+            .label(t::aurora::storage_refresh())
             .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         let Some(overview) = &self.overview else {
@@ -153,19 +153,40 @@ impl Render for StorageManagerView {
                 .into_any_element();
         };
 
-        // Refresh sits on the total's line, not floating beside the label above it.
-        let header = h_flex()
+        let total = overview.total_bytes.max(1) as f32;
+        let instances_share = (overview.instances_bytes as f32 / total).clamp(0.0, 1.0);
+        let shared_share = (overview.shared_game_bytes as f32 / total).clamp(0.0, 1.0);
+        let cache_bytes = overview.temp_bytes + overview.metadata_cache_bytes + overview.aurora_jar_cache_bytes;
+        let cache_share = (cache_bytes as f32 / total).clamp(0.0, 1.0);
+        let primary = cx.theme().primary;
+        let usage_bar = components::well(cx)
+            .flex()
+            .w_full()
+            .h(SPACE_2)
+            .overflow_hidden()
+            .when(instances_share > 0.002, |bar| bar.child(div().h_full().w(relative(instances_share)).bg(primary)))
+            .when(shared_share > 0.002, |bar| bar.child(div().h_full().w(relative(shared_share)).bg(cx.theme().success)))
+            .when(cache_share > 0.002, |bar| bar.child(div().h_full().w(relative(cache_share)).bg(cx.theme().warning)));
+
+        // Refresh sits cleanly aligned on the header row beside the total figure.
+        let header = v_flex()
             .w_full()
             .gap(SPACE_2)
-            .items_end()
             .child(
-                v_flex()
-                    .flex_1()
-                    .child(div().text_xs().text_color(muted).child(t::aurora::storage_total()))
-                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(format_size(overview.total_bytes))),
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_xs().text_color(muted).child(t::aurora::storage_total()))
+                            .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(format_size(overview.total_bytes))),
+                    )
+                    .when(busy, |row| row.child(Spinner::new().small()))
+                    .child(refresh),
             )
-            .when(busy, |row| row.child(Spinner::new().small()))
-            .child(refresh);
+            .child(usage_bar);
 
         let cache_rows = components::well(cx)
             .flex()
@@ -296,11 +317,11 @@ impl Render for StorageManagerView {
             v_flex()
                 .gap(SPACE_1)
                 .child(
-                    // The section's total sits in the same column as every other size.
+                    // Align the section heading flush with every other heading, while its total aligns with SIZE_COLUMN.
                     h_flex()
                         .gap(SPACE_3)
                         .pt(SPACE_2)
-                        .px(SPACE_2)
+                        .pr(SPACE_2)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(div().flex_1().child(t::aurora::storage_runtimes()))
                         .child(div().w(SIZE_COLUMN).text_right().text_sm().child(format_size(overview.runtimes_bytes)))
@@ -315,13 +336,27 @@ impl Render for StorageManagerView {
                 if idx > 0 {
                     inst_box = inst_box.child(components::groove());
                 }
-                let breakdown = format!(
-                    "Mods {} · Worlds {} · Backups {} · Logs {}",
-                    format_size(inst.mods_bytes),
-                    format_size(inst.saves_bytes),
-                    format_size(inst.backups_bytes),
-                    format_size(inst.logs_bytes),
-                );
+                let accounted = inst.mods_bytes.saturating_add(inst.saves_bytes).saturating_add(inst.backups_bytes).saturating_add(inst.logs_bytes);
+                let other_bytes = inst.total_bytes.saturating_sub(accounted);
+                let breakdown = if other_bytes > 0 {
+                    format!(
+                        "Mods {} · Worlds {} · Backups {} · Logs {} · {} {}",
+                        format_size(inst.mods_bytes),
+                        format_size(inst.saves_bytes),
+                        format_size(inst.backups_bytes),
+                        format_size(inst.logs_bytes),
+                        t::aurora::storage_other(),
+                        format_size(other_bytes),
+                    )
+                } else {
+                    format!(
+                        "Mods {} · Worlds {} · Backups {} · Logs {}",
+                        format_size(inst.mods_bytes),
+                        format_size(inst.saves_bytes),
+                        format_size(inst.backups_bytes),
+                        format_size(inst.logs_bytes),
+                    )
+                };
                 inst_box = inst_box.child(
                     v_flex()
                         .gap(SPACE_1)

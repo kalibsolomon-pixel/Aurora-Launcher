@@ -31,6 +31,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         title: t::aurora::custom_color,
                         description: t::aurora::custom_color_desc,
                         widget: SettingItemWidget::Any(Rc::new(custom_color_input)),
+                        align_top: true,
                         ..Default::default()
                     },
                     SettingItem {
@@ -162,6 +163,7 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
             div()
                 .id(*name)
                 .flex_none()
+                .p(px(2.0))
                 .border_2()
                 .border_color(if selected { selected_frame } else { gpui::transparent_black() })
                 .cursor_pointer()
@@ -176,7 +178,7 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
 fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
     use crate::aurora_ui::{
         theme::parse_theme_color,
-        tokens::{CONTROL_LG, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2, SPACE_3},
+        tokens::{FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2, SPACE_3},
     };
 
     let current = current_theme_color(cx);
@@ -309,7 +311,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     h_flex()
         .w(SLIDER_FIELD_WIDTH + FIELD_SM)
         .max_w_full()
-        .items_stretch()
+        .items_start()
         .gap(SPACE_3)
         .child(
             v_flex()
@@ -320,8 +322,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                     div()
                         .relative()
                         .w_full()
-                        .flex_1()
-                        .min_h(CONTROL_LG)
+                        .h(rems(4.5))
                         .bg(preview_color)
                         .child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, crate::aurora_ui::tokens::BEVEL_SM)),
                 )

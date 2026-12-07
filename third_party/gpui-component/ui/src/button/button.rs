@@ -1209,7 +1209,10 @@ impl ButtonVariant {
             | Self::Custom(_) => neutral.clone(),
             Self::Secondary => cx.theme().tokens.button_secondary.background.opacity(1.5),
         };
-        let fg = cx.theme().muted_foreground.opacity(0.6);
+        let fg = match self {
+            Self::Ghost | Self::Link | Self::Text => cx.theme().muted_foreground.opacity(0.32),
+            _ => cx.theme().muted_foreground.opacity(0.8),
+        };
         let (bg, border) = if outline {
             (
                 self.outline_background(ButtonStyleState::Normal, cx)
@@ -1218,8 +1221,8 @@ impl ButtonVariant {
             )
         } else if let Self::Default = self {
             (
-                cx.theme().input_background().opacity(0.5).into(),
-                cx.theme().input.opacity(0.5),
+                cx.theme().tokens.button_secondary.background.opacity(0.75).into(),
+                cx.theme().input.opacity(0.6),
             )
         } else {
             let border = match self {

@@ -491,8 +491,34 @@ impl SyncingPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let mut tiles: Vec<AnyElement> = KNOWN
+        let minecraft_paths = [
+            "saves",
+            "options.txt",
+            "servers.dat",
+            "resourcepacks",
+            "shaderpacks",
+            "screenshots",
+            "downloads",
+            "hotbar.nbt",
+            "command_history.txt",
+        ];
+        let mut minecraft_tiles: Vec<AnyElement> = minecraft_paths
             .iter()
+            .filter_map(|path| KNOWN.iter().find(|k| k.path == *path))
+            .map(|known| {
+                self.target_tile(
+                    group,
+                    known.path.into(),
+                    known.is_file,
+                    (known.label)().into(),
+                    known.icon.clone(),
+                    cx,
+                )
+            })
+            .collect();
+        let mut mod_tiles: Vec<AnyElement> = KNOWN
+            .iter()
+            .filter(|known| !minecraft_paths.contains(&known.path))
             .map(|known| {
                 self.target_tile(
                     group,
@@ -511,9 +537,10 @@ impl SyncingPage {
                 } else {
                     PandoraIcon::Folder
                 };
-                tiles.push(self.target_tile(group, path.clone(), state.is_file, path.to_string().into(), icon, cx));
+                mod_tiles.push(self.target_tile(group, path.clone(), state.is_file, path.to_string().into(), icon, cx));
             }
         }
+        let _ = &mut minecraft_tiles;
 
         let input = self
             .custom_inputs
@@ -572,7 +599,19 @@ impl SyncingPage {
                     cx,
                 ))
             })
-            .child(div().grid().grid_cols(3).gap(SPACE_2).children(tiles))
+            .child(
+                v_flex()
+                    .gap(SPACE_2)
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(t::aurora::sync_section_minecraft()))
+                    .child(div().grid().grid_cols(3).gap(SPACE_2).children(minecraft_tiles)),
+            )
+            .child(
+                v_flex()
+                    .pt(SPACE_2)
+                    .gap(SPACE_2)
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(t::aurora::sync_section_mods()))
+                    .child(div().grid().grid_cols(3).gap(SPACE_2).children(mod_tiles)),
+            )
             .child(
                 h_flex()
                     .pt(SPACE_1)
