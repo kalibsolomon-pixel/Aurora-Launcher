@@ -41,6 +41,8 @@ use crate::{
 
 /// Rows the Quick play card shows.
 const QUICK_PLAY_ROWS: usize = 6;
+/// Instances the Instances card shows, most recently played first.
+const INSTANCE_TILES: usize = 6;
 
 pub struct HomePage {
     data: DataEntities,
@@ -103,6 +105,11 @@ pub fn home_instance(data: &DataEntities, cx: &App) -> Option<InstanceID> {
         .map(|entry| entry.id)
 }
 
+/// Links on a card header: the theme color, lifted so it reads on a dark card.
+fn lifted_link(cx: &App) -> Hsla {
+    crate::aurora_ui::theme::lifted(crate::aurora_ui::theme::lifted(cx.theme().primary))
+}
+
 impl Page for HomePage {
     fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
@@ -159,6 +166,7 @@ impl Render for HomePage {
                     )
                     .child(self.quick_play(&instances, cx)),
             )
+            .child(self.instances_card(&instances, cx))
             .into_any_element()
     }
 }
@@ -250,6 +258,73 @@ impl HomePage {
             .child(crate::ui::instance_icon(home, ICON_FEATURE, cx))
             .child(v_flex().flex_1().min_w_0().gap(SPACE_2).child(open).child(instance_chips(home, cx)))
             .child(h_flex().child(status_actions(home, &self.data, cx)).child(switcher))
+    }
+
+    /// The most recently played instances as tiles: art, name, version and time played. A tile opens its instance.
+    fn instances_card(&self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.secondary);
+        let tiles: Vec<AnyElement> = instances
+            .iter()
+            .take(INSTANCE_TILES)
+            .map(|entry| {
+                let name = entry.name.clone();
+                let played = if entry.playtime.total_secs > 0 {
+                    t::aurora::instance_played(&quick_play::format_playtime(entry.playtime.total_secs)).to_string()
+                } else {
+                    t::aurora::never_played().to_string()
+                };
+                let detail = format!(
+                    "{} \u{b7} {} \u{b7} {played}",
+                    entry.configuration.minecraft_version,
+                    entry.configuration.loader.pretty_name()
+                );
+                components::well(cx)
+                    .id(SharedString::from(format!("home-instance-{name}")))
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_3)
+                    .p(SPACE_2)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .child(crate::ui::instance_icon(entry, ICON_ROW, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                            .child(div().truncate().text_sm().text_color(muted).child(detail)),
+                    )
+                    .on_click(move |_, window, cx| {
+                        root::switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        let all = div()
+            .id("home-all-instances")
+            .text_sm()
+            .text_color(lifted_link(cx))
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .child(t::aurora::show_all_instances())
+            .on_click(|_, window, cx| root::switch_page(PageType::Instances, &[], window, cx));
+
+        components::card(cx)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(SPACE_3)
+            .child(
+                h_flex()
+                    .gap(SPACE_2)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::instances_heading()))
+                    .child(div().text_sm().text_color(muted).child(t::aurora::instance_count(&instances.len().to_string())))
+                    .child(div().flex_1())
+                    .child(all),
+            )
+            .child(div().grid().grid_cols(3).gap(SPACE_2).children(tiles))
     }
 
     fn invalidate_quick_play(&mut self, cx: &mut Context<Self>) {

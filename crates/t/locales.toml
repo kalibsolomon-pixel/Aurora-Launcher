@@ -3715,7 +3715,7 @@ tr = "Uyumlu sürüm bulunamadı"
 hu = "Nem található kompatibilis verzió"
 ru = "Совместимые версии не найдены"
 [instance.content.change_version.installed_manually]
-en = "Installed manually - cannot automatically update"
+en = "Added from a file, so there are no other versions to switch to"
 tr = "Elle yüklendi - otomatik güncellenemez"
 pl = "Zainstalowano ręcznie - brak możliwości automatycznej aktualizacji"
 de = "Manuell installiert – kann nicht automatisch aktualisiert werden"
@@ -5164,7 +5164,7 @@ en = "Aurora Launcher 2.x was found. Choose what to import; your 2.x data is lef
 [aurora.overview]
 en = "Overview"
 [aurora.play]
-en = "PLAY"
+en = "Play"
 [aurora.playtime]
 en = "Playtime"
 [aurora.last_played]
@@ -5832,3 +5832,13 @@ en = "INSTANCE"
 en = "GAME"
 [aurora.settings_column_manage]
 en = "MANAGE"
+[aurora.delete_file]
+en = "Delete"
+[aurora.instances_heading]
+en = "Instances"
+[aurora.instance_count]
+en = "${count: &str} in total"
+[aurora.show_all_instances]
+en = "Show all"
+[aurora.instance_played]
+en = "${time: &str} played"

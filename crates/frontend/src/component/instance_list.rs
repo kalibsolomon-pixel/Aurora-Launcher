@@ -564,8 +564,8 @@ fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) ->
     match item.status {
         InstanceStatus::NotRunning => {
             Button::new(("start_instance", index))
-                .primary()
-                .label(t::instance::start::label())
+                .icon(PandoraIcon::PlayFilled)
+                .label(t::aurora::play())
                 .on_click(
                 move |_, window, cx| {
                     root::start_instance(id, name.clone(), None, &data, window, cx);

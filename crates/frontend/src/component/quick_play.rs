@@ -780,10 +780,12 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
 }
 
 /// The theme-color Play or Join button of a Quick play row.
+/// A row's Play or Join: neutral, with the play mark in the theme color, so the page's one solid accent stays the
+/// main Play button.
 fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
-    action_button(id, ActionKind::Primary, CONTROL_SM, cx)
+    action_button(id, ActionKind::Neutral, CONTROL_SM, cx)
         .text_sm()
-        .child(PandoraIcon::PlayFilled)
+        .child(div().text_color(cx.theme().primary).child(PandoraIcon::PlayFilled))
         .child(label)
 }
 

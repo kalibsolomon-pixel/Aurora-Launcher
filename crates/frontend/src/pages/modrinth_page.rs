@@ -711,9 +711,10 @@ impl PrimaryAction {
 
     pub fn button_variant(&self) -> ButtonVariant {
         match self {
-            PrimaryAction::Install => ButtonVariant::Primary,
-            PrimaryAction::Reinstall => ButtonVariant::Primary,
-            PrimaryAction::InstallLatest => ButtonVariant::Primary,
+            // Every result has one: neutral, so the list isn't a column of accent buttons.
+            PrimaryAction::Install => ButtonVariant::Secondary,
+            PrimaryAction::Reinstall => ButtonVariant::Secondary,
+            PrimaryAction::InstallLatest => ButtonVariant::Secondary,
             PrimaryAction::CheckForUpdates => ButtonVariant::Warning,
             PrimaryAction::ErrorCheckingForUpdates => ButtonVariant::Danger,
             PrimaryAction::UpToDate => ButtonVariant::Secondary,

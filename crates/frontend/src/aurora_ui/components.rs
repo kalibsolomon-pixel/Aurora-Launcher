@@ -138,11 +138,16 @@ pub fn tab_strip(cx: &App) -> Div {
     well(cx).flex().flex_row().flex_none().items_center().gap(SPACE_1).p(SPACE_1)
 }
 
-/// One tab in a `tab_strip`: raised in the theme color when selected, muted text otherwise.
+/// One tab in a `tab_strip`: raised with its label in the theme color when selected, muted text otherwise. Solid
+/// theme color is kept for a page's main action.
 pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let base = if selected {
-        accent_face(cx).relative().child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+        raised_face(cx)
+            .relative()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(lifted(lifted(theme.primary)))
+            .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
     } else {
         let hover = theme.foreground;
         div().relative().text_color(theme.muted_foreground).hover(move |style| style.text_color(hover))
@@ -180,11 +185,17 @@ pub fn page_tab_bar(cx: &App) -> Div {
     well(cx).flex().flex_row().flex_none().items_center().w_full().h(CONTROL_LG).gap(SPACE_1).p(SPACE_1)
 }
 
-/// One tab in a `page_tab_bar`: raised in the theme color when selected, a raised hover otherwise.
+/// One tab in a `page_tab_bar`: raised, bright and underlined in the theme color when selected, a raised hover
+/// otherwise.
 pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let base = if selected {
-        accent_face(cx).relative().font_weight(FontWeight::SEMIBOLD).child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+        raised_face(cx)
+            .relative()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.foreground)
+            .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+            .child(div().absolute().bottom_0().left_0().right_0().h(GROOVE).bg(theme.primary))
     } else {
         let (hover_face, hover_text) = (theme.secondary, theme.foreground);
         div()
