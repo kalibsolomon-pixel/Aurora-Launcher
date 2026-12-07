@@ -253,6 +253,40 @@ impl SkinsPage {
             false
         }
     }
+
+    fn prompt_add_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t::skins::select_skin().into()),
+        });
+
+        let entity = cx.entity();
+        self.add_from_file_task = window.spawn(cx, async move |cx| {
+            let Ok(result) = receiver.await else {
+                return;
+            };
+            _ = cx.update_window_entity(&entity, move |this, window, cx| match result {
+                Ok(Some(paths)) => {
+                    for path in paths {
+                        this.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
+                            source: UrlOrFile::File { path },
+                        });
+                    }
+                },
+                Ok(None) => {},
+                Err(error) => {
+                    let error = format!("{}", error);
+                    let notification = Notification::new()
+                        .autohide(false)
+                        .with_type(NotificationType::Error)
+                        .title(error);
+                    window.push_notification(notification, cx);
+                },
+            });
+        });
+    }
 }
 
 impl Page for SkinsPage {
@@ -598,48 +632,14 @@ impl Render for SkinsPage {
                 .gap(SPACE_2)
                 .mb(SPACE_3)
                 .child(Button::new("add-file")
+                    .primary()
                     .label(t::skins::add_from_file())
                     .icon(PandoraIcon::File)
                     .small()
                     .compact()
-                    .on_click({
-                        cx.listener(move |page, _, window, cx| {
-                            let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                files: true,
-                                directories: false,
-                                multiple: true,
-                                prompt: Some(t::skins::select_skin().into())
-                            });
-
-                            let entity = cx.entity();
-                            let add_from_file_task = window.spawn(cx, async move |cx| {
-                                let Ok(result) = receiver.await else {
-                                    return;
-                                };
-                                _ = cx.update_window_entity(&entity, move |this, window, cx| {
-                                    match result {
-                                        Ok(Some(paths)) => {
-                                            for path in paths {
-                                                this.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
-                                                    source: UrlOrFile::File { path }
-                                                });
-                                            }
-                                        },
-                                        Ok(None) => {},
-                                        Err(error) => {
-                                            let error = format!("{}", error);
-                                            let notification = Notification::new()
-                                                .autohide(false)
-                                                .with_type(NotificationType::Error)
-                                                .title(error);
-                                            window.push_notification(notification, cx);
-                                        },
-                                    }
-                                });
-                            });
-                            page.add_from_file_task = add_from_file_task;
-                        })
-                    }))
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.prompt_add_from_file(window, cx);
+                    })))
                 .child(Popover::new("copy-skin-popover")
                     .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::User).small().compact())
                     .gap_2()
@@ -875,16 +875,26 @@ impl Render for SkinsPage {
                             page.select_skin(skin.clone(), variant, cx);
                         })
                     })
-            })))
-            .when(skin_count <= 6, |this| {
-                this.child(
-                    div()
-                        .mt(SPACE_3)
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t::aurora::skins_drop_hint()),
-                )
-            });
+            }))
+            .child(
+                crate::aurora_ui::components::well(cx)
+                    .id("drop-add-skin")
+                    .size(SKIN_TILE)
+                    .p(SPACE_3)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(SPACE_2)
+                    .cursor_pointer()
+                    .text_color(cx.theme().muted_foreground)
+                    .hover(|style| style.bg(secondary_hover).text_color(cx.theme().foreground))
+                    .child(Icon::new(PandoraIcon::Plus).size_6())
+                    .child(div().text_xs().text_center().child(t::aurora::skins_drop_tile()))
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.prompt_add_from_file(window, cx);
+                    })),
+            ));
 
         // The preview and the library each sit on a raised card.
         h_flex().size_full().p(SPACE_3)

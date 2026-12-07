@@ -66,8 +66,8 @@ impl InstanceQuickplaySubpage {
         let servers = entry.servers.clone();
         let content: Vec<_> = entry.content.values().cloned().collect();
 
-        let world_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
-        let server_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
+        let world_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::search_worlds()).clean_on_escape());
+        let server_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::search_servers()).clean_on_escape());
         let on_search = |_: &mut Self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>| {
             if let InputEvent::Change = event {
                 cx.notify();

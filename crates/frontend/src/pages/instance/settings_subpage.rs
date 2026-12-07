@@ -871,6 +871,7 @@ impl InstanceSettingsSubpage {
                     .flex_wrap()
                     .child(
                         Button::new("add_aurora_client")
+                            .min_w(rems(11.5))
                             .small()
                             .icon(PandoraIcon::Plus)
                             .label(t::aurora::add_client())
@@ -948,6 +949,7 @@ impl InstanceSettingsSubpage {
                         .flex_wrap()
                         .child(
                             Button::new("add_ephemera")
+                                .min_w(rems(11.5))
                                 .small()
                                 .icon(PandoraIcon::Plus)
                                 .label(t::aurora::add_ephemera())
@@ -1493,7 +1495,7 @@ impl Render for InstanceSettingsSubpage {
             .grid()
             .grid_cols(2)
             .gap_x(SPACE_6)
-            .gap_y(SPACE_4)
+            .gap_y(SPACE_3)
             .w_full()
             .child(self.render_performance(cx))
             .child(v_flex()
@@ -1682,7 +1684,7 @@ impl Render for InstanceSettingsSubpage {
             .grid()
             .grid_cols(2)
             .gap_x(SPACE_6)
-            .gap_y(SPACE_4)
+            .gap_y(SPACE_3)
             .w_full()
             .child(crate::labelled(
                 t::instance::folder(),

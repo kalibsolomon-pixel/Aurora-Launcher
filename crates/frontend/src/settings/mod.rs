@@ -383,7 +383,9 @@ impl SettingsRoot {
         let selected_group = self.settings.selected_group;
 
         let entity = cx.entity();
-        list(self.group_list_state.clone(), move |mut group_ix, window, cx| {
+        list(self.group_list_state.clone(), move |list_ix, window, cx| {
+            let is_last_group = list_ix + 1 == group_count;
+            let mut group_ix = list_ix;
             cx.update_entity(&entity, |root, cx| {
                 if let Some(searched) = &page.searched_groups {
                     group_ix = searched[group_ix];
@@ -508,7 +510,7 @@ impl SettingsRoot {
                         .gap(SPACE_4)
                         .w_full()
                         .py(SPACE_2)
-                        .when(inactive, |row| row.opacity(0.7))
+                        .when(inactive, |row| row.opacity(0.78))
                         // Settings that depend on a switch sit indented under it (two steps for nested dependencies).
                         .when(indent_level > 0, |row| row.pl(crate::aurora_ui::tokens::SPACE_6 * indent_level as f32))
                         .child(v_flex()
@@ -539,12 +541,14 @@ impl SettingsRoot {
                     })
                     .children(rows);
 
+                let bottom_pad = if is_last_group { crate::aurora_ui::tokens::SPACE_6 } else { SPACE_2 };
                 if let Some(title) = group.title {
                     v_flex()
-                        .size_full()
+                        .w_full()
+                        .max_w(rems(58.0))
                         .px_3()
                         .pt(SPACE_3)
-                        .pb_1p5()
+                        .pb(bottom_pad)
                         .gap(SPACE_2)
                         // Headings lead their card: brighter and heavier than the rows inside it.
                         .child(div()
@@ -556,9 +560,11 @@ impl SettingsRoot {
                         .into_any_element()
                 } else {
                     v_flex()
-                        .size_full()
-                        .p_3()
-                        .pb_1p5()
+                        .w_full()
+                        .max_w(rems(58.0))
+                        .px_3()
+                        .pt_3()
+                        .pb(bottom_pad)
                         .child(items)
                         .into_any_element()
                 }

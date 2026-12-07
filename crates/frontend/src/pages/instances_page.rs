@@ -152,9 +152,14 @@ impl InstancesPage {
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let search = div()
             .flex_1()
-            .max_w(rems(36.0))
-            .min_w(SEARCH_WIDTH)
-            .child(Input::new(&self.search_input).prefix(PandoraIcon::Search));
+            .min_w_0()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(rems(36.0))
+                    .min_w(SEARCH_WIDTH)
+                    .child(Input::new(&self.search_input).prefix(PandoraIcon::Search)),
+            );
         let create_instance = Button::new("create_instance")
             .primary()
             .icon(PandoraIcon::Plus)
@@ -174,7 +179,6 @@ impl InstancesPage {
             .gap(SPACE_2)
             .items_center()
             .child(search)
-            .child(div().flex_1())
             .child(select_view)
             .child(create_instance)
     }

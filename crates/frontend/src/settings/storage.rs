@@ -17,7 +17,7 @@ use gpui_component::{
 use crate::{
     aurora_ui::{
         components,
-        tokens::{CONTROL_SM, SPACE_1, SPACE_2, SPACE_3},
+        tokens::{CONTROL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_6},
     },
     entity::DataEntities,
     icon::PandoraIcon,
@@ -159,14 +159,31 @@ impl Render for StorageManagerView {
         let cache_bytes = overview.temp_bytes + overview.metadata_cache_bytes + overview.aurora_jar_cache_bytes;
         let cache_share = (cache_bytes as f32 / total).clamp(0.0, 1.0);
         let primary = cx.theme().primary;
+        let success = cx.theme().success;
+        let warning = cx.theme().warning;
         let usage_bar = components::well(cx)
             .flex()
             .w_full()
             .h(SPACE_2)
             .overflow_hidden()
             .when(instances_share > 0.002, |bar| bar.child(div().h_full().w(relative(instances_share)).bg(primary)))
-            .when(shared_share > 0.002, |bar| bar.child(div().h_full().w(relative(shared_share)).bg(cx.theme().success)))
-            .when(cache_share > 0.002, |bar| bar.child(div().h_full().w(relative(cache_share)).bg(cx.theme().warning)));
+            .when(shared_share > 0.002, |bar| bar.child(div().h_full().w(relative(shared_share)).bg(success)))
+            .when(cache_share > 0.002, |bar| bar.child(div().h_full().w(relative(cache_share)).bg(warning)));
+        let legend_item = |color: Hsla, label: &'static str| {
+            h_flex()
+                .gap(SPACE_1)
+                .items_center()
+                .child(div().size(SPACE_2).flex_none().bg(color))
+                .child(label)
+        };
+        let usage_legend = h_flex()
+            .flex_wrap()
+            .gap(SPACE_3)
+            .text_xs()
+            .text_color(muted)
+            .child(legend_item(primary, t::aurora::storage_instances()))
+            .child(legend_item(success, t::aurora::storage_shared_game()))
+            .child(legend_item(warning, t::aurora::storage_legend_caches()));
 
         // Refresh sits cleanly aligned on the header row beside the total figure.
         let header = v_flex()
@@ -186,7 +203,8 @@ impl Render for StorageManagerView {
                     .when(busy, |row| row.child(Spinner::new().small()))
                     .child(refresh),
             )
-            .child(usage_bar);
+            .child(usage_bar)
+            .child(usage_legend);
 
         let cache_rows = components::well(cx)
             .flex()
@@ -194,12 +212,13 @@ impl Render for StorageManagerView {
             .w_full()
             .p(SPACE_2)
             .gap(SPACE_2)
-            .child(stat_row(t::aurora::storage_instances(), overview.instances_bytes, None, muted))
+            .child(stat_row(t::aurora::storage_instances(), Some(primary), overview.instances_bytes, None, muted))
             .child(components::groove())
-            .child(stat_row(t::aurora::storage_shared_game(), overview.shared_game_bytes, None, muted))
+            .child(stat_row(t::aurora::storage_shared_game(), Some(success), overview.shared_game_bytes, None, muted))
             .child(components::groove())
             .child(stat_row(
                 t::aurora::storage_temp(),
+                Some(warning),
                 overview.temp_bytes,
                 Some(
                     Button::new("prune-temp")
@@ -225,6 +244,7 @@ impl Render for StorageManagerView {
             .child(components::groove())
             .child(stat_row(
                 t::aurora::storage_metadata_cache(),
+                Some(warning),
                 overview.metadata_cache_bytes,
                 Some(
                     Button::new("prune-metadata")
@@ -250,6 +270,7 @@ impl Render for StorageManagerView {
             .child(components::groove())
             .child(stat_row(
                 t::aurora::storage_aurora_cache(),
+                Some(warning),
                 overview.aurora_jar_cache_bytes,
                 Some(
                     Button::new("prune-aurora-cache")
@@ -313,19 +334,17 @@ impl Render for StorageManagerView {
             }
         }
 
-        let mut root = v_flex().w_full().gap(SPACE_3).child(header).child(cache_rows).child(
+        let mut root = v_flex().w_full().pb(SPACE_6).gap(SPACE_3).child(header).child(cache_rows).child(
             v_flex()
                 .gap(SPACE_1)
                 .child(
-                    // Align the section heading flush with every other heading, while its total aligns with SIZE_COLUMN.
                     h_flex()
                         .gap(SPACE_3)
                         .pt(SPACE_2)
                         .pr(SPACE_2)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(div().flex_1().child(t::aurora::storage_runtimes()))
-                        .child(div().w(SIZE_COLUMN).text_right().text_sm().child(format_size(overview.runtimes_bytes)))
-                        .child(div().w(ACTION_COLUMN).flex_none()),
+                        .child(div().w(SIZE_COLUMN).text_right().text_sm().child(format_size(overview.runtimes_bytes))),
                 )
                 .child(runtimes_box),
         );
@@ -379,8 +398,7 @@ impl Render for StorageManagerView {
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(format_size(inst.total_bytes)),
-                                )
-                                .child(div().w(ACTION_COLUMN).flex_none()),
+                                ),
                         )
                         .child(div().text_xs().text_color(muted).child(breakdown)),
                 );
@@ -407,13 +425,21 @@ const SIZE_COLUMN: Rems = rems(6.0);
 /// Width of the action column; rows without an action keep the space.
 const ACTION_COLUMN: Rems = rems(7.5);
 
-fn stat_row(label: &'static str, bytes: u64, action: Option<AnyElement>, muted: Hsla) -> AnyElement {
+fn stat_row(label: &'static str, swatch: Option<Hsla>, bytes: u64, action: Option<AnyElement>, muted: Hsla) -> AnyElement {
     h_flex()
         .w_full()
         .min_h(CONTROL_SM)
         .gap(SPACE_3)
         .items_center()
-        .child(div().flex_1().text_sm().child(label))
+        .child(
+            h_flex()
+                .flex_1()
+                .gap(SPACE_2)
+                .items_center()
+                .text_sm()
+                .when_some(swatch, |row, color| row.child(div().size(SPACE_2).flex_none().bg(color)))
+                .child(label),
+        )
         .child(div().w(SIZE_COLUMN).text_right().text_sm().text_color(muted).child(format_size(bytes)))
         .child(h_flex().w(ACTION_COLUMN).flex_none().justify_end().children(action))
         .into_any_element()

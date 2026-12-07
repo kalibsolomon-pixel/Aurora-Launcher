@@ -8,7 +8,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}
+    ActiveTheme as _, Disableable, IndexPath, Selectable, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -876,7 +876,8 @@ impl Render for InstanceContentSubpage {
                 let mut btn = Button::new("enabled_first")
                     .small()
                     .compact()
-                    .when(sort_enabled_first, |button| button.icon(PandoraIcon::Check))
+                    .selected(sort_enabled_first)
+                    .icon(if sort_enabled_first { PandoraIcon::Check } else { PandoraIcon::ArrowUp })
                     .label(t::instance::content::enabled_first())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let config = InterfaceConfig::get_mut(cx);
@@ -946,7 +947,11 @@ impl Render for InstanceContentSubpage {
                 .min_h_0()
                 .w_full()
                 .bg(cx.theme().tab_bar)
-                .child(List::new(&self.content_list).search_placeholder(t::common::search()).boxed_search())
+                .child(List::new(&self.content_list).search_placeholder(match self.content_type {
+                    ContentType::Mods => t::aurora::search_mods(),
+                    ContentType::ResourcePacks => t::aurora::search_resource_packs(),
+                    ContentType::Shaders => t::aurora::search_shaders(),
+                }).boxed_search())
                 .child(filter_bar_controls)
                 .child(bevel::overlay(bevel::Bevel::Inset, BEVEL_SM))
                 .on_click({

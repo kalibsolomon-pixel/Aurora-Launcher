@@ -410,6 +410,7 @@ impl InstanceList {
             .child(h_flex().absolute().right(SPACE_3).top(SPACE_3).gap(SPACE_1).child(pin_button).child(menu))
             .child(h_flex()
                 .w_full()
+                .items_start()
                 .gap(SPACE_3)
                 .child(icon)
                 .child(v_flex()
@@ -576,6 +577,7 @@ fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) ->
     match item.status {
         InstanceStatus::NotRunning => {
             Button::new(("start_instance", index))
+                .primary()
                 .icon(PandoraIcon::PlayFilled)
                 .label(t::aurora::play())
                 .on_click(

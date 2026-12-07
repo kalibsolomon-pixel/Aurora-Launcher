@@ -708,6 +708,10 @@ impl RenderOnce for Button {
         // `Ghost`, `Link` and `Text` are transparent, so an alpha on their
         // background changes nothing.
         .when(loading && !disabled, |this| this.opacity(0.8))
+        .when(
+            disabled && matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text),
+            |this| this.opacity(0.28),
+        )
         .when(!disabled, |this| {
             this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if loading {

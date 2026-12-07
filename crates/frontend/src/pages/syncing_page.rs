@@ -346,7 +346,7 @@ impl SyncingPage {
             .child(div().flex_1())
             .child(join_new)
             .child(rename)
-            .child(delete);
+            .child(div().ml(SPACE_2).child(delete));
 
         if !expanded {
             // Closed: who is in the group and what it shares, in one line.
@@ -602,14 +602,14 @@ impl SyncingPage {
             .child(
                 v_flex()
                     .gap(SPACE_2)
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(t::aurora::sync_section_minecraft()))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground.opacity(0.85)).child(t::aurora::sync_section_minecraft()))
                     .child(div().grid().grid_cols(3).gap(SPACE_2).children(minecraft_tiles)),
             )
             .child(
                 v_flex()
                     .pt(SPACE_2)
                     .gap(SPACE_2)
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(t::aurora::sync_section_mods()))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground.opacity(0.85)).child(t::aurora::sync_section_mods()))
                     .child(div().grid().grid_cols(3).gap(SPACE_2).children(mod_tiles)),
             )
             .child(
@@ -765,6 +765,7 @@ impl Render for SyncingPage {
         let content = v_flex()
             .w_full()
             .p(SPACE_3)
+            .pb(SPACE_6)
             .gap(SPACE_3)
             .child(header)
             .children(cards)

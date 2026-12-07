@@ -310,15 +310,17 @@ impl RenderOnce for Slider {
                             })
                             .corner_radii(radius)
                             .when_some(self.track.clone(), |this, segments| {
-                                this.child(
-                                    h_flex().absolute().size_full().children(segments.into_iter().map(|(from, to)| {
-                                        div().flex_1().h_full().bg(linear_gradient(
-                                            90.,
-                                            linear_color_stop(from, 0.),
-                                            linear_color_stop(to, 1.),
-                                        ))
-                                    })),
-                                )
+                                this.border_1()
+                                    .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.16))
+                                    .child(
+                                        h_flex().absolute().size_full().children(segments.into_iter().map(|(from, to)| {
+                                            div().flex_1().h_full().bg(linear_gradient(
+                                                90.,
+                                                linear_color_stop(from, 0.),
+                                                linear_color_stop(to, 1.),
+                                            ))
+                                        })),
+                                    )
                             })
                             .when(self.track.is_none(), |this| this.child(
                                 div()

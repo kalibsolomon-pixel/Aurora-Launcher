@@ -876,6 +876,7 @@ impl Render for LauncherUI {
             .child(aurora_mark(cx))
             .when(!iconized_sidebar, |this| this.child(t::common::app_name()));
         let footer_buttons = h_flex()
+            .gap(crate::aurora_ui::tokens::SPACE_1)
             .when(iconized_sidebar, |this| this.flex_col())
             .child(settings_button)
             .child(bug_report_button)

@@ -367,18 +367,18 @@ impl Render for InstanceLogsSubpage {
         }
 
         header = header
-            .child(
-                Button::new("diagnose_crash")
-                    .label(t::aurora::crash_diagnose_button())
-                    .compact()
-                    .small()
-                    .disabled(self.no_available_logs)
-                    .when(self.no_available_logs, |button| button.tooltip(t::aurora::diagnose_unavailable()))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let selected = this.last_selected_path.clone();
-                        this.diagnose_log(selected, true, window, cx);
-                    })),
-            )
+            .when(!self.no_available_logs, |header| {
+                header.child(
+                    Button::new("diagnose_crash")
+                        .label(t::aurora::crash_diagnose_button())
+                        .compact()
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let selected = this.last_selected_path.clone();
+                            this.diagnose_log(selected, true, window, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("open_logs_folder")
                     .icon(PandoraIcon::FolderOpen)

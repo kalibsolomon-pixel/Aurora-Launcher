@@ -350,7 +350,7 @@ impl Render for PlayerModelWidget {
                     .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::skins::player_model::yaw(yaw as i32))
                         .child(Button::new("play-yaw").compact().small()
-                            .icon(PandoraIcon::pause_play(self.animating_yaw))
+                            .icon(if self.animating_yaw { PandoraIcon::Pause } else { PandoraIcon::PlayFilled })
                             .label(if self.animating_yaw { t::aurora::skins_stop() } else { t::aurora::skins_view_spin() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_yaw = !widget.animating_yaw;
@@ -363,7 +363,7 @@ impl Render for PlayerModelWidget {
                     .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::skins::player_model::pitch(pitch as i32))
                         .child(Button::new("play-pitch").compact().small()
-                            .icon(PandoraIcon::pause_play(self.animating_pitch))
+                            .icon(if self.animating_pitch { PandoraIcon::Pause } else { PandoraIcon::PlayFilled })
                             .label(if self.animating_pitch { t::aurora::skins_stop() } else { t::aurora::skins_view_tilt() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_pitch = !widget.animating_pitch;
@@ -376,7 +376,7 @@ impl Render for PlayerModelWidget {
                     .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::aurora::skins_animation_pct(anim_pct))
                         .child(Button::new("play-anim").compact().small()
-                            .icon(PandoraIcon::pause_play(self.animating_animation))
+                            .icon(if self.animating_animation { PandoraIcon::Pause } else { PandoraIcon::PlayFilled })
                             .label(if self.animating_animation { t::aurora::skins_stop() } else { t::aurora::skins_view_walk() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_animation = !widget.animating_animation;

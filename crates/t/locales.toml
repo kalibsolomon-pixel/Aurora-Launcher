@@ -5928,12 +5928,14 @@ en = "Animation: ${pct: i32}%"
 en = "Stop"
 [aurora.skins_drop_hint]
 en = "Drop a .png skin file here or click Add from file"
+[aurora.skins_drop_tile]
+en = "Drop .png or click to add"
 [aurora.skins_sort_label]
 en = "Sort"
 [aurora.skins_view_2d]
-en = "2D"
+en = "Flat view"
 [aurora.skins_view_3d]
-en = "3D"
+en = "3D view"
 [aurora.skins_folder_short]
 en = "Folder"
 [aurora.logs_open_logs_folder]
@@ -5950,5 +5952,17 @@ en = "Settings"
 en = "Not installed"
 [aurora.storage_other]
 en = "Other"
+[aurora.storage_legend_caches]
+en = "Caches"
 [aurora.discover_choose_instance]
 en = "Install…"
+[aurora.search_mods]
+en = "Search mods…"
+[aurora.search_resource_packs]
+en = "Search resource packs…"
+[aurora.search_shaders]
+en = "Search shaders…"
+[aurora.search_worlds]
+en = "Search worlds…"
+[aurora.search_servers]
+en = "Search servers…"

@@ -4,7 +4,7 @@ use bridge::{install::{ContentDownload, ContentInstall, ContentInstallFile, Inst
 use enumset::EnumSet;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Selectable, WindowExt, button::{Button, ButtonGroup, ButtonVariant, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState}, notification::NotificationType, scroll::{ScrollableElement, Scrollbar}, skeleton::Skeleton, v_flex
+    ActiveTheme, Icon, Selectable, Sizable, WindowExt, button::{Button, ButtonGroup, ButtonVariant, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState}, notification::NotificationType, scroll::{ScrollableElement, Scrollbar}, skeleton::Skeleton, v_flex
 };
 use rustc_hash::FxHashMap;
 use schema::{content::{ContentInstallReason, ContentSource}, loader::Loader, modrinth::{
@@ -588,14 +588,9 @@ impl ModrinthSearchPage {
                 };
 
                 let primary_action = self.get_primary_action(&hit.project_id, cx);
-                let action_label = if self.install_for.is_none() && matches!(primary_action, PrimaryAction::Install) {
-                    SharedString::from(t::aurora::discover_choose_instance())
-                } else {
-                    primary_action.text()
-                };
 
                 let install_button = Button::new(("install", index))
-                    .label(action_label)
+                    .label(primary_action.text())
                     .icon(primary_action.icon())
                     .with_variant(primary_action.button_variant())
                     .on_click({
@@ -666,6 +661,7 @@ impl ModrinthSearchPage {
                             )
                             .child(
                                 h_flex()
+                                    .pt(SPACE_1)
                                     .text_decoration_0()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
@@ -923,39 +919,22 @@ impl Render for ModrinthSearchPage {
         let config = InterfaceConfig::get(cx);
         let filter_project_type = config.modrinth_page_project_type;
 
-        // Loader filters toggle like tabs: a selected loader is raised with bright text.
+        // Loader filters render as tactile bevelled toggle buttons so selected vs unselected state is unmistakable.
         let loader_button_group = if filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack {
-            let mut loaders = v_flex().gap(SPACE_1);
+            let mut loaders = h_flex().w_full().flex_wrap().gap(SPACE_1);
             for (id, label, loader) in [
                 ("loader-fabric", t::modrinth::category::fabric(), Loader::Fabric),
                 ("loader-forge", t::modrinth::category::forge(), Loader::Forge),
                 ("loader-neoforge", t::modrinth::category::neoforge(), Loader::NeoForge),
             ] {
                 let selected = self.filter_loaders.contains(loader);
-                let (primary, hover) = (cx.theme().primary, cx.theme().secondary);
-                let check = components::well(cx)
-                    .flex_none()
-                    .size(rems(1.0))
-                    .border_1()
-                    .border_color(cx.theme().muted_foreground.opacity(0.6))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(selected, |this| this.child(Icon::new(PandoraIcon::Check).size_3().text_color(primary)));
-                loaders = loaders.child(
-                    h_flex()
-                        .id(id)
-                        .w_full()
-                        .gap(SPACE_2)
-                        .px(SPACE_1)
-                        .py(SPACE_1)
-                        .text_sm()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(hover))
-                        .when(!selected, |this| this.text_color(cx.theme().muted_foreground))
-                        .child(check)
-                        .child(label)
-                        .on_click(cx.listener(move |page, _, window, cx| {
+                let mut button = Button::new(id)
+                    .small()
+                    .compact()
+                    .selected(selected)
+                    .when(selected, |this| this.icon(PandoraIcon::Check))
+                    .label(label)
+                    .on_click(cx.listener(move |page, _, window, cx| {
                         let mut loaders = page.filter_loaders;
                         if loaders.contains(loader) {
                             loaders.remove(loader);
@@ -963,8 +942,11 @@ impl Render for ModrinthSearchPage {
                             loaders.insert(loader);
                         }
                         page.set_filter_loaders(loaders, window, cx);
-                    })),
-                );
+                    }));
+                if selected {
+                    button = button.primary();
+                }
+                loaders = loaders.child(button);
             }
             Some(loaders)
         } else {
