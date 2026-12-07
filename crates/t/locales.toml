@@ -5310,7 +5310,7 @@ en = "New group"
 [aurora.sync_title]
 en = "Sync groups"
 [aurora.sync_intro]
-en = "Instances in a group share the folders and files you switch on. Shared folders stay in one place, so a world or a screenshot shows up in every instance of the group; shared files are copied from whichever instance changed them last when an instance starts. Turning a folder on merges what each instance already had, keeping both copies when names clash, and an instance that stops sharing keeps its own copy."
+en = "Instances in a group share the folders and files you switch on: a world or a screenshot shows up in every instance of the group. Switching a folder on merges what each instance had; an instance that leaves keeps its own copy."
 [aurora.sync_new_join_chip]
 en = "New instances join"
 [aurora.sync_rename]

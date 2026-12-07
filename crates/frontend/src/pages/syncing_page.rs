@@ -282,9 +282,6 @@ impl SyncingPage {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(group.name.to_string())),
                 )
-                .when(group.join_new, |this| {
-                    this.child(components::chip(t::aurora::sync_new_join_chip(), true, cx))
-                })
                 .when(busy, |this| this.child(Spinner::new().small()))
                 .into_any_element()
         };
@@ -542,7 +539,8 @@ impl SyncingPage {
         let busy_key = format!("{}/{path}", group.id);
         let busy = self.busy.contains(&busy_key);
 
-        let status: Option<(SharedString, bool)> = state.filter(|_| enabled).map(|state| {
+        // A group without members has nothing to report yet.
+        let status: Option<(SharedString, bool)> = state.filter(|_| enabled && !group.members.is_empty()).map(|state| {
             let total = group.members.len();
             if state.cannot_sync_count > 0 {
                 let names = state.cannot_sync_instances.join(", ");
