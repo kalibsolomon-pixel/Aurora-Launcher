@@ -1,3 +1,0 @@
-*.py text eol=lf
-*.md text eol=lf
-evidence/* -text whitespace=cr-at-eol

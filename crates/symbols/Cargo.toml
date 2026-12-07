@@ -1,0 +1,9 @@
+[package]
+name = "symbols"
+version.workspace = true
+edition.workspace = true
+description = "Google Material Symbols (Apache-2.0) for Aurora Launcher's instance icons: search and a GPUI painter"
+license = "MIT AND Apache-2.0"
+
+[dependencies]
+gpui.workspace = true

@@ -1,0 +1,495 @@
+//! Downloads release JARs into a cache addressed only by their verified SHA-256.
+//!
+//! A cached file is trusted only after its bytes are hashed again, and a damaged one is replaced only by a complete
+//! verified download. Remote names never choose local paths.
+
+use std::{
+    collections::HashSet,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+
+use crate::{Error, checked_directory, checked_metadata, github::ReleaseAsset, invalid, is_link, mutation_id};
+
+static CACHE_OPERATIONS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[derive(Debug)]
+struct ActiveDownload {
+    target: PathBuf,
+    partial: PathBuf,
+}
+
+impl ActiveDownload {
+    fn new(target: PathBuf, partial: PathBuf) -> Self {
+        CACHE_OPERATIONS.lock().unwrap().extend([target.clone(), partial.clone()]);
+        Self { target, partial }
+    }
+}
+
+impl Drop for ActiveDownload {
+    fn drop(&mut self) {
+        let mut active = CACHE_OPERATIONS.lock().unwrap();
+        for path in [&self.target, &self.partial] {
+            if let Some(index) = active.iter().position(|current| current == path) {
+                active.swap_remove(index);
+            }
+        }
+    }
+}
+
+fn cache_digest(name: &str) -> Option<[u8; 32]> {
+    let mut digest = [0u8; 32];
+    hex::decode_to_slice(name, &mut digest).ok()?;
+    Some(digest)
+}
+
+fn partial_digest(name: &str) -> Option<[u8; 32]> {
+    let (digest, nonce) = name.strip_prefix('.')?.strip_suffix(".part")?.split_once('-')?;
+    let parts: Vec<_> = nonce.split('-').collect();
+    // Older releases used PID-counter, current downloads use PID-time-counter.
+    if !(2..=3).contains(&parts.len()) || !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    cache_digest(digest)
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedJar {
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+    /// The SHA-1 of the same verified bytes, which Pandora's content library uses as its key.
+    pub sha1: [u8; 20],
+    pub size: u64,
+    _active: Arc<ActiveDownload>,
+}
+
+impl PartialEq for VerifiedJar {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.sha256 == other.sha256 && self.sha1 == other.sha1 && self.size == other.size
+    }
+}
+
+impl Eq for VerifiedJar {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub removed_files: usize,
+    pub freed_bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct JarCache {
+    dir: PathBuf,
+}
+
+impl JarCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    /// Removes stale `.part` temp files and old unreferenced cached JARs while preserving anything in `keep_hashes`.
+    ///
+    /// Keeps up to `max_unreferenced_jars` newest unreferenced JARs younger than `max_age`. Never follows symlinks
+    /// and never touches files that do not match the cache naming convention (`<64-hex>.jar` or `.<64-hex>-*.part`).
+    pub fn prune(
+        &self,
+        keep_hashes: &HashSet<[u8; 32]>,
+        max_unreferenced_jars: usize,
+        max_age: Duration,
+    ) -> PruneReport {
+        let mut report = PruneReport::default();
+        let active = CACHE_OPERATIONS.lock().unwrap();
+        if !self.dir.ends_with(Path::new("aurora").join("jars")) || !matches!(checked_directory(&self.dir), Ok(true)) {
+            return report;
+        }
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return report;
+        };
+        let now = SystemTime::now();
+        let stale_part_age = Duration::from_secs(60 * 60);
+        let mut unreferenced: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || is_link(&meta) || active.contains(&path) {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            let len = meta.len();
+
+            if let Some(digest) = partial_digest(name) {
+                if age >= stale_part_age && !keep_hashes.contains(&digest) && std::fs::remove_file(&path).is_ok() {
+                    report.removed_files += 1;
+                    report.freed_bytes += len;
+                }
+                continue;
+            }
+
+            let Some(digest) = name.strip_suffix(".jar").and_then(cache_digest) else {
+                continue;
+            };
+            if keep_hashes.contains(&digest) {
+                continue;
+            }
+            unreferenced.push((path, modified, len));
+        }
+
+        // Newest unreferenced JARs first so we keep the most recent ones up to `max_unreferenced_jars`.
+        unreferenced.sort_by(|a, b| b.1.cmp(&a.1));
+        for (index, (path, modified, len)) in unreferenced.into_iter().enumerate() {
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if index >= max_unreferenced_jars || age >= max_age {
+                if std::fs::remove_file(&path).is_ok() {
+                    report.removed_files += 1;
+                    report.freed_bytes += len;
+                }
+            }
+        }
+
+        report
+    }
+
+    /// Returns the verified JAR for `asset`, downloading it when the cache has no intact copy.
+    pub async fn acquire(&self, client: &reqwest::Client, asset: &ReleaseAsset) -> Result<VerifiedJar, Error> {
+        if !checked_directory(&self.dir)? {
+            std::fs::create_dir_all(&self.dir)?;
+            checked_directory(&self.dir)?;
+        }
+        let digest = hex::encode(asset.sha256);
+        let target = self.dir.join(format!("{digest}.jar"));
+        let partial = self.dir.join(format!(".{digest}-{}.part", mutation_id()));
+        let active = Arc::new(ActiveDownload::new(target.clone(), partial.clone()));
+        let sha1 = if let Some(sha1) = verify_file(&target, asset).await? {
+            sha1
+        } else {
+            let sha1 = download(client, asset, &partial).await?;
+            if let Err(error) = checked_metadata(&target).and_then(|_| std::fs::rename(&partial, &target)) {
+                _ = std::fs::remove_file(&partial);
+                // Another acquisition may have completed the same object first.
+                verify_file(&target, asset).await?.ok_or(error)?
+            } else {
+                sha1
+            }
+        };
+        Ok(VerifiedJar {
+            path: target,
+            sha256: asset.sha256,
+            sha1,
+            size: asset.size,
+            _active: active,
+        })
+    }
+}
+
+/// Hashes an existing cache object. Missing or damaged objects require a verified replacement.
+async fn verify_file(path: &Path, asset: &ReleaseAsset) -> Result<Option<[u8; 20]>, Error> {
+    let path = path.to_owned();
+    let expected = asset.clone();
+    tokio::task::spawn_blocking(move || -> Result<Option<[u8; 20]>, Error> {
+        let Some(meta) = checked_metadata(&path)? else {
+            return Ok(None);
+        };
+        if !meta.is_file() {
+            return Err(invalid("The cached JAR path is not a regular file"));
+        }
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut hashes = Hashes::default();
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hashes.update(&buffer[..read]);
+            if hashes.size > expected.size {
+                break;
+            }
+        }
+        drop(file);
+        match hashes.finish(&expected) {
+            Ok(sha1) => Ok(Some(sha1)),
+            Err(_) => {
+                log::warn!("Replacing a damaged cached {}", expected.file_name);
+                Ok(None)
+            },
+        }
+    })
+    .await
+    .map_err(|_| invalid("Verifying a cached JAR failed"))?
+}
+
+async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path) -> Result<[u8; 20], Error> {
+    check_url(&asset.url)?;
+    let mut response = client
+        .get(&asset.url)
+        .timeout(std::time::Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable(format!("Could not download {}", asset.file_name)))?;
+    check_url(response.url().as_str())?;
+    if !response.status().is_success() {
+        return Err(Error::Unavailable(format!(
+            "Downloading {} failed with HTTP {}",
+            asset.file_name,
+            response.status().as_u16()
+        )));
+    }
+    if response.content_length().is_some_and(|length| length != asset.size) {
+        return Err(invalid(format!("{} does not have its published size", asset.file_name)));
+    }
+
+    let file = std::fs::File::create_new(partial)?;
+    let result = write_verified_download(file, &mut response, asset).await;
+    if result.is_err() {
+        let _ = std::fs::remove_file(partial);
+    }
+    result
+}
+
+async fn write_verified_download(
+    mut file: std::fs::File,
+    response: &mut reqwest::Response,
+    asset: &ReleaseAsset,
+) -> Result<[u8; 20], Error> {
+    let mut hashes = Hashes::default();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| Error::Unavailable(format!("Could not download {}", asset.file_name)))?
+    {
+        hashes.update(&chunk);
+        if hashes.size > asset.size {
+            return Err(invalid(format!("{} is larger than its published size", asset.file_name)));
+        }
+        file.write_all(&chunk)?;
+    }
+    file.sync_all()?;
+    drop(file);
+
+    hashes.finish(asset)
+}
+
+/// Production downloads are HTTPS; cleartext HTTP is accepted only for loopback test servers.
+fn check_url(raw: &str) -> Result<(), Error> {
+    let url = url::Url::parse(raw).map_err(|_| invalid("The download URL is invalid"))?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+    if url.scheme() == "https" || (url.scheme() == "http" && loopback) {
+        Ok(())
+    } else {
+        Err(invalid("Downloads must use HTTPS"))
+    }
+}
+
+#[derive(Default)]
+struct Hashes {
+    sha256: Sha256,
+    sha1: Sha1,
+    size: u64,
+}
+
+impl Hashes {
+    fn update(&mut self, bytes: &[u8]) {
+        self.sha256.update(bytes);
+        self.sha1.update(bytes);
+        self.size += bytes.len() as u64;
+    }
+
+    fn finish(self, expected: &ReleaseAsset) -> Result<[u8; 20], Error> {
+        let sha256: [u8; 32] = self.sha256.finalize().into();
+        if self.size != expected.size || sha256 != expected.sha256 {
+            return Err(invalid(format!("{} does not match GitHub's published SHA-256", expected.file_name)));
+        }
+        Ok(self.sha1.finalize().into())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::{io::BufRead, net::TcpListener, sync::Arc};
+
+    use super::*;
+
+    /// A loopback HTTP server answering `GET <path>` from a fixed route table; returns its base URL.
+    pub(crate) fn serve(routes: Vec<(String, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let routes = Arc::new(routes);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let routes = routes.clone();
+                std::thread::spawn(move || {
+                    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                    let mut request_line = String::new();
+                    reader.read_line(&mut request_line).unwrap();
+                    let path = request_line.split(' ').nth(1).unwrap_or("").to_owned();
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap() <= 2 {
+                            break;
+                        }
+                    }
+                    let body = routes.iter().find(|(route, _)| *route == path).map(|(_, body)| body.clone());
+                    let (status, body) = match body {
+                        Some(body) => ("200 OK", body),
+                        None => ("404 Not Found", Vec::new()),
+                    };
+                    let head =
+                        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    _ = stream.write_all(head.as_bytes());
+                    _ = stream.write_all(&body);
+                });
+            }
+        });
+        base
+    }
+
+    pub(crate) fn asset_for(url: String, bytes: &[u8]) -> ReleaseAsset {
+        ReleaseAsset {
+            file_name: "aurora-3.10.0-mc26.3.jar".into(),
+            minecraft: Some("26.3".into()),
+            url,
+            sha256: Sha256::digest(bytes).into(),
+            size: bytes.len() as u64,
+        }
+    }
+
+    pub(crate) fn temp_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("aurora-crate-test-{}-{name}", mutation_id()))
+    }
+
+    #[tokio::test]
+    async fn downloads_verifies_and_reuses_intact_objects() {
+        let bytes = b"verified jar bytes".to_vec();
+        let base = serve(vec![("/a.jar".into(), bytes.clone())]);
+        let root = temp_dir("download");
+        let dir = root.join("aurora").join("jars");
+        let cache = JarCache::new(&dir);
+        let asset = asset_for(format!("{base}/a.jar"), &bytes);
+        let client = reqwest::Client::new();
+
+        let verified = cache.acquire(&client, &asset).await.unwrap();
+        assert_eq!(std::fs::read(&verified.path).unwrap(), bytes);
+        assert_eq!(verified.sha1, <[u8; 20]>::from(Sha1::digest(&bytes)));
+        assert_eq!(
+            verified.path.file_name().unwrap().to_str().unwrap(),
+            format!("{}.jar", hex::encode(asset.sha256))
+        );
+
+        // A damaged object is discarded and fully reacquired; an intact one is reused.
+        std::fs::write(&verified.path, b"tampered").unwrap();
+        let again = cache.acquire(&client, &asset).await.unwrap();
+        assert_eq!(std::fs::read(&again.path).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(cache.prune(&HashSet::new(), 0, Duration::ZERO).removed_files, 0);
+        drop((verified, again));
+        assert_eq!(cache.prune(&HashSet::new(), 0, Duration::ZERO).removed_files, 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_wrong_bytes_and_leaves_nothing_behind() {
+        let base = serve(vec![("/a.jar".into(), b"unexpected".to_vec())]);
+        let dir = temp_dir("mismatch");
+        let cache = JarCache::new(&dir);
+        let mut asset = asset_for(format!("{base}/a.jar"), b"expected!!");
+        let client = reqwest::Client::new();
+        assert!(cache.acquire(&client, &asset).await.is_err());
+        asset.size = 3;
+        assert!(cache.acquire(&client, &asset).await.is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_https_or_loopback_http() {
+        assert!(check_url("https://github.com/a.jar").is_ok());
+        assert!(check_url("http://127.0.0.1:8080/a.jar").is_ok());
+        assert!(check_url("http://github.com/a.jar").is_err());
+        assert!(check_url("file:///C:/a.jar").is_err());
+    }
+
+    #[test]
+    fn prunes_excess_unreferenced_jars_while_keeping_referenced_and_foreign_files() {
+        let root = temp_dir("prune");
+        let dir = root.join("aurora").join("jars");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = JarCache::new(&dir);
+
+        let keep_hash: [u8; 32] = Sha256::digest(b"keep-me").into();
+        let extra1: [u8; 32] = Sha256::digest(b"extra-1").into();
+        let extra2: [u8; 32] = Sha256::digest(b"extra-2").into();
+        let extra3: [u8; 32] = Sha256::digest(b"extra-3").into();
+
+        let keep_path = dir.join(format!("{}.jar", hex::encode(keep_hash)));
+        let extra1_path = dir.join(format!("{}.jar", hex::encode(extra1)));
+        let extra2_path = dir.join(format!("{}.jar", hex::encode(extra2)));
+        let extra3_path = dir.join(format!("{}.jar", hex::encode(extra3)));
+        let foreign = dir.join("readme.txt");
+        let foreign_part = dir.join(".foreign.part");
+        let active_part = dir.join(format!(".{}-1-0.part", hex::encode(extra1)));
+
+        std::fs::write(&keep_path, b"keep-me").unwrap();
+        std::fs::write(&extra1_path, b"extra-1").unwrap();
+        std::fs::write(&extra2_path, b"extra-2").unwrap();
+        std::fs::write(&extra3_path, b"extra-3").unwrap();
+        std::fs::write(&foreign, b"do not touch").unwrap();
+        std::fs::write(&foreign_part, b"do not touch").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&foreign_part)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        std::fs::write(&active_part, b"in-flight").unwrap();
+
+        let mut keep = HashSet::new();
+        keep.insert(keep_hash);
+
+        let report = cache.prune(&keep, 1, Duration::from_secs(3600));
+        assert_eq!(report.removed_files, 2);
+        assert_eq!(report.freed_bytes, 14);
+        assert!(keep_path.exists());
+        assert!(foreign.exists());
+        assert!(foreign_part.exists());
+        assert!(active_part.exists());
+
+        let remaining_extras = [&extra1_path, &extra2_path, &extra3_path].into_iter().filter(|p| p.exists()).count();
+        assert_eq!(remaining_extras, 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_rejects_a_link_anywhere_in_the_cache_path() {
+        let dir = temp_dir("prune-link");
+        let outside = dir.join("other");
+        std::fs::create_dir_all(outside.join("jars")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("aurora")).unwrap();
+        let jar = outside.join("jars").join(format!("{}.jar", "aa".repeat(32)));
+        std::fs::write(&jar, b"outside cache").unwrap();
+        let report = JarCache::new(dir.join("aurora").join("jars")).prune(&HashSet::new(), 0, Duration::ZERO);
+        assert_eq!(report, PruneReport::default());
+        assert!(jar.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

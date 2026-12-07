@@ -1,300 +1,87 @@
 # Agent operating guide
 
+Aurora Launcher is an independent product built on [Pandora Launcher](https://github.com/Moulberry/PandoraLauncher)
+(MIT): native Rust with a GPUI frontend. The roadmap and owner decisions are in
+`docs/aurora/FORK_PLAN.md`. The archived 2.x launcher is on the `legacy-2.x` branch.
+
 ## Repository authorship and attribution
 
-- Work performed with assistant tools belongs to the repository owner. Do not
-  identify an AI system, model, vendor or assistant as an author, co-author,
-  collaborator, contributor or maintainer in commits, pull requests, release
-  notes, documentation credits or repository metadata.
-- Never add AI `Co-authored-by`, `Signed-off-by`, `Generated-by` or similar
-  credit trailers. Technical references to tools, APIs and evidence paths remain
-  appropriate when they explain implemented behavior; they are not credits.
-- Before committing, inspect both the effective Git author and committer
-  identities. Use the owner's verified repository identity; never fall back to
-  synthetic assistant names or addresses. Preserve genuine human attribution
-  and third-party license notices.
-- Do not rewrite published history, move immutable release tags or change
-  signed release provenance to remove old attribution. Use canonical author
-  mapping where supported and report any historical display limitations.
+- Work performed with assistant tools belongs to the repository owner. Never
+  credit an AI system, model or vendor as author, co-author or contributor in
+  commits, pull requests, release notes or metadata, and never add AI
+  `Co-authored-by` or similar trailers.
+- Before committing, check the effective Git author and committer and use the
+  owner's repository identity.
+- Keep Pandora's MIT copyright notice, the Apache notices in `third_party/`, and the
+  inherited Pandora history intact.
 
-## Independent Client releases (owner decision, 2026-10-20)
+## Maintaining the code
 
-Launcher 1.5.1 discovers the latest published stable Aurora Client directly from
-the official Client GitHub repository. This supersedes historical fixture/bundled
-catalog authority for latest-version selection. Keep exact old pins resolvable,
-verify GitHub's expected JAR SHA-256 through the trusted cache before inspecting
-compatibility, and preserve explicit transactional updates. Do not reintroduce
-a requirement to release Launcher for every compatible Client version. See
-`docs/compatibility/CLIENT_RELEASE_DISCOVERY.md`.
+- Aurora is maintained independently (owner decision, 2026-12-07). Pandora is the
+  base, not an upstream: changes are not merged from Pandora, and Pandora's code is
+  Aurora's to change, rename and restructure.
+- Product logic that is not tied to a Pandora subsystem (release discovery,
+  verification, compatibility) belongs in `crates/aurora`.
+- `third_party/gpui-component` is Aurora's own copy of gpui-component; change it
+  there. Never edit `vendor/`: it is `cargo vendor` output and its files are
+  checksum-locked.
+- Format code you write or substantially rewrite with `rustfmt.toml`. Reformat an
+  inherited file only as its own commit, never mixed with behavior changes.
+- Add a dependency only when implemented behavior needs it.
 
-## Purpose and stack
+## Identity
 
-The public product name is **Aurora Launcher**. Windows executable and resource
-metadata must use `aurora-launcher.exe` and `Aurora Launcher`; new installer
-downloads use `Aurora.Launcher_<version>_x64-setup.exe`. Do not add Native or Native
-Preview to public product, shortcut, download, or release names. Keep existing
-package IDs, data/credential paths, the `native-preview` update channel and
-authority refs stable. Historical signed assets retain their original names.
-See `docs/releases/BRANDING_CONTRACT.md` and the release branding regression tests.
+- Public name **Aurora Launcher**; Windows executable `aurora-launcher.exe`.
+- Never ship Pandora's (or any other application's) Microsoft client ID,
+  CurseForge API key, update signing key or update URL. Sign-in uses Aurora's
+  public Microsoft application ID (`crates/auth/src/constants.rs`, overridable
+  with `AURORA_MICROSOFT_CLIENT_ID`) and its `http://localhost` redirect at
+  path `/`. Refresh tokens issued to another client ID are never used; importers
+  bring in account names only.
+- Other values come from compile-time variables (see the README). When one is
+  missing the feature is disabled or fails clearly; it never falls back to
+  Pandora's value.
+- CurseForge stays disconnected and hidden in the UI until Aurora has its own
+  API key. Keep the code so it can be re-enabled.
+- Use Aurora's own data directory. Never read from or write to Pandora's data,
+  the 2.x data except through the one-way importer, or the user's `.minecraft`.
 
-Aurora Launcher is the standalone, cross-platform launcher for the separate Aurora Fabric client mod. The application is native Rust with a GPUI interface over the Rust launcher core. Tauri, WebView, Svelte and the web frontend are retired; do not reintroduce them. The launcher consumes Aurora as a future versioned artifact; never copy or couple to the mod's source tree.
+## Aurora Client and Ephemera
+
+- Discover the latest published stable Aurora Client
+  (`kalibsolomon-pixel/Aurora-Client`) and Ephemera
+  (`kalibsolomon-pixel/Ephemera`) releases from GitHub. Accept only the exact
+  release JAR with GitHub's published SHA-256, verify the bytes before use, and
+  check compatibility from the JAR's `fabric.mod.json`, never from a release title.
+  Branch and CI artifacts are never update sources.
+- Updates are explicit and transactional with rollback. When a verified Client
+  update needs a newer Fabric Loader, upgrade the loader from official Fabric
+  Meta. Aurora-managed mod files are recorded and kept separate from user mods;
+  never delete or alter user mods, config or saves.
+- Ephemera is optional per instance and enabled by default. Failing to fetch it
+  never blocks instance creation.
+
+## Security
+
+- Passwords never enter the launcher; Microsoft sign-in uses the system browser.
+  Never log or serialize tokens.
+- Downloads are untrusted until an expected hash is verified. Remote file names
+  and URLs never determine local paths.
+- Spawn processes with structured argument APIs, never shell strings.
+- Check path containment before any destructive filesystem operation.
+
+## Repository integrity
+
+- Uncommitted changes and untracked files are user property; never delete,
+  clean or reformat them. Never run `git clean` or broad recursive cleanup.
+- Before committing, inspect the name-status diff and make sure no build, game
+  or runtime data is staged. Never push unless the owner asks.
 
 ## Commands
 
 ```sh
-cargo run --manifest-path native-gpui/Cargo.toml
-cargo fmt --manifest-path core/Cargo.toml --all -- --check
-cargo fmt --manifest-path native-gpui/Cargo.toml --all -- --check
-cargo check --manifest-path core/Cargo.toml --all-targets --locked
-cargo test --manifest-path core/Cargo.toml --locked
-cargo test --manifest-path native-gpui/Cargo.toml --locked --bin aurora-launcher -j 2
-cargo build --manifest-path native-gpui/Cargo.toml --release --locked
-npm ci
-npm test
+cargo run
+cargo build --release
+cargo test --workspace
+rustfmt --check <new Aurora files>
 ```
-
-## Boundaries
-
-- GPUI is presentation only. Installation, downloads, authentication, secure credentials, integrity checks, Java/runtime handling, filesystem mutation, and process launch belong in Rust.
-- Cross the frontend/native boundary through narrow, typed commands/events. Keep Rust DTO field naming and error shapes synchronized with `native/src/api.rs`.
-- Use platform application-data APIs. Never default an instance to the user's normal `.minecraft`, and never write mutable data beside the executable.
-- Grow Rust by launcher domain, not in a giant `main.rs` or catch-all service. Add modules only with implemented behavior.
-
-## Persisted state
-
-- Versioned persisted documents (launcher configuration, instance registry) fail deliberately on unknown schema versions and on malformed data; never migrate speculatively and never overwrite a damaged file.
-- Instance filesystem identity is always a validated `InstanceId`. Never derive paths from display names, user text, or raw strings.
-- Add persisted preferences only when implemented behavior needs them; secrets never enter ordinary configuration files.
-
-## Discipline and security
-
-- Add a dependency only with current functionality that needs it; prefer standard-library code and focused maintained packages. Commit lockfiles.
-- Passwords never enter this application. Authentication uses Microsoft OAuth in the system browser, and the OS-backed Windows Credential Manager for the refresh credential; see the Authentication section.
-- Treat downloads as untrusted until an expected hash is verified; use temporary files and rollback-safe activation.
-- Never trust a cache object because of its filename: verified cache artifacts are re-validated by hashing before reuse, and a corrupt object is replaced only through a full verified acquisition.
-- Never install, extract, activate, or execute from an unverified staging file; only the verified store under `cache/artifacts/sha256/<digest>` contains trusted artifacts.
-- Remote file names, `Content-Disposition`, and URLs never determine local paths; verified cache identity is the SHA-256 digest alone.
-- Production artifact sources are HTTPS-only. Cleartext HTTP is acceptable exclusively for explicit loopback hosts (`127.0.0.1`, `::1`, `localhost`) as the documented test transport path; deterministic tests use local loopback servers, never public internet.
-- Spawn processes with structured executable/argument APIs, never shell strings. Sanitize diagnostics and never log secrets or reusable tokens.
-- Validate path containment before destructive operations. Distinguish managed paths from user-selected external paths.
-- Do not casually change the native identifier (`com.aurora.launcher.native-preview`) or the historical WebView identifier (`com.aurora.launcher`), managed-data semantics, command DTOs, error codes, or isolation model; they become compatibility contracts.
-
-## Minecraft metadata and install planning
-
-- Minecraft version resolution comes from first-party official Mojang metadata (the pinned piston-meta manifest endpoint and the URLs it provides), never third-party launcher APIs, scraped websites, or frontend-supplied URLs.
-- Installers consume the normalized `MinecraftInstallPlan`; they never traverse or reparse raw Mojang JSON. External metadata DTOs stay inside `minecraft::metadata` and never become the launcher's domain model.
-- Do not bypass the trusted artifact layer when acquiring product artifacts, and do not distort it for metadata: the version manifest is bootstrap discovery metadata (HTTPS plus validation, never a "verified artifact"), while version documents are verified against their manifest-provided SHA-1. HTTPS success alone is never treated as artifact verification.
-- Official Mojang digests are SHA-1 and are represented as such; never relabel one as SHA-256, invent a digest, or discard an available official hash. The verified cache remains SHA-256-addressed.
-- Historical metadata shapes (`inheritsFrom`, `minecraftArguments`, `old_beta`/`old_alpha`) are rejected deliberately as unsupported; do not add speculative historical compatibility.
-- Classifier natives (`natives`/`classifiers`/`extract`, Minecraft 1.13 through 1.18.2) are supported by owner decision (2026-11-09): `minecraft::metadata` rewrites each entry into the modern per-platform `…:natives-<os>` library shape, so planning, verified acquisition and extraction keep one model. Templated classifiers (`${arch}`) and extraction rules other than excluding `META-INF/` stay unsupported.
-- Forge is supported for every build on Minecraft 1.15 and newer and for 1.14.4 from 28.1.16 (owner decision, 2026-11-09). Builds for Minecraft before 1.13 use the legacy installer and LaunchWrapper and stay unsupported. Builds from 1.13.2 through 1.14.4-28.1.15 are uninstallable upstream: Mojang's current clients no longer reproduce their published jarsplitter digests, and the official installer fails identically.
-- Launch placeholders (`${auth_player_name}` and friends) stay semantically unresolved inside Minecraft planning; only `launch::resolve` substitutes a real Rust-owned session and managed paths. Never substitute fake production identity values or shell-escape arguments.
-- Rule evaluation stays pure, deterministic, and vocabulary-strict in `minecraft::rules`; do not scatter platform checks across modules or assume the development machine's platform.
-
-## Fabric metadata and plan composition
-
-- Fabric resolution consumes only the official Fabric Meta API from its pinned root (`https://meta.fabricmc.net/v2/`), never third-party launcher APIs, scraped web pages, or frontend-supplied URLs.
-- Loader selection is exact: verify the requested Fabric Loader version exists, verify the Minecraft/Loader combination is supported, and reject unsupported combinations deliberately. Never silently substitute a newer loader, select "latest", or introduce automatic upgrades; Aurora release metadata, not Fabric Meta, is the intended policy source for required loader versions.
-- Installers consume the normalized `FabricPlan` and composed `GameInstallPlan`; they never parse raw Fabric Meta JSON. External Fabric DTOs stay inside `fabric::metadata` and never become the launcher's domain model.
-- Preserve the vanilla `MinecraftInstallPlan` as a meaningful, independently testable boundary; never mutate it into a Fabric-modified shape. Composition stays explicit so Mojang and Fabric requirements remain distinguishable.
-- Never fabricate a digest for a Fabric artifact: record official Fabric SHA-256 digests where published, represent digest-less artifacts (the loader and intermediary) honestly as digest-less, and never treat an HTTPS-only Fabric artifact as cryptographically verified. Mojang SHA-1 and Aurora SHA-256 semantics remain unchanged.
-- Do not introduce generic mod-loader abstractions, loader plugin systems, service containers, Maven frameworks, or dependency resolvers without a real implemented requirement; Aurora uses Fabric, so build the Fabric boundary directly.
-- Do not solve deferred installation concerns (SHA-1 cache storage, natives extraction, log4j configuration, metadata persistence) inside Fabric work unless Fabric composition genuinely requires the domain adjustment.
-
-## Game installation execution
-
-- Installers consume normalized plans only (`GameInstallPlan` plus a validated `InstanceId`); they never parse raw Mojang or Fabric metadata, re-decide versions, or re-evaluate rules at install time. The asset index is acquired and verified like any artifact first, then parsed by the DTO boundary in `minecraft::metadata`.
-- Never download directly into an instance location and never install directly from network staging: acquisition goes through the content-addressed stores (`sha256/`, `sha1/`, `transport-observed/`), and materialization copies only from verified store objects into instance staging.
-- Installed state is committed last: the `installed-game.json` manifest is the completion marker, written at the end of the staged tree, made visible together with it by one directory rename. An interrupted installation must never look complete; a `game/` directory without a valid manifest is not an installation.
-- Never call a transport-only Fabric artifact digest-verified: digest-less artifacts are `SecureTransportObserved` (HTTPS transport plus a locally observed SHA-256), their observed digests are consistency references with recorded provenance, and they never gain `ExpectedDigestVerified` status. A content drift under a pinned URL fails deliberately.
-- Never extract an archive without path containment checks: relative forward-slash names only, traversal/absolute/drive-letter/backslash rejected, META-INF skipped per launcher semantics, duplicate names deduplicated only when byte-identical and a hard conflict otherwise, extraction scoped to the natives staging root.
-- Never recursively delete an instance, or any path, without proving it is the fixed derived staging location or a manifest-proven managed game directory. `mods/`, `config/`, `logs/`, and future instance-root user content are never touched by installation; `.minecraft` remains off-limits.
-- Never overwrite a malformed or unsupported-schema installed-state document; fail deliberately and leave repair to the user. Unknown existing `game/` trees are a hard conflict, not something to wipe.
-- One installation per instance at a time; overlapping attempts fail with `installation_already_in_progress`. Do not add download parallelism, pause/resume, or repair without a phase that owns those decisions.
-
-## Persistent instance lifecycle
-
-- Instance display names never determine paths or identifiers; identifiers are generated opaque UUIDs, and rename changes metadata only — never move a filesystem directory.
-- Registry writes are atomic (temporary sibling plus rename), schema-versioned, duplicate-checked, and never overwrite a malformed or unsupported file.
-- Incomplete instances are never reported ready: creation persists an explicit `installing` record before installing and promotes it to `ready` only after complete validation passes; failures leave a retryable record rather than destructive rollback.
-- Aurora artifacts require a pre-known expected SHA-256 from release metadata and verify through the SHA-256 store — never the transport-observed path; a release without a digest fails.
-- Aurora-managed mods are deterministically named (`mods/aurora-<version>.jar`) and recorded in the instance's Aurora installed-state document so they stay distinguishable from user mods; never delete or enumerate user mods/config during install, update, or rollback, and never treat unrelated user files as validation damage.
-- Instances pin concrete releases (channel + Aurora/Minecraft/Fabric Loader versions); never represent an instance as channel-only, never move instances between channels silently, and never auto-update.
-- The release source today is the checked-in development fixture because no production Aurora release infrastructure exists; never invent production URLs, endpoints, or signing — wire the real source when it exists and keep the UI honest about the development source.
-- Complete-instance validation is read-only and download-free: registry, game, Aurora artifact hash, and three-way version consistency. Never mutate or download during validation.
-- A dangling selected instance is a deliberate state error; never silently select a random instance. Selection writes only identifiers present in the registry.
-- Instance deletion is out of scope until a phase owns user-data retention policy; do not add delete buttons or recursive instance removal.
-- `.minecraft` remains off-limits.
-
-## Managed Java runtimes
-
-- The resolved Minecraft/Fabric game plan is the authority for the required Java component and major version. Aurora release metadata may repeat the major as a compatibility assertion, but it must match the resolved game requirement and never become an independent authority.
-- Managed runtimes are shared launcher-owned, reconstructable resources under `runtimes/<component>/<platform>-<manifest-sha1>/`; never copy Java into an instance and never modify system Java, `PATH`, or `JAVA_HOME`.
-- Runtime resolution is exact for component, normalized OS, and architecture. Never silently substitute a different component or fall back from ARM64 to x64 (or between any architectures).
-- Runtime installers consume only the normalized `JavaRuntimePlan`; external Mojang runtime DTOs stay inside `runtime::metadata`. Every metadata path and link target is validated before it can reach managed storage.
-- Mojang runtime manifests and files use their published expected SHA-1 and the existing SHA-1-addressed verified store. Never call HTTPS alone verification and never install directly from network staging.
-- A runtime becomes complete only when `runtime-installed.json` is written last inside staging and the whole staged tree is promoted. Replace only an exact path whose valid state proves launcher ownership; malformed or unknown-schema state is never overwritten.
-- Runtime validation is read-only and network-free once a plan is resolved: verify the complete state against the plan, every recorded file/size/SHA-1, directories, links, executable semantics, and the bounded structured `java -version` diagnostic when requested. Never select or launch with a damaged or unvalidated runtime.
-- Only one install of the same runtime identity may mutate it within a process. Cross-process coordination, runtime garbage collection, system-Java discovery, JVM tuning, and generalized repair remain out of scope.
-- Managed Java remains the default. The owner's NATIVE-10 decision permits an explicitly selected, per-instance external Java executable (`configuration.java`, absent means managed). Rust must check path/file/executable access, native architecture and exact resolved game-plan major using bounded supervised diagnostics, with structured arguments, cleared environment and sanitized bounded output. Selection authorizes running that local executable; validation establishes eligibility, not that arbitrary local code is harmless.
-- Custom Java never silently falls back to managed Java. Readiness and launch use the saved selection; launch executes a fresh diagnostic and rechecks executable byte identity at final assembly/spawn. On Windows retain write/delete exclusion through spawn. Do not modify, install into, repair or remove the external Java installation; managed installer tooling remains separate.
-- Persist custom selection through existing atomic configuration writes. Validate malformed/unknown shapes deliberately. Registry schema 6 remains: old WebView readers reject the unknown `java` field and refuse rewriting it, so custom selections block downgrade until reset to managed with a supporting launcher. Native mirror DTOs preserve unknown fields; the authoritative core continues to reject unknown persisted fields.
-
-## Authentication
-
-- Never handle, collect, store, or render a Microsoft password. Sign-in happens in the user's system browser; Aurora never embeds an auth webview, scrapes login pages, injects scripts into them, or persists browser cookies.
-- Never embed a client secret and never implement a confidential-client flow: Aurora is a desktop public client using authorization-code + PKCE (S256) with a per-login `state` and a loopback redirect receiver. Never borrow another application's client ID, and never invent or fake a production registration; a missing registration fails as `auth_configuration_missing`.
-- Never log, serialize into ordinary JSON, emit through events/DTOs, or otherwise expose authorization codes, access tokens, refresh tokens, Xbox/XSTS tokens, or Minecraft tokens. Secret-bearing types use redacting `Debug`/`Display`, and auth error messages never quote raw response bodies.
-- The only persisted secret is the Microsoft refresh credential, stored exclusively through the OS-backed `CredentialStore` (Windows Credential Manager; other platforms fail deliberately — never fall back to plaintext token files). Every downstream token is memory-only and regenerated on demand.
-- External authentication DTOs and endpoints stay inside `auth::metadata`; the rest of the domain consumes normalized results. XSTS account conditions are mapped only from evidence-backed `XErr` codes — unknown codes stay generic and are never guessed into specific account conditions.
-- Accounts and instances are separate launcher concepts; account identifiers are the validated Minecraft profile UUID, never usernames, emails, or tokens. Session restoration rotates and immediately persists the replacement refresh credential; revoked credentials transition to explicit reauthentication-required, never to silent deletion of the account record.
-- Authentication never launches Minecraft, never touches instances or managed runtimes, and never extends a session's claimed lifetime beyond what the provider returned. One login transaction per process; cancellation and timeout discard all transient OAuth state.
-
-## Launch assembly and supervision
-
-- Launch only a deeply validated `ready` instance, with a matching validated managed Java executable or explicitly selected validated custom Java, and a usable authenticated/entitled Rust-owned Minecraft session. Stored flags or frontend state never authorize launch by themselves.
-- Build classpaths only from the exact normalized composed plan plus installed-manifest roles, in deterministic order, with the Minecraft client last. Never scan library directories, never include user mods in the classpath, and never re-resolve Maven coordinates in the process layer.
-- Unknown or unresolved launch placeholders are hard failures. Substitute into individual argument strings and spawn with structured executable/argument APIs; never construct, log, or execute a shell command string.
-- `LaunchSpec` and the Minecraft access token remain Rust-only and non-serializable. Never return argument arrays or tokens to the frontend, persistence, events, diagnostics, or logs. The unavoidable child argument is sensitive and all Debug/output paths must redact it.
-- Derive the game directory, assets, natives, logging configuration and classpath only from validated managed state. Java comes from validated managed state or the saved, explicitly selected per-instance external executable admitted by `runtime::external`. Never use `.minecraft`, arbitrary frontend paths, system-Java discovery, `PATH`, or `JAVA_HOME` to select a runtime.
-- The instance root is user/game state during execution. User mods, config, saves, resource packs, screenshots, logs, and future instance-root content remain user-owned; never enumerate them for readiness and never delete, repair, or roll them back because launch failed.
-- Supervise only the exact child handle returned by spawn. Never find or terminate Java by process name. Same-instance `Starting`/`Running` launches are excluded process-locally; do not imply cross-process exclusion exists.
-
-## Repository integrity and deletion protection
-
-- At the beginning of substantial work, record `git status`, current HEAD/history, the tracked-file set, and the presence of root documentation, manifests, lockfiles, frontend package metadata, and native build configuration.
-- Pre-existing modifications and untracked files are user property. Preserve them byte-for-byte unless the request explicitly scopes their modification; never delete, prune, clean, or "normalize" them.
-- Never run `git clean`, broad recursive cleanup, or destructive repository-root commands. Test cleanup is allowed only for exact paths positively created by the current test beneath explicit disposable roots.
-- Treat any unexpected disappearance, truncation, mass rewrite, or rename of a pre-existing file as a stop condition: investigate and restore understanding before continuing.
-- Before commit, inspect name-status and deletion diffs, compare the original tracked-file baseline, confirm critical files still exist, and ensure generated build/game/runtime data is not staged.
-
-## Verification and Git
-
-Run checks proportional to the change. Native-boundary or startup changes require type checking, Rust format/check/test, a production build, and a real application boot when the host permits it. Keep documentation aligned with implemented behavior. Preserve user changes, inspect `git status`, make focused commits, and never push unless explicitly requested.
-
-## Performance investigation ownership
-
-- Future Launcher performance phases must prioritize measurable frame-time consistency, CPU efficiency, memory behavior and responsiveness; do not substitute exhaustive heap/flag sweeps for evidence. Keep phase authorization and historical classifications intact.
-- Follow the current [P3-B.1a continuity procedure](docs/performance-p3b1a/CONTINUITY_PROTOCOL.md) and [ownership roadmap](docs/performance-p3b1a/PERFORMANCE_ROADMAP.md) when relevant. Stationary captures require camera checks at phase boundaries; never reset drift during a measured window and keep it valid.
-- Assign the actual subsystem owner before proposing implementation. Launcher owns JVM configuration/runtime selection and its own overhead; Aurora Client owns pacing, rendering, allocations and feature hot paths. Investigate ambiguous interactions before assigning changes.
-- Whenever a justified recommendation requires Aurora Client source changes, prominently notify the owner in the final report using the exact format below and propose a separate scoped Client task. Never silently modify Client from a Launcher performance phase. Investigation topics are not verified defects.
-
-**AURORA CLIENT HANDOFF REQUIRED**
-
-- **Subsystem:** ...
-- **Evidence:** ...
-- **Proposed improvement:** ...
-- **Expected benefit:** ...
-- **Risks:** ...
-- **Launcher dependency:** ...
-- **Recommended Client development phase:** ...
-
-When no verified or technically justified Client-side change is recommended, state **AURORA CLIENT HANDOFF: NOT YET REQUIRED**. Preserve manual PARK mode, Sodium/OpenGL and existing features; Vulkan compatibility remains a separate concern. Roadmap recommendations do not authorize implementation or another experiment.
-
-## Performance Initiative II (2026-10-19)
-
-Startup waits for the winning in-flight launcher-state reload before selecting
-the instance and starting runtime checks. Update discovery can supersede the
-initial snapshot; never assume that snapshot was applied. Existing revision,
-account, instance and readiness checks remain authoritative. Research-only
-performance-p0-2 probes distinguish first Home paint, restored usable Home, Ready
-and Ready RAF checkpoints, with Windows QPC clock brackets. RAF is not physical
-visibility. See `docs/development/performance/PERFORMANCE_INITIATIVE_II_RESULTS.md` for acceptance and limits.
-
-## Native resolution and validation readers (2026-10-19)
-
-The shared launch resolver substitutes `resolution_width`/`resolution_height`
-from validated optional window settings. Configuration and launch reuse the same
-100–7680 bounds; no window leaves Mojang's conditional group disabled. Tests must
-include the actual conditional group, not a fixture that omits it.
-
-`read_game_target` uses shared kernel ownership for byte-verification readers.
-Install/recovery/final launch writers remain exclusive. `TargetLock::existing`
-also remains exclusive because lifecycle state loading may replay recovery; do
-not replace it with shared ownership. Readiness still verifies bytes and rejects
-damage. See `docs/native-ui/NATIVE_RESOLUTION_READINESS_REPORT.md` for native acceptance, the
-reproduced false-damage race and the limits of historical n3 attribution.
-
-## Fabric mod resolution (owner decision, 2026-10-19)
-
-Mod identity and dependency checks follow Fabric Loader: only two top-level
-jars with one mod id conflict; bundled (jar-in-jar) copies and
-loader-supplied modules are alternatives (the newest satisfying copy wins),
-and `provides` aliases count at the provider's version. Launcher-protected
-mods (Aurora Client, bootstrap Fabric API) keep strict identity. Loader-supplied
-modules come only from the manifest-recorded, digest-verified installed loader
-jar and are validation-only. Do not reintroduce the stricter bundled-version
-rule. See `docs/instance-tiles-icons/README.md`.
-
-## Native application boundary
-
-The GPUI application in `native-gpui/` is the production UI (owner decision, 2026-11-14). The Slint host in `native/` is retained as a reference. The Rust backend
-lives in `core/`; it has no Tauri, WebView or frontend runtime dependency.
-
-- Implement launcher operations in `core/src/application.rs` against `host::Host`.
-  Native presentation uses typed calls and serialized DTOs in `native/src/api.rs`.
-- Production UI tokens and shared controls remain in `native-gpui/src/`; historical Slint controls remain in `native/ui/`. Do not move
-  downloads, authentication, installation, filesystem changes or launch into UI.
-- Readiness remains deep verification, triggered by changed inputs or explicit
-  refresh, with at most one in-flight check.
-- Observe the latest published version before releasing. Preserve native-preview
-  identifiers, credentials, data paths, historical signed artifact names and the
-  signed update schema as compatibility contracts. New public names follow the
-  branding contract above. These identifiers do not imply a GitHub prerelease. Never auto-migrate old WebView
-  data or change the historical WebView authority.
-- The native-preview core feature is only a compatibility marker for existing
-  build commands; it cannot enable a WebView host. Acceptance builds retain their
-  compile-time isolated identities and packaging rejection.
-
-## Native controls and published Client discovery (2026-11-01)
-
-- The owner authorized the public `kalibsolomon-pixel/Aurora-Client` GitHub
-  releases repository as the Client update source, identifying v3.2.0 and SHA-256
-  `fb7a7c0c10c383fd55da13627614099b35501d831b9372cac196bbb73ffaebb8`.
-  Update discovery, review and apply share `updates::client::fetch_update_manifest`.
-  Accept only published stable version tags and the exact repository release JAR
-  with GitHub's expected SHA-256 digest. Acquire through the verified cache before
-  inspecting metadata. Check artifact identity, Minecraft, Java, Fabric API and
-  mixin Java requirements; never infer compatibility from a release title. Per
-  owner decision (2026-11-22), when a verified Aurora Client update requires a
-  newer Fabric Loader or an existing/stray Aurora Client mod file is present in
-  `mods/`, automatically upgrade Fabric Loader from official Fabric Meta and
-  transactionally replace the old Aurora mod file(s) with rollback safety.
-  Branch/CI artifacts remain excluded.
-  Explicit diagnostic manifest overrides retain the deterministic loopback path.
-  New-instance discovery and updates share per-environment GitHub asset validation. One stable Client tag may publish one JAR per distinct Minecraft suffix; duplicate suffixes or mixed generic/suffixed JARs are rejected. Release pins resolve by Client version and Minecraft environment. Launcher update authority is unchanged.
-- Home widget placements may carry optional bounded `grid` dimensions (1?6 columns,
-  1?3 rows in legacy units). Optional `grid.subdivisions` accepts 1, 2 or 4;
-  absence means legacy units. GPUI customization writes four subcells per legacy
-  cell (up to 24 columns, 12 rows). Absent geometry preserves legacy size presets.
-  Save through the core's atomic configuration API; unknown widget entries survive.
-  Native writes are serialized/coalesced, and responsive layout clamps only rendered
-  spans, never saved dimensions. Older builds reject customized fine geometry;
-  reset Home layout in a supporting version before downgrade, never strip fields
-  or rewrite malformed state. See `docs/native-ui/NATIVE_2_2_1_ACCEPTANCE.md`.
-- Playtime graphs consume the existing daily-history API and its UTC day buckets.
-  Never invent activity, poll for chart animation, or confuse a zero-day baseline
-  with recorded time. See `docs/native-ui/NATIVE_CONTROLS_WIDGETS_ACCEPTANCE.md`.
-
-
-## Native drag widget layout (2026-11-01)
-
-Home customization uses header dragging and corner resizing with a
-collision-resolved preview and fine snapping enabled by default. Fine units have
-four subcells per legacy cell; legacy layouts keep their pixel dimensions.
-The optional grid.position is a bounded [column,row] anchor (column plus span at
-most six in legacy units; row 0?63, scaled by subdivisions). Absent anchors retain automatic placement. Rust resolves
-collisions and persists one completed gesture through the atomic Home API; pointer
-previews and canceled gestures never write. Responsive display does not rewrite
-saved geometry. Keep stable widget models so keyboard focus and pointer capture
-survive data refreshes. Gestures pass the live viewport column count; record width
-changes synchronously and defer only rendering, so queued events cannot reinstate
-an obsolete narrow layout. See NATIVE_WIDGET_DRAG_ACCEPTANCE.md.
-
-## Responsive native widget content (2026-11-01)
-
-Widget interiors derive their layout from actual rendered card dimensions, not
-saved size labels. Media scales its cached artwork and switches between compact,
-wide and tall layouts; playback stays reachable. Lists adapt row count/spacing,
-and narrow charts use seven bars even when tall. Presentation resizing must not
-rewrite saved grid geometry. See NATIVE_WIDGET_RESPONSIVE_ACCEPTANCE.md.

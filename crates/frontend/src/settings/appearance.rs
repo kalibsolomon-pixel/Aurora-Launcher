@@ -1,0 +1,463 @@
+use std::rc::Rc;
+
+use gpui::*;
+use gpui_component::{
+    ActiveTheme, Sizable, ThemeRegistry,
+    button::Button,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    select::{Select, SelectEvent},
+    slider::{Slider, SliderEvent, SliderState},
+    v_flex,
+};
+
+use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot}};
+
+pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
+    SettingPage {
+        title: t::aurora::customization,
+        groups: vec![
+            SettingGroup {
+                title: Some(t::aurora::theme_color),
+                items: vec![
+                    SettingItem {
+                        title: t::aurora::theme_color,
+                        description: t::aurora::theme_color_desc,
+                        widget: SettingItemWidget::Any(Rc::new(|_, cx| theme_color_swatches(cx))),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::custom_color,
+                        description: t::aurora::custom_color_desc,
+                        widget: SettingItemWidget::Any(Rc::new(custom_color_input)),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::aurora::mode,
+                        description: t::aurora::mode_desc,
+                        widget: SettingItemWidget::Any(Rc::new(|_, cx| theme_mode_strip(cx))),
+                        ..Default::default()
+                    },
+                ].into(),
+                searched_items: None
+            },
+            SettingGroup {
+                title: Some(t::aurora::advanced),
+                items: vec![
+                    SettingItem {
+                        title: t::aurora::advanced,
+                        description: t::aurora::advanced_desc,
+                        widget: SettingItemWidget::Any(Rc::new(|_, cx| advanced_toggle(cx))),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::theme::base_theme,
+                        description: t::settings::appearance::theme::base_theme_desc,
+                        widget: create_theme_dropdown(window, cx),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::theme::open_theme_folder,
+                        description: t::settings::appearance::theme::open_theme_folder_desc,
+                        widget: SettingItemWidget::Any(Rc::new({
+                            let theme_folder = data.theme_folder.clone();
+                            move |_, _| {
+                                Button::new("open-theme-folder").icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
+                                    let theme_folder = theme_folder.clone();
+                                    move |_, window, cx| {
+                                        crate::open_folder(&theme_folder, window, cx);
+                                    }
+                                }).into_any_element()
+                            }
+                        })),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::theme::font,
+                        description: t::settings::appearance::theme::font_desc,
+                        widget: create_font_dropdown(window, cx),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::theme::font_size,
+                        description: t::settings::appearance::theme::font_size_desc,
+                        widget: SettingItemWidget::Integer {
+                            get: |cx| cx.theme().font_size.as_f32().round() as i32,
+                            set: |val, cx| {
+                                InterfaceConfig::get_mut(cx).set_font_size(val);
+                                InterfaceConfig::apply_theme(cx, true);
+                            },
+                            min: Some(8),
+                            max: Some(32),
+                        },
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::sidebar::show_sidebar_icons,
+                        description: t::settings::appearance::sidebar::show_sidebar_icons_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.show_sidebar_icons, |cfg, val| cfg.show_sidebar_icons = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::window::use_os_titlebar,
+                        description: t::settings::appearance::window::use_os_titlebar_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.use_os_titlebar, |cfg, val| cfg.use_os_titlebar = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::window::hide_main_window,
+                        description: t::settings::appearance::window::hide_main_window_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.hide_main_window_on_launch, |cfg, val| cfg.hide_main_window_on_launch = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::appearance::window::quit_when_main_window_closed,
+                        description: t::settings::appearance::window::quit_when_main_window_closed_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.quit_on_main_closed, |cfg, val| cfg.quit_on_main_closed = val),
+                        advanced: true,
+                        ..Default::default()
+                    },
+                ].into(),
+                searched_items: None
+            },
+        ].into(),
+        searched_groups: None
+    }
+}
+
+/// The saved theme color, or Aurora's default.
+fn current_theme_color(cx: &App) -> SharedString {
+    InterfaceConfig::get(cx).theme_color.clone()
+        .unwrap_or(SharedString::new_static(crate::aurora_ui::theme::DEFAULT_THEME_COLOR))
+}
+
+fn set_theme_color(hex: SharedString, cx: &mut App) {
+    if current_theme_color(cx) == hex {
+        return;
+    }
+    InterfaceConfig::get_mut(cx).theme_color = Some(hex);
+    InterfaceConfig::apply_theme(cx, true);
+}
+
+/// Square bevelled swatches. Every swatch keeps the same 2 px frame, drawn only when selected, so none shift.
+fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::{components, theme::{THEME_COLOR_PRESETS, parse_theme_color}, tokens::{CONTROL_SM, SPACE_1}};
+
+    let current = current_theme_color(cx);
+    let selected_frame = cx.theme().foreground;
+    // A tight row (SPACE_1), so all presets fit beside the setting's title.
+    h_flex()
+        .gap(SPACE_1)
+        .children(THEME_COLOR_PRESETS.iter().map(|(name, hex)| {
+            let color = parse_theme_color(hex).expect("presets are valid colors");
+            let selected = current.eq_ignore_ascii_case(hex);
+            div()
+                .id(*name)
+                .flex_none()
+                .border_2()
+                .border_color(if selected { selected_frame } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(*name).build(window, cx))
+                .on_click(move |_, _, cx| set_theme_color(SharedString::new_static(hex), cx))
+                .child(components::raised(div().size(CONTROL_SM).bg(color)))
+        }))
+        .into_any_element()
+}
+
+/// Full HSV accent picker paired with a `#RRGGBB` input field and live color preview swatch.
+fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::{
+        components,
+        theme::parse_theme_color,
+        tokens::{CONTROL_SM, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
+    };
+
+    let current = current_theme_color(cx);
+    let (cur_h, cur_s, cur_v) = hex_to_hsv(&current).unwrap_or((231.0, 52.0, 75.0));
+
+    let mut hex_init = false;
+    let hex_state = window.use_keyed_state("aurora-custom-theme-color", cx, |window, cx| {
+        hex_init = true;
+        let mut state = InputState::new(window, cx).placeholder(crate::aurora_ui::theme::DEFAULT_THEME_COLOR);
+        state.set_value(current.clone(), window, cx);
+        state
+    });
+
+    let mut sliders_init = false;
+    let hsv_states = window.use_keyed_state("aurora-hsv-sliders", cx, |_, cx| {
+        sliders_init = true;
+        let h = cx.new(|_| SliderState::new().min(0.0).max(360.0).step(1.0).default_value(cur_h));
+        let s = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(cur_s));
+        let v = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(cur_v));
+        (h, s, v, current.clone())
+    });
+
+    let (h_slider, s_slider, v_slider, last_synced) = hsv_states.read(cx).clone();
+
+    if !hex_init && !hex_state.read(cx).focus_handle(cx).is_focused(window) && hex_state.read(cx).value() != current {
+        hex_state.update(cx, |state, cx| state.set_value(current.clone(), window, cx));
+    }
+    if !sliders_init && last_synced != current {
+        h_slider.update(cx, |s, cx| s.set_value(cur_h, window, cx));
+        s_slider.update(cx, |s, cx| s.set_value(cur_s, window, cx));
+        v_slider.update(cx, |s, cx| s.set_value(cur_v, window, cx));
+        hsv_states.update(cx, |tuple, _| tuple.3 = current.clone());
+    }
+
+    if hex_init {
+        cx.subscribe_in(&hex_state, window, |_, input, event: &InputEvent, _, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let value = input.read(cx).value().trim().to_uppercase();
+            if parse_theme_color(&value).is_some() {
+                set_theme_color(value.into(), cx);
+            }
+        })
+        .detach();
+    }
+
+    if sliders_init {
+        for slider in [&h_slider, &s_slider, &v_slider] {
+            let hsv_tracker = hsv_states.downgrade();
+            cx.subscribe_in(slider, window, move |_, _, event: &SliderEvent, _, cx| {
+                let SliderEvent::Change(_) = event else {
+                    return;
+                };
+                let Some(hsv_tracker) = hsv_tracker.upgrade() else { return };
+                let (h, s, v, _) = hsv_tracker.read(cx);
+                let hex: SharedString = hsv_to_hex(
+                    h.read(cx).value().start(),
+                    s.read(cx).value().start(),
+                    v.read(cx).value().start(),
+                ).into();
+                hsv_tracker.update(cx, |tuple, _| tuple.3 = hex.clone());
+                set_theme_color(hex, cx);
+            })
+            .detach();
+        }
+    }
+
+    let preview_color = parse_theme_color(&current).unwrap_or(cx.theme().primary);
+    let muted = cx.theme().muted_foreground;
+    let h_val = h_slider.read(cx).value().start().round() as i32;
+    let s_val = s_slider.read(cx).value().start().round() as i32;
+    let v_val = v_slider.read(cx).value().start().round() as i32;
+
+    v_flex()
+        .w(SLIDER_FIELD_WIDTH)
+        .max_w_full()
+        .gap(SPACE_2)
+        .child(
+            h_flex()
+                .gap(SPACE_2)
+                .items_center()
+                .child(components::raised(div().size(CONTROL_SM).bg(preview_color)))
+                .child(div().w(FIELD_SM).child(Input::new(&hex_state).small())),
+        )
+        .child(
+            v_flex()
+                .gap(SPACE_1)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t::aurora::hsv_hue())
+                        .child(format!("{h_val}°")),
+                )
+                .child(Slider::new(&h_slider)),
+        )
+        .child(
+            v_flex()
+                .gap(SPACE_1)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t::aurora::hsv_saturation())
+                        .child(format!("{s_val}%")),
+                )
+                .child(Slider::new(&s_slider)),
+        )
+        .child(
+            v_flex()
+                .gap(SPACE_1)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t::aurora::hsv_brightness())
+                        .child(format!("{v_val}%")),
+                )
+                .child(Slider::new(&v_slider)),
+        )
+        .into_any_element()
+}
+
+fn hex_to_hsv(hex: &str) -> Option<(f32, f32, f32)> {
+    let digits = hex.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&digits[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&digits[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&digits[4..6], 16).ok()? as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let h = if delta <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / delta).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    let s = if max <= 1e-6 { 0.0 } else { (delta / max) * 100.0 };
+    let v = max * 100.0;
+    Some((h.clamp(0.0, 360.0), s.clamp(0.0, 100.0), v.clamp(0.0, 100.0)))
+}
+
+fn hsv_to_hex(h: f32, s: f32, v: f32) -> String {
+    let h = h.rem_euclid(360.0);
+    let s = (s / 100.0).clamp(0.0, 1.0);
+    let v = (v / 100.0).clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let r = ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let g = ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let b = ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// Dark, Light and Auto as a sunken tab strip.
+fn theme_mode_strip(cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::components;
+    use crate::interface_config::AuroraThemeMode;
+
+    let current = InterfaceConfig::get(cx).theme_mode;
+    let mut strip = components::tab_strip(cx);
+    for (mode, label) in [
+        (AuroraThemeMode::Dark, t::aurora::mode_dark()),
+        (AuroraThemeMode::Light, t::aurora::mode_light()),
+        (AuroraThemeMode::Auto, t::aurora::mode_auto()),
+    ] {
+        strip = strip.child(components::tab(label, label, mode == current, cx).on_click(move |_, _, cx| {
+            InterfaceConfig::get_mut(cx).theme_mode = mode;
+            InterfaceConfig::apply_theme(cx, true);
+        }));
+    }
+    strip.into_any_element()
+}
+
+/// Expands or collapses every advanced option.
+fn advanced_toggle(cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use crate::aurora_ui::{components::{ActionKind, action_button}, tokens::CONTROL_MD};
+
+    let expanded = InterfaceConfig::get(cx).show_advanced_customization;
+    action_button("aurora-advanced-toggle", ActionKind::Neutral, CONTROL_MD, cx)
+        .child(if expanded { t::aurora::hide_advanced() } else { t::aurora::show_advanced() })
+        .child(if expanded { PandoraIcon::ChevronUp } else { PandoraIcon::ChevronDown })
+        .on_click(|_, _, cx| {
+            let config = InterfaceConfig::get_mut(cx);
+            config.show_advanced_customization = !config.show_advanced_customization;
+            cx.refresh_windows();
+        })
+        .into_any_element()
+}
+
+fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
+    let aurora = SharedString::new_static(crate::interface_config::DEFAULT_THEME);
+    let themes = std::iter::once(NamedDropdownItem { name: DropdownName::Literal(aurora.clone()), item: aurora.clone() })
+        .chain(ThemeRegistry::global(cx).sorted_themes()
+            .iter()
+            .map(|theme| NamedDropdownItem {
+                name: DropdownName::Literal(theme.name.clone()),
+                item: theme.name.clone()
+            }))
+        .collect();
+
+    let initial = InterfaceConfig::get(cx).active_theme.clone().unwrap_or(aurora);
+    let dropdown = SearchableNamedDropdown::create_and_select(themes, initial, window, cx);
+
+    cx.subscribe(&dropdown, |_, event: &SelectEvent<_>, cx| {
+        let SelectEvent::Confirm(Some(theme_name)) = event else {
+            return
+        };
+        InterfaceConfig::get_mut(cx).set_active_theme(theme_name.clone());
+        InterfaceConfig::apply_theme(cx, true);
+    }).detach();
+
+    SettingItemWidget::Any(Rc::new(move |_, _| {
+        Select::new(&dropdown).menu_width(px(200.0)).into_any_element()
+    }))
+}
+
+fn create_font_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
+    let fonts = cx.text_system().all_font_names()
+        .iter().filter(|name| !name.starts_with('.')).map(|font_name| {
+            let font_name = SharedString::from(font_name);
+            NamedDropdownItem { name: font_name.clone().into(), item: font_name }
+        }).collect();
+
+    let initial = cx.theme().font_family.clone();
+    let dropdown = SearchableNamedDropdown::create_and_select(fonts, initial, window, cx);
+
+    cx.subscribe(&dropdown, |_, event: &SelectEvent<_>, cx| {
+        let SelectEvent::Confirm(Some(font_family)) = event else {
+            return
+        };
+
+        InterfaceConfig::get_mut(cx).set_font_family(font_family.clone());
+        InterfaceConfig::apply_theme(cx, true);
+    }).detach();
+
+    SettingItemWidget::Any(Rc::new(move |_, _| {
+        Select::new(&dropdown).menu_width(px(200.0)).into_any_element()
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hex_to_hsv, hsv_to_hex};
+
+    #[::core::prelude::v1::test]
+    fn hsv_hex_round_trips_presets() {
+        for (_, preset) in crate::aurora_ui::theme::THEME_COLOR_PRESETS {
+            let (h, s, v) = hex_to_hsv(preset).expect("preset parses");
+            let round = hsv_to_hex(h, s, v);
+            let (h2, s2, v2) = hex_to_hsv(&round).expect("round-trip parses");
+            assert!((h - h2).abs() <= 2.0, "hue drift for {preset} -> {round}");
+            assert!((s - s2).abs() <= 2.0, "sat drift for {preset} -> {round}");
+            assert!((v - v2).abs() <= 2.0, "val drift for {preset} -> {round}");
+        }
+        assert_eq!(hsv_to_hex(0.0, 100.0, 100.0), "#FF0000");
+        assert_eq!(hsv_to_hex(120.0, 100.0, 100.0), "#00FF00");
+        assert_eq!(hsv_to_hex(240.0, 100.0, 100.0), "#0000FF");
+    }
+}

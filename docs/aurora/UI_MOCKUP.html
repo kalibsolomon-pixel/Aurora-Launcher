@@ -1,0 +1,192 @@
+<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box;margin:0;padding:0}
+.concept{display:flex;flex-direction:column;gap:14px}
+.concept h2{font-size:18px;font-weight:650;color:var(--foreground)}
+.concept .lede{color:var(--muted-foreground);font-size:13px;line-height:1.5;max-width:680px}
+.label{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground);margin:6px 0 -6px 2px}
+/* mock window */
+.win{--acc:#2fd3b5;--acc2:#8b7cff;--bg:#0c0f16;--card:rgba(255,255,255,.055);--card2:rgba(255,255,255,.09);--line:rgba(255,255,255,.08);--txt:#eef2f8;--dim:#93a0b4;
+  position:relative;height:420px;border-radius:18px;overflow:hidden;background:var(--bg);color:var(--txt);font-family:var(--font-sans);font-size:11.5px;border:1px solid rgba(255,255,255,.1);box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.win *{line-height:1.25}
+.grad{background:linear-gradient(135deg,var(--acc),var(--acc2))}
+.gtext{background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.dim{color:var(--dim)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px}
+.glass{background:rgba(18,22,34,.55);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.12);border-radius:18px}
+.pill{border-radius:999px}
+.chip{white-space:nowrap;display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:999px;background:var(--card2);font-size:10px;color:var(--txt)}
+.chip.acc{background:color-mix(in srgb,var(--acc) 22%,transparent);color:var(--acc)}
+.play{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:700;color:#06231e;letter-spacing:.02em;border-radius:999px}
+.play svg{width:12px;height:12px}
+.row{display:flex;align-items:center}
+.col{display:flex;flex-direction:column}
+.sp{flex:1}
+.ic{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* minecraft-ish blocks */
+.block{border-radius:8px;flex:none;image-rendering:pixelated;position:relative;overflow:hidden}
+.grass{background:linear-gradient(#64b33f 0 34%,#4f8f31 34% 40%,#8a5a33 40%);}
+.grass::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,rgba(0,0,0,.12) 0 3px,transparent 3px 7px),repeating-linear-gradient(0deg,rgba(255,255,255,.05) 0 3px,transparent 3px 6px)}
+.stone{background:#7c8088}.stone::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(45deg,rgba(0,0,0,.18) 0 3px,transparent 3px 8px)}
+.ender{background:radial-gradient(circle at 50% 50%,#3fe0c7 0 22%,#16564f 23% 40%,#0b1f24 41%)}
+.nether{background:linear-gradient(#b23a3a 0 40%,#6d1f24 40%)}.nether::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,rgba(0,0,0,.2) 0 2px,transparent 2px 6px)}
+.sand{background:#d9c58b}.sand::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(0,0,0,.08) 0 2px,transparent 2px 5px)}
+/* scenic pixel landscape */
+.scene{position:absolute;inset:0;background:linear-gradient(180deg,#141a3d 0%,#2c2466 38%,#7b3f7a 62%,#e0806b 80%,#f3b37a 100%)}
+.scene .stars{position:absolute;inset:0 0 45% 0;background-image:radial-gradient(1px 1px at 12% 20%,#fff9 50%,transparent),radial-gradient(1px 1px at 32% 8%,#fff8 50%,transparent),radial-gradient(1.5px 1.5px at 58% 26%,#fffa 50%,transparent),radial-gradient(1px 1px at 76% 12%,#fff8 50%,transparent),radial-gradient(1px 1px at 88% 30%,#fff7 50%,transparent),radial-gradient(1px 1px at 44% 34%,#fff6 50%,transparent)}
+.scene .aurora{position:absolute;left:-10%;right:-10%;top:6%;height:40%;background:radial-gradient(ellipse at 30% 60%,rgba(47,211,181,.45),transparent 60%),radial-gradient(ellipse at 70% 40%,rgba(139,124,255,.45),transparent 60%);filter:blur(18px)}
+.scene .hill{position:absolute;left:0;right:0;bottom:0}
+.scene .h1{height:46%;background:#2a1d4a;clip-path:polygon(0 40%,8% 40%,8% 30%,18% 30%,18% 44%,30% 44%,30% 22%,40% 22%,40% 36%,52% 36%,52% 18%,62% 18%,62% 32%,74% 32%,74% 26%,86% 26%,86% 40%,100% 40%,100% 100%,0 100%)}
+.scene .h2{height:30%;background:#1a1330;clip-path:polygon(0 30%,12% 30%,12% 50%,26% 50%,26% 24%,38% 24%,38% 42%,50% 42%,50% 30%,66% 30%,66% 48%,80% 48%,80% 20%,92% 20%,92% 38%,100% 38%,100% 100%,0 100%)}
+.scene .h3{height:14%;background:#0e0b1c}
+/* switch */
+.sw{width:28px;height:16px;border-radius:999px;background:#3a4252;position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff}
+.sw.on{background:var(--acc)}.sw.on::after{left:14px}
+.swatch{width:20px;height:20px;border-radius:50%;flex:none;border:2px solid transparent}
+.swatch.sel{outline:2px solid #fff;outline-offset:2px}
+.seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--card2);gap:2px}
+.seg span{padding:4px 10px;border-radius:999px;font-size:10.5px;color:var(--dim)}
+.seg span.on{background:var(--txt);color:#0c0f16;font-weight:600}
+.ring{border-radius:50%;display:grid;place-items:center;flex:none}
+.ring > div{border-radius:50%;background:var(--bg);display:grid;place-items:center;text-align:center}
+.avatar{width:22px;height:22px;border-radius:7px;background:linear-gradient(#6b4a2f 0 40%,#c89a6b 40%);flex:none}
+.bar{border-radius:4px;background:linear-gradient(180deg,var(--acc),color-mix(in srgb,var(--acc) 35%,transparent))}
+.dot{width:6px;height:6px;border-radius:50%;background:#43d17a;display:inline-block}
+</style></head><body><style>
+/* C2 · Split, beveled: square geometry with Aurora Client gem-facet bevels (light from upper left). */
+.c2 *{border-radius:0 !important}
+.c2 .win{--bg:#16171d;--panel:#1c1e26;--raised:#262934;--raised2:#2d303c;--txt:#e7e9f1;--dim:#8d92a6;--acc:#5c6bc0;--acc-hi:#7482d4;--acc-text:#9aa6ee;
+  background:var(--bg);color:var(--txt);height:430px;
+  border:6px solid;border-color:#3a3d4a #101117 #0b0c10 #2f3240;box-shadow:6px 8px 18px rgba(0,0,0,.55)}
+/* four planar facets: top brightest, then left, right, bottom */
+.bv{border:3px solid;border-color:rgba(255,255,255,.17) rgba(0,0,0,.30) rgba(0,0,0,.46) rgba(255,255,255,.09)}
+.bv2{border:2px solid;border-color:rgba(255,255,255,.17) rgba(0,0,0,.30) rgba(0,0,0,.46) rgba(255,255,255,.09)}
+.inset{border:2px solid;border-color:rgba(0,0,0,.50) rgba(255,255,255,.07) rgba(255,255,255,.13) rgba(0,0,0,.34);background:#121318}
+.face{background:linear-gradient(180deg,var(--raised2),var(--raised))}
+.panel{background:linear-gradient(180deg,#20222b,#1b1d25)}
+.accent{background:linear-gradient(180deg,var(--acc-hi),var(--acc));color:#fff}
+.drop{box-shadow:3px 4px 7px rgba(0,0,0,.45)}
+.c2 .dim{color:var(--dim)}
+.tag{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;font-size:10px;white-space:nowrap}
+.tag.acc{color:var(--acc-text);background:rgba(92,107,192,.18)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;height:26px;font-size:10.5px;white-space:nowrap}
+.navi{display:flex;align-items:center;gap:8px;padding:6px 8px;border:2px solid transparent}
+.navi.on{border-color:rgba(255,255,255,.14) rgba(0,0,0,.3) rgba(0,0,0,.45) rgba(255,255,255,.08);background:linear-gradient(180deg,#2f3344,#272a38)}
+.tabs{display:inline-flex;padding:3px;gap:3px}
+.tabs span{padding:4px 10px;font-size:10.5px;color:var(--dim);border:2px solid transparent}
+.tabs span.on{color:#fff;border-color:rgba(255,255,255,.2) rgba(0,0,0,.3) rgba(0,0,0,.45) rgba(255,255,255,.1);background:linear-gradient(180deg,var(--acc-hi),var(--acc))}
+.tg{width:30px;height:16px;position:relative;flex:none}
+.tg i{position:absolute;top:1px;left:1px;width:11px;height:10px;border:2px solid;border-color:rgba(255,255,255,.25) rgba(0,0,0,.3) rgba(0,0,0,.45) rgba(255,255,255,.12);background:linear-gradient(180deg,#9097ab,#6e7489)}
+.tg.on{background:rgba(92,107,192,.45)}
+.tg.on i{left:14px;background:linear-gradient(180deg,#fff,#d6dbf2)}
+.sq{width:24px;height:24px;flex:none}
+.sq.sel{outline:2px solid #fff;outline-offset:2px}
+.c2 .block{border-radius:0}
+.c2 .bar{border-radius:0;background:linear-gradient(180deg,var(--acc-hi),rgba(92,107,192,.35))}
+.hr{height:2px;background:linear-gradient(180deg,rgba(0,0,0,.45) 50%,rgba(255,255,255,.06) 50%)}
+</style>
+<div class="concept c2">
+<h2>C2 · Split, dark and bevelled</h2>
+<p class="lede">Concept C in dark mode, with square geometry and Aurora Client's gem-facet bevels. Every edge is a flat 45° chamfer lit from the upper left (top facet brightest, bottom darkest). Controls are raised, search fields and toggle tracks are sunken, and the window frame carries the wider bevel band with a down-right shadow. The default theme color is the Client's Indigo (#5C6BC0) on graphite (#16171D), so the launcher and the Client match out of the box.</p>
+
+<div class="label">Home (instance overview)</div>
+<div class="win">
+  <div class="col panel" style="position:absolute;left:0;top:0;bottom:0;width:176px;padding:10px 8px;gap:3px;border-right:2px solid #0d0e12">
+    <div class="row" style="gap:8px;padding:0 4px 10px"><div class="accent bv2" style="width:24px;height:24px;display:grid;place-items:center;font-weight:800">A</div><b style="font-size:13px">Aurora</b></div>
+    <div class="navi"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg> Discover</div>
+    <div class="navi"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3l-5 3 2 5 3-1v11h8V10l3 1 2-5-5-3a4 4 0 0 1-8 0z"/></svg> Skins</div>
+    <div class="navi"><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg> Import</div>
+    <div class="row dim" style="margin:10px 6px 4px;font-size:10px;letter-spacing:.08em">INSTANCES<span class="sp"></span><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+    <div class="navi on"><div class="block grass bv2" style="width:26px;height:26px"></div><div><b>Ephemera+Aurora</b><div class="dim" style="font-size:10px">26.2 · Fabric</div></div></div>
+    <div class="navi"><div class="block nether bv2" style="width:26px;height:26px"></div><div><b>Phenomena Test</b><div class="dim" style="font-size:10px">26.2 · Fabric</div></div></div>
+    <div class="navi"><div class="block sand bv2" style="width:26px;height:26px"></div><div><b>Sodium+Aurora</b><div class="dim" style="font-size:10px">26.3 · Fabric</div></div></div>
+    <div class="sp"></div>
+    <div class="hr" style="margin:6px 0"></div>
+    <div class="row" style="gap:8px;padding:4px 6px"><div class="avatar bv2" style="border-radius:0"></div><b>Spxcterr</b><span class="sp"></span><span class="dim"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span></div>
+  </div>
+  <div style="position:absolute;left:188px;right:10px;top:10px;bottom:10px">
+    <div class="face bv drop row" style="padding:12px;gap:12px;position:relative;overflow:hidden">
+      <div style="position:absolute;right:0;top:0;bottom:0;width:240px;background:linear-gradient(90deg,transparent,rgba(92,107,192,.22))"></div>
+      <div class="block grass bv" style="width:54px;height:54px"></div>
+      <div class="col" style="gap:5px;position:relative"><b style="font-size:18px">Ephemera+Aurora</b><div class="row" style="gap:4px"><span class="tag inset">26.2</span><span class="tag inset">Fabric 0.20.1</span><span class="tag acc">Aurora 3.10</span><span class="tag acc">Ephemera 1.6</span></div></div>
+      <div class="sp"></div>
+      <div class="btn accent bv drop" style="height:40px;width:124px;font-size:13px;font-weight:700;position:relative"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg> PLAY</div>
+    </div>
+    <div class="tabs inset" style="margin:10px 0"><span class="on">Overview</span><span>Mods</span><span>Resource packs</span><span>Shaders</span><span>Worlds</span><span>Logs</span><span>Settings</span></div>
+    <div class="row" style="gap:10px;align-items:stretch">
+      <div class="face bv drop" style="flex:1;padding:12px">
+        <div class="row"><b>Playtime</b><span class="sp"></span><span class="dim"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span></div>
+        <div style="font-size:22px;font-weight:700;margin-top:8px">14h 46m</div><div class="dim">51 sessions · last 2 days ago</div>
+        <div class="inset row" style="gap:4px;align-items:flex-end;height:46px;margin-top:10px;padding:4px"><div class="bar" style="flex:1;height:30%"></div><div class="bar" style="flex:1;height:55%"></div><div class="bar" style="flex:1;height:20%"></div><div class="bar" style="flex:1;height:80%"></div><div class="bar" style="flex:1;height:45%"></div><div class="bar" style="flex:1;height:100%"></div><div class="bar" style="flex:1;height:12%"></div></div>
+      </div>
+      <div class="face bv drop" style="flex:1.6;padding:12px">
+        <div class="row"><b>Quick play</b><span class="sp"></span><span class="dim">Worlds · Servers</span></div>
+        <div class="col" style="gap:6px;margin-top:8px">
+          <div class="row panel bv2" style="gap:8px;padding:5px"><div class="block grass bv2" style="width:28px;height:28px"></div><div><b>Survival 2026</b><div class="dim">Survival · 2 days ago</div></div><span class="sp"></span><span class="btn accent bv2" style="height:22px"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg> Play</span></div>
+          <div class="row panel bv2" style="gap:8px;padding:5px"><div class="block stone bv2" style="width:28px;height:28px"></div><div><b>Redstone Lab</b><div class="dim">Creative · last week</div></div><span class="sp"></span><span class="btn accent bv2" style="height:22px"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg> Play</span></div>
+          <div class="row panel bv2" style="gap:8px;padding:5px"><div class="block ender bv2" style="width:28px;height:28px"></div><div><b>Hypixel</b><div class="dim"><span class="dot"></span> 42,108 online · 38 ms</div></div><span class="sp"></span><span class="btn accent bv2" style="height:22px"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg> Join</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="label">Instance · Mods</div>
+<div class="win">
+  <div class="col panel" style="position:absolute;left:0;top:0;bottom:0;width:176px;padding:10px 8px;gap:3px;border-right:2px solid #0d0e12">
+    <div class="row" style="gap:8px;padding:0 4px 10px"><div class="accent bv2" style="width:24px;height:24px;display:grid;place-items:center;font-weight:800">A</div><b style="font-size:13px">Aurora</b></div>
+    <div class="navi"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg> Discover</div><div class="navi"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3l-5 3 2 5 3-1v11h8V10l3 1 2-5-5-3a4 4 0 0 1-8 0z"/></svg> Skins</div><div class="navi"><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg> Import</div>
+    <div class="row dim" style="margin:10px 6px 4px;font-size:10px;letter-spacing:.08em">INSTANCES<span class="sp"></span><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+    <div class="navi on"><div class="block grass bv2" style="width:26px;height:26px"></div><div><b>Ephemera+Aurora</b><div class="dim" style="font-size:10px">26.2 · Fabric</div></div></div>
+    <div class="navi"><div class="block nether bv2" style="width:26px;height:26px"></div><div><b>Phenomena Test</b><div class="dim" style="font-size:10px">26.2 · Fabric</div></div></div>
+    <div class="navi"><div class="block sand bv2" style="width:26px;height:26px"></div><div><b>Sodium+Aurora</b><div class="dim" style="font-size:10px">26.3 · Fabric</div></div></div>
+    <div class="sp"></div><div class="hr" style="margin:6px 0"></div>
+    <div class="row" style="gap:8px;padding:4px 6px"><div class="avatar bv2" style="border-radius:0"></div><b>Spxcterr</b><span class="sp"></span><span class="dim"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span></div>
+  </div>
+  <div style="position:absolute;left:188px;right:10px;top:10px;bottom:10px">
+    <div class="row" style="gap:10px"><div class="block grass bv2" style="width:32px;height:32px"></div><b style="font-size:15px">Ephemera+Aurora</b><span class="sp"></span><div class="btn accent bv drop" style="height:32px;width:96px;font-weight:700"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg> PLAY</div></div>
+    <div class="tabs inset" style="margin:10px 0"><span>Overview</span><span class="on">Mods</span><span>Resource packs</span><span>Shaders</span><span>Worlds</span><span>Logs</span><span>Settings</span></div>
+    <div class="face bv drop" style="padding:8px 10px">
+      <div class="row" style="gap:8px;padding:2px 0 8px"><div class="inset row" style="flex:1;gap:6px;padding:5px 8px"><span class="dim"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg> Search 24 mods</span></div><span class="btn face bv2"><svg class="ic" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8m0-4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16m0 4v-4h-4"/></svg> Check updates</span><span class="btn accent bv2"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> Add from Modrinth</span></div>
+      <div class="hr"></div>
+      <div class="row" style="padding:7px 2px;gap:10px"><div class="block accent bv2" style="width:26px;height:26px"></div><div><b>Aurora Client</b> <span class="tag acc">Managed</span><div class="dim">3.10.0 · Kalib</div></div><span class="sp"></span><span class="btn accent bv2" style="height:22px"><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg> Update to 3.11.0</span><div class="tg on inset"><i></i></div></div>
+      <div class="hr"></div>
+      <div class="row" style="padding:7px 2px;gap:10px"><div class="block bv2" style="width:26px;height:26px;background:#111;color:#fff;display:grid;place-items:center;font-weight:900">E</div><div><b>Ephemera</b> <span class="tag acc">Managed</span><div class="dim">1.6.0 · Kalib</div></div><span class="sp"></span><span class="dim">Up to date</span><div class="tg on inset"><i></i></div></div>
+      <div class="hr"></div>
+      <div class="row" style="padding:7px 2px;gap:10px"><div class="block sand bv2" style="width:26px;height:26px"></div><div><b>Fabric API</b><div class="dim">0.169.0+26.2 · Modrinth</div></div><span class="sp"></span><span class="dim">Up to date</span><div class="tg on inset"><i></i></div></div>
+      <div class="hr"></div>
+      <div class="row" style="padding:7px 2px;gap:10px"><div class="block stone bv2" style="width:26px;height:26px"></div><div><b>Mod Menu</b><div class="dim">17.0.0 · Modrinth</div></div><span class="sp"></span><span class="dim">Disabled</span><div class="tg inset"><i></i></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="label">Customization (Advanced expanded)</div>
+<div class="win">
+  <div class="col panel" style="position:absolute;left:0;top:0;bottom:0;width:176px;padding:10px 8px;gap:3px;border-right:2px solid #0d0e12">
+    <div class="row" style="gap:8px;padding:0 4px 10px"><span class="dim"><svg class="ic" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><b style="font-size:13px">Settings</b></div>
+    <div class="navi on"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-1.2-1-1.5-1-2.5s.8-1.5 2-1.5H17a4 4 0 0 0 4-4c0-4.7-4-8.5-9-8.5z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg> Customization</div>
+    <div class="navi"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg> General</div><div class="navi"><svg class="ic" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg> Java &amp; memory</div><div class="navi"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3l-5 3 2 5 3-1v11h8V10l3 1 2-5-5-3a4 4 0 0 1-8 0z"/></svg> Accounts</div><div class="navi"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg> Network</div>
+  </div>
+  <div style="position:absolute;left:188px;right:10px;top:10px;bottom:10px">
+    <b style="font-size:17px">Customization</b>
+    <div class="face bv drop" style="margin-top:10px;padding:12px">
+      <div class="row"><b>Theme color</b><span class="sp"></span><div class="tabs inset"><span class="on">Dark</span><span>Light</span><span>Auto</span></div></div>
+      <div class="row" style="gap:10px;margin-top:10px">
+        <div class="sq bv2 sel" style="background:#5c6bc0" title="Indigo"></div><div class="sq bv2" style="background:#3b82f6"></div><div class="sq bv2" style="background:#2fb7a3"></div><div class="sq bv2" style="background:#5aa63a"></div><div class="sq bv2" style="background:#e8b923"></div><div class="sq bv2" style="background:#d9452b"></div><div class="sq bv2" style="background:#c2497f"></div><div class="sq bv2" style="background:#8f4fd6"></div><div class="sq bv2" style="background:#c9ccd6"></div>
+        <span class="sp"></span><div class="inset row" style="gap:6px;padding:3px 8px"><div class="sq" style="width:14px;height:14px;background:#5c6bc0"></div><span>#5C6BC0</span></div>
+      </div>
+    </div>
+    <div class="face bv drop" style="margin-top:10px;padding:10px 12px">
+      <div class="row"><b>Advanced</b><span class="dim" style="margin-left:6px">Base theme, fonts, sidebar, window, privacy</span><span class="sp"></span><span class="dim" style="transform:rotate(180deg);display:inline-flex"><svg class="ic" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></div>
+      <div class="hr" style="margin:8px 0"></div>
+      <div class="col" style="gap:8px">
+        <div class="row"><span>Base theme</span><span class="sp"></span><span class="btn face bv2" style="height:22px">Aurora Graphite <svg class="ic" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></div>
+        <div class="row"><span>Font and size</span><span class="sp"></span><span class="btn face bv2" style="height:22px">System · 100% <svg class="ic" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></div>
+        <div class="row"><span>Sidebar icons</span><span class="sp"></span><div class="tg on inset"><i></i></div></div>
+        <div class="row"><span>Use system title bar</span><span class="sp"></span><div class="tg inset"><i></i></div></div>
+        <div class="row"><span>Hide usernames, skins and server addresses</span><span class="sp"></span><div class="tg inset"><i></i></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</body></html>
