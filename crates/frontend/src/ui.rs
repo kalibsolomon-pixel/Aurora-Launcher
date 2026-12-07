@@ -997,10 +997,11 @@ fn nav_icon(symbol: &'static str, selected: bool, cx: &App) -> AnyElement {
 }
 
 /// A Material Symbol for a footer button.
+/// A utility button's symbol beside the logo: small and muted, so the logo and the pages lead.
 fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
     div()
-        .size(crate::aurora_ui::tokens::NAV_ICON)
-        .child(symbols::icon(Some(symbol), cx.theme().sidebar_foreground))
+        .size(crate::aurora_ui::tokens::ICON_INLINE)
+        .child(symbols::icon(Some(symbol), cx.theme().muted_foreground))
         .into_any_element()
 }
 
