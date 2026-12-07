@@ -934,7 +934,7 @@ impl InstanceSettingsSubpage {
             },
             None => {
                 let backend = self.backend_handle.clone();
-                let mut col = v_flex().gap(SPACE_1).items_start().child(
+                let mut col = v_flex().w_full().gap(SPACE_1).items_start().child(
                     Button::new("add_ephemera")
                         .small()
                         .icon(PandoraIcon::Plus)
@@ -967,7 +967,7 @@ impl InstanceSettingsSubpage {
             },
         };
 
-        let mut section = v_flex().gap(SPACE_2).items_start().child(client_row).child(ephemera_row);
+        let mut section = v_flex().w_full().gap(SPACE_2).items_start().child(client_row).child(ephemera_row);
         if let Some(banner) = crate::modals::add_aurora::render_conflict_banners(
             instance_id, status, &self.backend_handle, mods_locked, cx,
         ) {

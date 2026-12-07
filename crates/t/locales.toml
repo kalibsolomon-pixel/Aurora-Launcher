@@ -5342,7 +5342,7 @@ en = "Switch on what this group shares."
 [aurora.sync_waiting]
 en = "${count: &str} waiting: ${names: &str} (linked when next closed or started)"
 [aurora.sync_file_status]
-en = "Synced across ${total: &str} instances"
+en = "Shared by ${total: &str}"
 [aurora.sync_folder_status]
 en = "Shared by ${count: &str} of ${total: &str}"
 [aurora.sync_outside]

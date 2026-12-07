@@ -8,7 +8,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, Selectable
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -861,13 +861,17 @@ impl Render for InstanceContentSubpage {
             .gap_3()
             .items_center()
             .child(div().child(Select::new(&self.sort_dropdown).small().title_prefix(t::instance::content::sort_prefix())))
-            .child(h_flex().gap_1()
-                .child(div().text_sm().child(t::instance::content::enabled_first()))
-                .child(Switch::new("enabled_first")
-                    .checked(sort_enabled_first)
-                    .on_click(cx.listener(|this, checked, _, cx| {
+            // A sort option, so a pressed toggle beside the sort menu rather than a switch that reads as
+            // "turn everything on".
+            .child(Button::new("enabled_first")
+                    .small()
+                    .compact()
+                    .selected(sort_enabled_first)
+                    .when(sort_enabled_first, |button| button.icon(PandoraIcon::Check))
+                    .label(t::instance::content::enabled_first())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let config = InterfaceConfig::get_mut(cx);
-                        let enabled_first = *checked;
+                        let enabled_first = !sort_enabled_first;
 
                         if this.content_type.sort_enabled_first(config) == enabled_first {
                             return;
@@ -887,7 +891,6 @@ impl Render for InstanceContentSubpage {
                         });
                         cx.notify();
                     }))
-                )
             )
             .absolute()
             .top(SPACE_1)
