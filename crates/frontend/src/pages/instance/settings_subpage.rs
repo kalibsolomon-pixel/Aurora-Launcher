@@ -756,7 +756,6 @@ impl InstanceSettingsSubpage {
                         Button::new("recovery_repair")
                             .small()
                             .compact()
-                            .primary()
                             .label(t::aurora::recovery_repair())
                             .disabled(busy || !stopped)
                             .when(!stopped, |button| button.tooltip("Close all Minecraft instances before repairing the shared game files."))
@@ -1312,7 +1311,6 @@ impl InstanceSettingsSubpage {
 
 impl Render for InstanceSettingsSubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let header = div().font_weight(FontWeight::SEMIBOLD).child(t::settings::title());
 
         let memory_override_enabled = self.memory_override_enabled;
         let wrapper_command_enabled = self.wrapper_command_enabled;
@@ -1694,7 +1692,7 @@ impl Render for InstanceSettingsSubpage {
                     }
                 })
             ))
-            .child(Button::new("shortcut").label(t::instance::create_shortcut()).icon(PandoraIcon::ExternalLink).overflow_x_hidden().primary().on_click({
+            .child(Button::new("shortcut").label(t::instance::create_shortcut()).icon(PandoraIcon::ExternalLink).overflow_x_hidden().on_click({
                 let instance = self.instance.clone();
                 let backend_handle = self.backend_handle.clone();
                 move |_: &ClickEvent, _, cx| {
@@ -1769,21 +1767,24 @@ impl Render for InstanceSettingsSubpage {
                 }
             }));
 
-        let column = |content, cx: &App| {
-            components::card(cx).flex_1().min_w_0().min_h_0().h_full().child(content)
-        };
-        v_flex()
-            .size_full()
-            .gap(SPACE_2)
-            .child(header)
-            .child(h_flex()
-                .w_full()
+        // Three cards, each under a short heading.
+        let column = |title: &'static str, content, cx: &App| {
+            components::card(cx)
+                .flex()
+                .flex_col()
+                .gap(SPACE_2)
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
-                .gap(SPACE_3)
-                .child(column(basic_content, cx))
-                .child(column(runtime_content, cx))
-                .child(column(actions_content, cx))
-            )
+                .h_full()
+                .child(components::section_title(title, cx).px_0().pt_0())
+                .child(div().flex_1().min_h_0().child(content))
+        };
+        h_flex()
+            .size_full()
+            .gap(SPACE_3)
+            .child(column(t::aurora::settings_column_instance(), basic_content, cx))
+            .child(column(t::aurora::settings_column_game(), runtime_content, cx))
+            .child(column(t::aurora::settings_column_manage(), actions_content, cx))
     }
 }

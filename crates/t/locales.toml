@@ -5826,3 +5826,9 @@ en = "Played ${when: &str}"
 en = "LOADER"
 [modrinth.filters.refine]
 en = "REFINE"
+[aurora.settings_column_instance]
+en = "INSTANCE"
+[aurora.settings_column_game]
+en = "GAME"
+[aurora.settings_column_manage]
+en = "MANAGE"
