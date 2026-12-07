@@ -5431,3 +5431,15 @@ en = "Running Ephemera alongside ${names: &str} crashes Minecraft. Disable the c
 en = "Disable conflicting & enable Ephemera"
 [aurora.enable_anyway]
 en = "Enable anyway"
+[aurora.readiness_sign_in]
+en = "Sign in"
+[aurora.readiness_choose_account]
+en = "Choose account"
+[aurora.readiness_review_mods]
+en = "Review mods"
+[aurora.readiness_open_settings]
+en = "Open settings"
+[aurora.readiness_open_worlds]
+en = "Open worlds"
+[aurora.readiness_play_offline]
+en = "Play offline"

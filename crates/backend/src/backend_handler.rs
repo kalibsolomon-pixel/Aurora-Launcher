@@ -347,6 +347,12 @@ impl BackendState {
                 self.send.send(instance.create_modify_message());
                 self.restore_mods_folder_if_stopped(instance);
             },
+            MessageToBackend::CheckPlayReadiness { id, quick_play, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.check_play_readiness(id, quick_play));
+                });
+            },
             MessageToBackend::StartInstanceByName { name, quick_play } => {
                 let mut id = None;
 
@@ -360,16 +366,23 @@ impl BackendState {
                 }
 
                 if let Some(id) = id {
-                    self.start_instance(id, quick_play, None, Default::default()).await
+                    let readiness = self.check_play_readiness(id, quick_play.clone());
+                    for notice in readiness.notices {
+                        self.send.send(MessageToFrontend::PlayReadinessNotice(notice));
+                    }
+                    if readiness.ready {
+                        self.start_instance(id, quick_play, false, None, Default::default()).await
+                    }
                 }
             },
             MessageToBackend::StartInstance {
                 id,
                 quick_play,
+                offline,
                 live_game_output,
                 modal_action,
             } => {
-                self.start_instance(id, quick_play, live_game_output, modal_action).await
+                self.start_instance(id, quick_play, offline, live_game_output, modal_action).await
             },
             MessageToBackend::StartQuickplayInstance {
                 preset,
@@ -381,7 +394,7 @@ impl BackendState {
                 let Some(id) = self.setup_quickplay_instance(preset, minecraft_version, &modal_action).await else {
                     return;
                 };
-                self.start_instance(id, quick_play, live_game_output, modal_action).await
+                self.start_instance(id, quick_play, false, live_game_output, modal_action).await
             },
             MessageToBackend::SetContentEnabled { id, content_ids: mod_ids, enabled } => {
                 let (mods_dir, newly_enabled_mods, cannot_modify_while_running) = {
@@ -2108,12 +2121,13 @@ impl BackendState {
         self: &Arc<Self>,
         id: InstanceID,
         quick_play: Option<QuickPlayLaunch>,
+        offline: bool,
         live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
         modal_action: ModalAction
     ) {
         let keepalive = KeepAlive::new();
 
-        let (dot_minecraft, mut configuration) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+        let (instance_name, dot_minecraft, mut configuration) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
             if let Some(launch_keepalive) = &instance.launch_keepalive && launch_keepalive.is_alive() {
                 modal_action.set_finished_with_error("Can't launch instance, already launching".into());
                 return;
@@ -2126,7 +2140,7 @@ impl BackendState {
             });
             self.send.send(instance.create_modify_message());
 
-            (instance.dot_minecraft_path.clone(), instance.configuration.get().clone())
+            (Arc::<str>::from(instance.name.as_str()), instance.dot_minecraft_path.clone(), instance.configuration.get().clone())
         } else {
             self.send.send_error("Can't launch instance, unknown id");
             modal_action.set_finished_with_error("Can't launch instance, unknown id".into());
@@ -2147,9 +2161,78 @@ impl BackendState {
             }
         }
 
-        let Some(login_info) = self.get_login_info(&modal_action, configuration.preferred_account).await else {
-            modal_action.set_finished_with_error("Unable to log in to Minecraft account".into());
-            return;
+        let login_info = match self.get_login_info(&modal_action, configuration.preferred_account, offline).await {
+            crate::LoginOutcome::Authenticated(login_info) => {
+                if offline {
+                    self.send.send_info(format!(
+                        "Launching {} in offline mode as {}.",
+                        instance_name, login_info.username
+                    ));
+                }
+                login_info
+            },
+            crate::LoginOutcome::OfflineFallbackAvailable { username } => {
+                let (message, action) = match &quick_play {
+                    Some(QuickPlayLaunch::Realms(_)) => (
+                        format!("Could not verify your Microsoft account ({username}). Minecraft Realms requires online sign-in."),
+                        Some(bridge::message::PlayReadinessAction::ChooseAccount),
+                    ),
+                    Some(QuickPlayLaunch::Multiplayer(_)) => (
+                        format!("Could not verify your Microsoft account ({username}). You can play offline, though online-mode servers require Microsoft sign-in."),
+                        Some(bridge::message::PlayReadinessAction::PlayOffline {
+                            id,
+                            instance_name: instance_name.clone(),
+                            quick_play: quick_play.clone(),
+                        }),
+                    ),
+                    _ => (
+                        format!("Could not verify your Microsoft account ({username}). You can still play offline."),
+                        Some(bridge::message::PlayReadinessAction::PlayOffline {
+                            id,
+                            instance_name: instance_name.clone(),
+                            quick_play: quick_play.clone(),
+                        }),
+                    ),
+                };
+                self.send.send(MessageToFrontend::PlayReadinessNotice(
+                    bridge::message::PlayReadinessNotice {
+                        title: "Microsoft sign-in failed".into(),
+                        message: message.into(),
+                        is_blocker: true,
+                        action,
+                    },
+                ));
+                modal_action.request_cancel.cancel();
+                return;
+            },
+            crate::LoginOutcome::NoAccount { has_any_accounts } => {
+                let (title, message, action) = if has_any_accounts {
+                    (
+                        "Choose an account",
+                        "Select a Minecraft account before playing.",
+                        bridge::message::PlayReadinessAction::ChooseAccount,
+                    )
+                } else {
+                    (
+                        "Sign in to play",
+                        "No Minecraft account is signed in yet. Sign in with Microsoft or add an account.",
+                        bridge::message::PlayReadinessAction::SignIn,
+                    )
+                };
+                self.send.send(MessageToFrontend::PlayReadinessNotice(
+                    bridge::message::PlayReadinessNotice {
+                        title: title.into(),
+                        message: message.into(),
+                        is_blocker: true,
+                        action: Some(action),
+                    },
+                ));
+                modal_action.request_cancel.cancel();
+                return;
+            },
+            crate::LoginOutcome::Cancelled => {
+                return;
+            },
         };
 
         if modal_action.get_finished_at().is_some() || modal_action.has_requested_cancel() {

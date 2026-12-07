@@ -162,7 +162,7 @@ lacks. Work proceeds roughly in this order:
 3. Ephemera renderer conflict handling (Sodium, Iris, VulkanMod, Nvidium), and
    adding Aurora Client or Ephemera to an existing Fabric instance. (Done.)
 4. Play readiness: why Play won't work and the fix, shown as the launcher's
-   fading notifications.
+   fading notifications. (Done.)
 5. Crash cause detection and Mod Bisect.
 6. Aurora Client update safety: a review before applying, the previous JAR kept
    for rollback, and old JAR cleanup.
@@ -207,6 +207,15 @@ Done so far:
   `.disabled` and notifies the user; toggling a conflicting mod on warns
   immediately, and Mods and Settings show inline conflict banners with one-click
   disable actions.
+- Play readiness: `crates/aurora/src/readiness.rs` and
+  `crates/backend/src/readiness.rs` check account selection, custom Java
+  existence, memory bounds, quick-play targets/version support and active
+  Ephemera/Aurora mod conflicts before launch. Blockers and quick-play
+  advisories appear as the launcher's animated fading notifications with
+  one-click fix actions (Sign in, Choose account, Review mods, Open settings,
+  Open worlds). When Microsoft sign-in fails during launch, the launcher offers
+  an explicit Play offline button on a fading notification instead of silently
+  falling back to offline mode.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

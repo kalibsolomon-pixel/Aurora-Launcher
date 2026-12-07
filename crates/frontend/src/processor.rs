@@ -158,6 +158,14 @@ impl Processor {
                     window.push_notification(notification, cx);
                 });
             },
+            MessageToFrontend::PlayReadinessNotice(_) => {
+                self.with_main_window(message, cx, |processor, message, window, cx| {
+                    let MessageToFrontend::PlayReadinessNotice(notice) = message else {
+                        unreachable!();
+                    };
+                    crate::readiness::push_readiness_notice(notice, &processor.data, window, cx);
+                });
+            },
             MessageToFrontend::Refresh => {
                 let Some(handle) = self.main_window_handle else {
                     return;

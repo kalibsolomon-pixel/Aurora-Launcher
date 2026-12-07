@@ -31,6 +31,7 @@ pub mod icon;
 pub mod interface_config;
 pub mod png_render_cache;
 pub mod processor;
+pub mod readiness;
 pub mod root;
 pub mod settings;
 pub mod skin_renderer;

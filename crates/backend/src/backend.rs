@@ -1415,49 +1415,59 @@ impl BackendState {
 
     }
 
-    pub async fn get_login_info(&self, modal_action: &ModalAction, instance_account: Option<Uuid>) -> Option<MinecraftLoginInfo> {
-        let selected_account_with_name = {
+    pub async fn get_login_info(
+        &self,
+        modal_action: &ModalAction,
+        instance_account: Option<Uuid>,
+        force_offline: bool,
+    ) -> LoginOutcome {
+        let (has_any_accounts, selected_account_with_name) = {
             let mut account_info = self.account_info.write();
             let account_info = account_info.get();
+            let has_any = !account_info.accounts.is_empty();
 
             if let Some(uuid) = instance_account.or(account_info.selected_account) {
                 if let Some(account) = account_info.accounts.get(&uuid) {
-                    if account.offline {
-                        return Some(MinecraftLoginInfo {
+                    if account.offline || force_offline {
+                        return LoginOutcome::Authenticated(MinecraftLoginInfo {
                             uuid,
                             username: account.username.clone(),
-                            access_token: None
-                        })
+                            access_token: None,
+                        });
                     }
-                    Some((uuid, account.username.clone()))
+                    (has_any, Some((uuid, account.username.clone())))
                 } else {
-                    None
+                    (has_any, None)
                 }
             } else {
-                None
+                (has_any, None)
             }
         };
 
-        let selected_account = selected_account_with_name.as_ref().map(|v| v.0);
-        let Some((profile, access_token)) = self.login_flow(modal_action, selected_account).await else {
-            if let Some((uuid, username)) = selected_account_with_name {
-                self.send.send_error("Unable to log into Minecraft account, using offline mode...");
-                return Some(MinecraftLoginInfo {
-                    uuid,
-                    username,
-                    access_token: None,
-                });
-            }
-
-            return None;
+        let Some((selected_uuid, selected_username)) = selected_account_with_name else {
+            return LoginOutcome::NoAccount { has_any_accounts };
         };
 
-        Some(MinecraftLoginInfo {
+        let Some((profile, access_token)) = self.login_flow(modal_action, Some(selected_uuid)).await else {
+            if modal_action.has_requested_cancel() {
+                return LoginOutcome::Cancelled;
+            }
+            return LoginOutcome::OfflineFallbackAvailable { username: selected_username };
+        };
+
+        LoginOutcome::Authenticated(MinecraftLoginInfo {
             uuid: profile.id,
             username: profile.name.clone(),
             access_token: Some(access_token),
         })
     }
+}
+
+pub enum LoginOutcome {
+    Authenticated(MinecraftLoginInfo),
+    OfflineFallbackAvailable { username: Arc<str> },
+    Cancelled,
+    NoAccount { has_any_accounts: bool },
 }
 
 impl BackendStateFileWatching {

@@ -29,6 +29,7 @@ mod id_slab;
 mod persistent;
 mod playtime_history;
 mod quickplay_presets;
+mod readiness;
 mod server_list_pinger;
 mod shortcut;
 mod skin_manager;

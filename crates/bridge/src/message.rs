@@ -188,9 +188,16 @@ pub enum MessageToBackend {
         name: String,
         quick_play: Option<QuickPlayLaunch>
     },
+    /// Checks whether an instance is ready to launch (account, custom Java, memory, quick play, mod conflicts).
+    CheckPlayReadiness {
+        id: InstanceID,
+        quick_play: Option<QuickPlayLaunch>,
+        channel: tokio::sync::oneshot::Sender<PlayReadinessResult>,
+    },
     StartInstance {
         id: InstanceID,
         quick_play: Option<QuickPlayLaunch>,
+        offline: bool,
         live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
         modal_action: ModalAction,
     },
@@ -449,6 +456,7 @@ pub enum MessageToFrontend {
         notification_type: BridgeNotificationType,
         message: Arc<str>,
     },
+    PlayReadinessNotice(PlayReadinessNotice),
     AccountsUpdated {
         accounts: Arc<[Account]>,
         selected_account: Option<Uuid>,
@@ -673,4 +681,38 @@ pub struct AuroraAddPreview {
     pub conflicts: Vec<AuroraModConflict>,
     pub will_install_fabric_api: bool,
     pub fabric_loader_upgrade: Option<(Arc<str>, Arc<str>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayReadinessAction {
+    SignIn,
+    ChooseAccount,
+    OpenMods {
+        instance_name: Arc<str>,
+    },
+    OpenSettings {
+        instance_name: Arc<str>,
+    },
+    OpenWorlds {
+        instance_name: Arc<str>,
+    },
+    PlayOffline {
+        id: InstanceID,
+        instance_name: Arc<str>,
+        quick_play: Option<QuickPlayLaunch>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayReadinessNotice {
+    pub title: Arc<str>,
+    pub message: Arc<str>,
+    pub is_blocker: bool,
+    pub action: Option<PlayReadinessAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayReadinessResult {
+    pub ready: bool,
+    pub notices: Vec<PlayReadinessNotice>,
 }

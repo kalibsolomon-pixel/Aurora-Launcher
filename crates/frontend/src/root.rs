@@ -166,6 +166,51 @@ pub fn start_instance(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    data.backend_handle.send(MessageToBackend::CheckPlayReadiness {
+        id,
+        quick_play: quick_play.clone(),
+        channel: tx,
+    });
+
+    let window_handle = window.window_handle();
+    let data = data.clone();
+    cx.spawn(async move |cx| {
+        let Ok(result) = rx.await else {
+            return;
+        };
+        _ = cx.update_window(window_handle, |_, window, cx| {
+            for notice in result.notices {
+                crate::readiness::push_readiness_notice(notice, &data, window, cx);
+            }
+            if result.ready {
+                launch_instance_now(id, name, quick_play, false, &data, window, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn start_instance_offline(
+    id: InstanceID,
+    name: SharedString,
+    quick_play: Option<QuickPlayLaunch>,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    launch_instance_now(id, name, quick_play, true, data, window, cx);
+}
+
+fn launch_instance_now(
+    id: InstanceID,
+    name: SharedString,
+    quick_play: Option<QuickPlayLaunch>,
+    offline: bool,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let modal_action = ModalAction::default();
 
     // Remove any stale live game outputs
@@ -187,6 +232,7 @@ pub fn start_instance(
     data.backend_handle.send(MessageToBackend::StartInstance {
         id,
         quick_play,
+        offline,
         live_game_output,
         modal_action: modal_action.clone(),
     });
