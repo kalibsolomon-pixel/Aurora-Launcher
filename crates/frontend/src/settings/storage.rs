@@ -153,10 +153,11 @@ impl Render for StorageManagerView {
                 .into_any_element();
         };
 
+        // Refresh sits on the total's line, not floating beside the label above it.
         let header = h_flex()
             .w_full()
             .gap(SPACE_2)
-            .items_center()
+            .items_end()
             .child(
                 v_flex()
                     .flex_1()

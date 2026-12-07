@@ -212,6 +212,8 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
     let today = chrono::Utc::now().date_naive();
     let last = days.len() - 1;
 
+    // An empty chart has no scale to show, so its guide lines go too.
+    let has_play = days.iter().any(|secs| *secs > 0);
     let guide =
         |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = days.iter().enumerate().map(|(index, secs)| {
@@ -301,8 +303,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
                 div()
                     .relative()
                     .size_full()
-                    .child(guide(relative(0.0)))
-                    .child(guide(relative(0.5)))
+                    .when(has_play, |chart| chart.child(guide(relative(0.0))).child(guide(relative(0.5))))
                     .child(h_flex().size_full().items_end().gap(SPACE_3).children(bars)),
             ),
         )
@@ -317,6 +318,8 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
     let today = chrono::Utc::now().date_naive();
     let last = days.len() - 1;
 
+    // An empty chart has no scale to show, so its guide lines go too.
+    let has_play = days.iter().any(|secs| *secs > 0);
     let guide =
         |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = days.iter().enumerate().map(|(index, secs)| {
@@ -391,8 +394,7 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
                 div()
                     .relative()
                     .size_full()
-                    .child(guide(relative(0.0)))
-                    .child(guide(relative(0.5)))
+                    .when(has_play, |chart| chart.child(guide(relative(0.0))).child(guide(relative(0.5))))
                     .child(h_flex().size_full().items_end().gap(px(3.0)).children(bars)),
             ),
         )
@@ -417,6 +419,8 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
         (year, month)
     };
 
+    // An empty chart has no scale to show, so its guide lines go too.
+    let has_play = months.iter().any(|secs| *secs > 0);
     let guide =
         |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = months.iter().enumerate().map(|(index, secs)| {
@@ -488,8 +492,7 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
                 div()
                     .relative()
                     .size_full()
-                    .child(guide(relative(0.0)))
-                    .child(guide(relative(0.5)))
+                    .when(has_play, |chart| chart.child(guide(relative(0.0))).child(guide(relative(0.5))))
                     .child(h_flex().size_full().items_end().gap(SPACE_1).children(bars)),
             ),
         )
