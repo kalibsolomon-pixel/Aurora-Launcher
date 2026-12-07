@@ -298,6 +298,11 @@ impl Render for ImportPage {
                             modal_action: modal_action.clone()
                         });
 
+                        // Back to the launcher choice, so the same job can't be imported twice by another click.
+                        page.import_from = None;
+                        page.import_job = None;
+                        page.import_from_path = None;
+
                         let title = SharedString::new(label.clone());
                         crate::modals::generic::show_modal(window, cx, title, t::import::error_importing().into(), modal_action);
                     }))

@@ -105,7 +105,7 @@ pub fn try_load_from_other_launcher_formats(folder: &Path) -> Option<InstanceCon
     None
 }
 
-pub async fn import_from_other_launcher(backend: &BackendState, launcher: OtherLauncher, import_job: ImportFromOtherLauncherJob, modal_action: ModalAction) {
+pub async fn import_from_other_launcher(backend: &std::sync::Arc<BackendState>, launcher: OtherLauncher, import_job: ImportFromOtherLauncherJob, modal_action: ModalAction) {
     match launcher {
         OtherLauncher::Prism | OtherLauncher::MultiMC => {
             import_from_multimc(backend, import_job, modal_action).await;
@@ -125,7 +125,9 @@ pub async fn import_from_other_launcher(backend: &BackendState, launcher: OtherL
             import_from_atlauncher(backend, import_job, modal_action).await;
         }
         OtherLauncher::Aurora2 => {
-            aurora2::import_from_aurora2(backend, import_job, modal_action);
+            // Copying 2.x instances is slow file work, so it runs off the backend's async threads.
+            let backend = backend.clone();
+            tokio::task::spawn_blocking(move || aurora2::import_from_aurora2(&backend, import_job, modal_action));
         }
     }
 }

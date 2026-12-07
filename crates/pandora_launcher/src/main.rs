@@ -55,6 +55,8 @@ fn main() {
     _ = std::env::set_current_dir(&launcher_dir);
 
     let socket = launcher_dir.join("launcher.sock");
+    #[cfg(windows)]
+    let pipe_name = windows_pipe_name(&launcher_dir);
 
     let lockfile_path = launcher_dir.join("launcher.lock");
     let lockfile = match OpenOptions::new().read(true).write(true).create(true).open(&lockfile_path) {
@@ -82,7 +84,7 @@ fn main() {
         #[cfg(unix)]
         let bind = PlatformListener::bind(&socket);
         #[cfg(windows)]
-        let bind = PlatformListener::bind(std::ffi::OsStr::new("aurora-launcher-socket"));
+        let bind = PlatformListener::bind(std::ffi::OsStr::new(&pipe_name));
 
         let mut listener = match bind {
             Ok(listener) => listener,
@@ -205,7 +207,7 @@ fn main() {
             #[cfg(unix)]
             let connect = PlatformClientStream::connect(&socket).await;
             #[cfg(windows)]
-            let connect = PlatformClientStream::connect(std::ffi::OsStr::new("aurora-launcher-socket")).await;
+            let connect = PlatformClientStream::connect(std::ffi::OsStr::new(&pipe_name)).await;
 
             let mut conn = match connect {
                 Ok(conn) => conn,
@@ -512,4 +514,16 @@ fn get_portable_dir() -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// The single-instance pipe for one data directory. Windows pipe names are machine-wide, so each data directory
+/// (the installed launcher, every portable copy) gets its own, keyed by a stable FNV-1a hash of its path.
+#[cfg(windows)]
+fn windows_pipe_name(launcher_dir: &std::path::Path) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in launcher_dir.to_string_lossy().to_lowercase().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("aurora-launcher-{hash:016x}")
 }
