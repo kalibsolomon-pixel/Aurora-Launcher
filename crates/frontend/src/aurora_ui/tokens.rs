@@ -55,7 +55,7 @@ pub const ICON_SIDEBAR: Rems = rems(2.25);
 /// A page's icon tile in the sidebar.
 pub const NAV_ICON: Rems = rems(1.75);
 /// The widest a page's content gets; wider windows centre it.
-pub const CONTENT_MAX: Rems = rems(72.0);
+pub const CONTENT_MAX: Rems = rems(84.0);
 
 /// Instance icon in a page header.
 pub const ICON_HERO: Rems = rems(3.5);

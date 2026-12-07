@@ -1,7 +1,7 @@
 use std::{cell::RefCell, ops::Range, path::{Component, Path}, rc::Rc, sync::{Arc, atomic::AtomicU32}};
 
 use gpui::{AvailableSpace, Element, ElementId, IntoElement, ParentElement, ShapedLine, SharedString, Size, Style, Styled, TextStyle, px};
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 
 use crate::{icon::PandoraIcon};
 

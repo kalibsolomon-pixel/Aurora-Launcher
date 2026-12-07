@@ -750,7 +750,9 @@ impl Render for InstanceContentSubpage {
             .when(matches!(self.content_type, ContentType::Mods) && self.bisect_state.is_none(), |this| {
                 this.child(
                     Button::new("mod_bisect_start")
+                        .icon(PandoraIcon::Search)
                         .label(t::aurora::bisect_start())
+                        .tooltip(t::aurora::bisect_tooltip())
                         .compact()
                         .small()
                         .disabled(self.bisect_loading || self.bisect_busy || !self.instance_stopped(cx))

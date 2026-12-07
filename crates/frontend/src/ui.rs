@@ -62,7 +62,7 @@ pub enum PageType {
 }
 
 impl PageType {
-    pub fn title(&self, data: &DataEntities, cx: &App) -> SharedString {
+    pub fn title(&self, _data: &DataEntities, _cx: &App) -> SharedString {
         match self {
             PageType::Home => t::aurora::home().into(),
             PageType::Instances => t::instance::title().into(),
@@ -795,7 +795,7 @@ impl Render for LauncherUI {
                 this.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
-            .child(footer_symbol("bug_report", cx))
+            .child(footer_symbol("feedback", cx))
             .tooltip(move |window, cx| {
                 Tooltip::new(t::system::report_bug()).build(window, cx)
             })

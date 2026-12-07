@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use bridge::message::MessageToBackend;
 use gpui::*;
-use gpui_component::{ActiveTheme, FocusableExt, input::{Input, InputEvent, InputState, NumberInput}, select::{Select, SelectEvent, SelectState}, switch::Switch};
+use gpui_component::{ActiveTheme, FocusableExt, input::{Input, InputEvent, InputState}, select::{Select, SelectEvent, SelectState}, switch::Switch};
 use schema::backend_config::ProxyProtocol;
 
 use crate::{component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage}};
@@ -192,8 +192,11 @@ fn create_proxy_port_widget() -> SettingItemWidget {
         let mut created = false;
         let state = window.use_keyed_state("proxy-port", cx, |window, cx| {
             created = true;
-            let mut state = InputState::new(window, cx);
-            state.set_value(format!("{}", backend.proxy.port), window, cx);
+            // A plain field: empty with an example while unset, rather than a stepper at 0.
+            let mut state = InputState::new(window, cx).placeholder("8080");
+            if backend.proxy.port != 0 {
+                state.set_value(format!("{}", backend.proxy.port), window, cx);
+            }
             state
         });
         let mut dirty = false;
@@ -217,7 +220,7 @@ fn create_proxy_port_widget() -> SettingItemWidget {
             }).detach();
         } else {
             let state_read = state.read(cx);
-            if state_read.value().parse::<u16>() != Ok(backend.proxy.port) {
+            if backend.proxy.port != 0 && state_read.value().parse::<u16>() != Ok(backend.proxy.port) {
                 if !state_read.focus_handle(cx).is_focused(window) {
                     state.update(cx, |state, cx| {
                         state.set_value(format!("{}", backend.proxy.port), window, cx)
@@ -227,7 +230,7 @@ fn create_proxy_port_widget() -> SettingItemWidget {
                 }
             }
         }
-        let mut input = NumberInput::new(&state).w(px(200.0));
+        let mut input = Input::new(&state).w(px(200.0));
         if dirty {
             input = input.focus_ring(false).border_1().border_color(cx.theme().warning);
         }

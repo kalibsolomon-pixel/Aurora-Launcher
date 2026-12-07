@@ -132,7 +132,7 @@ fn source_tile(
     let face = if selected {
         components::raised_face(cx).child(bevel::overlay(Bevel::Raised, BEVEL_SM))
     } else {
-        components::well(cx).hover(move |style| style.bg(hover))
+        components::raised_face(cx).child(bevel::overlay(Bevel::Raised, BEVEL_SM)).hover(move |style| style.bg(hover))
     };
     face.id(id)
         .relative()

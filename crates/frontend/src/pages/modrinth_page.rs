@@ -543,7 +543,7 @@ impl ModrinthSearchPage {
 
                 let downloads = h_flex()
                     .gap_1()
-                    .child(PandoraIcon::Download)
+                    .text_color(cx.theme().muted_foreground)
                     .child(format_downloads(hit.downloads));
 
                 let open_project_page = {
@@ -1017,7 +1017,7 @@ impl Render for ModrinthSearchPage {
         // Filters on a raised card, each group under a heading.
         let heading = |label: &'static str| components::section_title(label, cx).px_0();
         let parameters = components::card(cx)
-            .h_full()
+            .max_h_full()
             .flex_none()
             .w(rems(13.0))
             .child(
@@ -1039,6 +1039,7 @@ impl Render for ModrinthSearchPage {
             .flex_1()
             .min_h_0()
             .size_full()
+            .items_start()
             .p(SPACE_3)
             .gap(SPACE_3)
             .child(parameters)

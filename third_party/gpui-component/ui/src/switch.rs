@@ -112,10 +112,10 @@ impl RenderOnce for Switch {
             .color
             .map(Background::from)
             .unwrap_or(cx.theme().tokens.primary.into());
-        let unchecked_bg: Background = cx.theme().tokens.switch.into();
+        let unchecked_bg: Background = cx.theme().secondary_hover.into();
         let disabled_checked_bg = checked_bg.clone().opacity(0.5);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
-        let off_thumb_bg: Background = cx.theme().muted_foreground.opacity(0.55).into();
+        let off_thumb_bg: Background = cx.theme().muted_foreground.opacity(0.85).into();
         let bevel = crate::bevel::enabled(cx);
 
         let (bg_width, bg_height) = match self.size {

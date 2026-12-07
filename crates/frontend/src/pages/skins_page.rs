@@ -310,7 +310,7 @@ impl Render for SkinsPage {
                 controls = h_flex()
                     .gap_2()
                     .child(Button::new("reset-changes")
-                        .label(t::common::reset())
+                        .label(t::aurora::skins_discard())
                         .disabled(true))
                     .child(Button::new("apply-changes")
                         .flex_1()
@@ -335,7 +335,7 @@ impl Render for SkinsPage {
                         controls = h_flex()
                             .gap_2()
                             .child(Button::new("reset-changes")
-                                .label(t::common::reset())
+                                .label(t::aurora::skins_discard())
                                 .disabled(!can_apply_changes)
                                 .on_click({
                                     let skin = skin.clone();

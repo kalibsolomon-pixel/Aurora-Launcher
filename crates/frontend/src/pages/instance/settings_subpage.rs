@@ -15,7 +15,7 @@ use strum::IntoEnumIterator;
 use uuid::Uuid;
 
 use crate::{
-    aurora_ui::{components, tokens::{SPACE_2, SPACE_3, SPACE_4, SPACE_6}},
+    aurora_ui::{components, tokens::{SPACE_3, SPACE_4, SPACE_6}},
 	component::{named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, path_label::PathLabel},
 	entity::{DataEntities, account::{AccountEntries, AccountExt}, instance::{InstanceEntry, InstanceModifiedEvent}, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, TypelessFrontendMetadataResult}},
 	icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList,
@@ -957,11 +957,15 @@ impl InstanceSettingsSubpage {
                             names.push(conflict.display_name.to_string());
                         }
                     }
+                    let warning = cx.theme().warning;
                     col = col.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(t::aurora::ephemera_conflict_hint(&names.join(", "))),
+                        h_flex()
+                            .gap(SPACE_2)
+                            .items_start()
+                            .text_sm()
+                            .text_color(warning)
+                            .child(div().flex_none().child(PandoraIcon::TriangleAlert))
+                            .child(div().flex_1().min_w_0().child(t::aurora::ephemera_conflict_hint(&names.join(", ")))),
                     );
                 }
                 col.into_any_element()
@@ -1492,6 +1496,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
                 .child(h_flex()
                     .gap_1()
+                    .opacity(if memory_override_enabled { 1.0 } else { 0.45 })
                     .child(v_flex()
                         .flex_1()
                         .min_w_0()
@@ -1520,7 +1525,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled))
+                .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.45 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
             )
             .child(v_flex()
                 .gap_1()
@@ -1599,7 +1604,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled))
+                .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.45 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
             );
 
         #[cfg(target_os = "linux")]
@@ -1779,7 +1784,7 @@ impl Render for InstanceSettingsSubpage {
                 .flex_col()
                 .gap(SPACE_3)
                 .w_full()
-                .child(components::section_title(title, cx).px_0().pt_0())
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(content)
         };
         div().id("instance-settings-scroll").size_full().overflow_y_scrollbar().child(

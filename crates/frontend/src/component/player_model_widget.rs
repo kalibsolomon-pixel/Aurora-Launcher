@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Selectable, Sizable, button::{Button, ButtonVariants}, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
+use gpui_component::{Sizable, button::{Button, ButtonVariants}, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{aurora_ui::tokens::{SPACE_1, SPACE_2, SPACE_4}, component::player_model::{self, PlayerModel, PlayerModelState}, icon::PandoraIcon, interface_config::InterfaceConfig};
@@ -251,20 +251,18 @@ impl Render for PlayerModelWidget {
                     .w_full()
                     .gap(SPACE_2)
                     .pb(SPACE_2)
-                    .child(Button::new("classic")
-                        .label(t::skins::player_model::classic())
+                    .child(crate::aurora_ui::components::tab("classic", t::skins::player_model::classic(), self.variant == SkinVariant::Classic, cx)
                         .flex_1()
-                        .selected(self.variant == SkinVariant::Classic)
+                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.variant = SkinVariant::Classic;
                             this.player_model_state.update(cx, |state, _| {
                                 state.variant = SkinVariant::Classic;
                             });
                         })))
-                    .child(Button::new("slim")
-                        .label(t::skins::player_model::slim())
+                    .child(crate::aurora_ui::components::tab("slim", t::skins::player_model::slim(), self.variant == SkinVariant::Slim, cx)
                         .flex_1()
-                        .selected(self.variant == SkinVariant::Slim)
+                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.variant = SkinVariant::Slim;
                             this.player_model_state.update(cx, |state, _| {

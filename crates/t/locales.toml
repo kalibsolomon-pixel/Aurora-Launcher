@@ -1277,7 +1277,7 @@ sv = "${from: &str}-${to: &str}"
 ru = "${from: &str}-${to: &str}"
 fr = "${from: &str}-${to: &str}"
 [common.unset]
-en = "<unset>"
+en = "Not set"
 tr = "<ayarlanmamış>"
 pl = "<nieustawione>"
 de = "<ungesetzt>"
@@ -4722,7 +4722,7 @@ tr = "Vekil sunucu parolası (kimlik doğrulama etkin olduğunda)"
 ru = "Пароль прокси (при включённой аутентификации)"
 hu = "Proxy jelszó (ha bevan kapcsolva a hitelesítés)"
 [settings.network.launcher_proxy.password_hidden]
-en = "(hidden)"
+en = "Saved"
 ru = "(скрыт)"
 
 [skins.title]
@@ -5652,7 +5652,7 @@ en = "Front"
 [aurora.skins_view_back]
 en = "Back"
 [aurora.skins_view_reset]
-en = "Reset"
+en = "Reset view"
 [aurora.skins_view_spin]
 en = "Spin"
 [aurora.skins_view_walk]
@@ -5856,3 +5856,17 @@ en = "Sync this instance's files"
 en = "Launcher"
 [aurora.worlds_and_servers]
 en = "Worlds & servers"
+[aurora.sync_collapse]
+en = "Collapse"
+[aurora.sync_expand]
+en = "Expand"
+[aurora.sync_shares]
+en = "Shares ${items: &str}"
+[aurora.sync_shares_nothing]
+en = "Shares nothing yet"
+[aurora.sync_member_count]
+en = "${count: &str} members"
+[aurora.skins_discard]
+en = "Discard"
+[aurora.bisect_tooltip]
+en = "Find the mod causing a crash by turning mods off in halves"

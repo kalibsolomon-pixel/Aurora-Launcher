@@ -157,6 +157,8 @@ pub struct SyncingPage {
     rename_input: Entity<InputState>,
     new_group_input: Entity<InputState>,
     custom_inputs: FxHashMap<Arc<str>, Entity<InputState>>,
+    /// Groups the user opened or closed; others are open when they have members.
+    expanded: FxHashMap<Arc<str>, bool>,
     _get_sync_state_task: Task<()>,
 }
 
@@ -172,6 +174,7 @@ impl SyncingPage {
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             new_group_input: cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::sync_new_group_name())),
             custom_inputs: FxHashMap::default(),
+            expanded: FxHashMap::default(),
             _get_sync_state_task: Task::ready(()),
         };
         page.update_sync_state(cx);
@@ -226,7 +229,7 @@ impl SyncingPage {
             .flex_col()
             .gap(SPACE_2)
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t::aurora::sync_title()))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::sync_intro()))
+            .child(div().max_w(rems(48.0)).text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::sync_intro()))
             .child(
                 h_flex()
                     .pt(SPACE_2)
@@ -324,13 +327,54 @@ impl SyncingPage {
                 })),
         );
 
+        let expanded = self.expanded.get(&group.id).copied().unwrap_or(!group.members.is_empty());
+        let toggle_id = group_id.clone();
+        let toggle = Button::new(("expand", group_index(&group.id)))
+            .ghost()
+            .small()
+            .icon(if expanded { PandoraIcon::ChevronDown } else { PandoraIcon::ChevronRight })
+            .tooltip(if expanded { t::aurora::sync_collapse() } else { t::aurora::sync_expand() })
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.expanded.insert(toggle_id.clone(), !expanded);
+                cx.notify();
+            }));
+
         let header = h_flex()
             .gap(SPACE_2)
+            .child(toggle)
             .child(title)
             .child(div().flex_1())
             .child(join_new)
             .child(rename)
             .child(delete);
+
+        if !expanded {
+            // Closed: who is in the group and what it shares, in one line.
+            let mut shared: Vec<String> = group
+                .targets
+                .iter()
+                .filter(|(_, state)| state.enabled)
+                .map(|(path, _)| match KNOWN.iter().find(|known| known.path == &**path) {
+                    Some(known) => (known.label)().to_owned(),
+                    None => path.to_string(),
+                })
+                .collect();
+            shared.sort();
+            let shares = if shared.is_empty() {
+                t::aurora::sync_shares_nothing().to_string()
+            } else {
+                t::aurora::sync_shares(&shared.join(", ")).to_string()
+            };
+            let summary = format!(
+                "{} \u{b7} {shares}",
+                t::aurora::sync_member_count(&group.members.len().to_string())
+            );
+            return v_flex()
+                .gap(SPACE_2)
+                .child(header)
+                .child(div().pl(SPACE_6).text_sm().text_color(muted).truncate().child(summary))
+                .into_any_element();
+        }
 
         v_flex()
             .gap(SPACE_3)

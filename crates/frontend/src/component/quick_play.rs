@@ -137,9 +137,7 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
                 .gap(SPACE_2)
                 .items_center()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
-                .when_some(scope, |this, scope| this.child(div().text_sm().text_color(muted).child(scope)))
-                .child(div().flex_1())
-                .child(range_tabs),
+                .when_some(scope, |this, scope| this.child(div().text_sm().text_color(muted).child(scope))),
         )
         .child(
             div()
@@ -150,12 +148,16 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
         )
         .child(div().text_sm().text_color(muted).truncate().child(summary))
         .child(
+            // The range switch sits on the row it controls: the chart and its total, not the all-time figure above.
             h_flex()
                 .pt(SPACE_2)
                 .gap(SPACE_2)
+                .items_center()
                 .text_sm()
-                .child(div().flex_1().text_color(muted).child(range_label))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs))),
+                .child(div().text_color(muted).child(range_label))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs)))
+                .child(div().flex_1())
+                .child(range_tabs),
         )
         // A range without play says so over the empty chart.
         .child(div().relative().flex().flex_col().flex_1().child(chart).when(range_secs == 0, |this| {

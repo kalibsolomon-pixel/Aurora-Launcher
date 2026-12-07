@@ -201,9 +201,10 @@ pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, select
             .text_color(theme.muted_foreground)
             .hover(move |style| style.bg(hover_face).text_color(hover_text))
     };
+    // Each tab is its label plus an equal share of the spare width, so the gaps between labels look even.
     base.id(id)
         .flex()
-        .flex_1()
+        .flex_grow(1.0)
         .min_w_0()
         .items_center()
         .justify_center()

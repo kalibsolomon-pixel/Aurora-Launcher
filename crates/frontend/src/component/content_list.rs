@@ -405,6 +405,8 @@ impl ContentListDelegate {
             right_buttons.push(update_button.into_any_element());
         }
         right_buttons.push(delete_button.into_any_element());
+        // A clear gap between delete and the toggle, so the common action is never one slip from the destructive one.
+        right_buttons.push(div().w(crate::aurora_ui::tokens::SPACE_4).into_any_element());
         right_buttons.push(toggle_control.into_any_element());
         // In the row's flow, so long names and descriptions end in an ellipsis before the actions instead of under them.
         item_content = item_content.child(h_flex().flex_none().ml_auto().pr(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
