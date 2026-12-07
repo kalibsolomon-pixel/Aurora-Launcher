@@ -115,6 +115,7 @@ impl RenderOnce for Switch {
         let unchecked_bg: Background = cx.theme().tokens.switch.into();
         let disabled_checked_bg = checked_bg.clone().opacity(0.5);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
+        let bevel = crate::bevel::enabled(cx);
 
         let (bg_width, bg_height) = match self.size {
             Size::XSmall | Size::Small => (px(28.), px(16.)),
@@ -198,8 +199,15 @@ impl RenderOnce for Switch {
                                 .styles(|styles| {
                                     styles
                                         .disabled(|style| style.bg(toggle_bg.clone().opacity(0.35)))
+                                })
+                                // Aurora: a raised knob in a sunken track.
+                                .when(bevel, |this| {
+                                    this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_SM))
                                 }),
-                        ),
+                        )
+                        .when(bevel, |this| {
+                            this.child(crate::bevel::overlay(crate::bevel::Bevel::Inset, crate::bevel::BAND_SM))
+                        }),
                 )
                 .when_some(self.label, |this, label| {
                     this.child(

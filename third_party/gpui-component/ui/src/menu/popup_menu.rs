@@ -1464,6 +1464,8 @@ impl Render for PopupMenu {
                     )
                     .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
             )
+            // Aurora: menus are raised panels.
+            .when(crate::bevel::enabled(cx), |this| this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD)))
             .when(self.scrollable, |this| {
                 // TODO: When the menu is limited by `overflow_y_scroll`, the sub-menu will cannot be displayed.
                 this.vertical_scrollbar(&self.scroll_handle)

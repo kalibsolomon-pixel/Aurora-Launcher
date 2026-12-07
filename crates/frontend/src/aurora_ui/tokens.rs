@@ -29,14 +29,12 @@ pub const ICON_ROW: Pixels = px(28.0);
 /// Instance icon in a page header.
 pub const ICON_HERO: Pixels = px(56.0);
 
-/// Bevel band of controls up to `CONTROL_MD`, list icons, chips and swatches.
-pub const BEVEL_SM: Pixels = px(2.0);
-/// Bevel band of cards, primary buttons and header icons.
-pub const BEVEL_MD: Pixels = px(3.0);
+/// Bevel band of controls up to `CONTROL_MD`, list icons, chips and swatches (shared with gpui-component).
+pub const BEVEL_SM: Pixels = gpui_component::bevel::BAND_SM;
+/// Bevel band of cards, primary buttons and header icons (shared with gpui-component).
+pub const BEVEL_MD: Pixels = gpui_component::bevel::BAND_MD;
 /// Bevel band of the window frame.
 pub const BEVEL_FRAME: Pixels = px(6.0);
-/// A bevel never takes more than this share of an element's shorter side, so small controls keep a flat face.
-pub const BEVEL_MAX_SHARE: f32 = 0.22;
 
 /// The groove between rows: a dark line over a light line.
 pub const GROOVE: Pixels = px(2.0);

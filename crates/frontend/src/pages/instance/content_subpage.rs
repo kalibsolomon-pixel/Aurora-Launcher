@@ -5,7 +5,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch, v_flex
+    ActiveTheme as _, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -305,14 +305,14 @@ impl Render for InstanceContentSubpage {
         let header = h_flex()
             .gap(SPACE_2)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
-            .child(components::raised(Button::new("update_check").label(t::instance::content::update::check::label(false)).primary().compact().small().on_click({
+            .child(Button::new("update_check").label(t::instance::content::update::check::label(false)).primary().compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let instance_id = self.instance;
                 move |_, window, cx| {
                     crate::root::start_update_check(instance_id, &backend_handle, window, cx);
                 }
-            })))
-            .child(components::raised(DropdownButton::new("addcontent")
+            }))
+            .child(DropdownButton::new("addcontent")
                 .primary()
                 .small()
                 .button(match source {
@@ -344,9 +344,9 @@ impl Render for InstanceContentSubpage {
                             .on_click(window.listener_for(&self_entity, InstanceContentSubpage::add_from_file));
 
                     this.item(mr).when(schema::curseforge::curseforge_enabled(), |this| this.item(cf)).item(file)
-                })))
+                }))
             .when(!self.needs_update_check && self.update_count > 0, |this| {
-                this.child(components::raised(Button::new("update_all")
+                this.child(Button::new("update_all")
                     .label(match self.content_type {
                         ContentType::Mods => t::instance::content::update_all_mods(self.update_count),
                         ContentType::ResourcePacks => t::instance::content::update_all_resourcepacks(self.update_count),
@@ -366,7 +366,7 @@ impl Render for InstanceContentSubpage {
                                 page.content_list.update(cx, |_, cx| cx.notify());
                             }
                         })
-                    })))
+                    }))
             });
 
         let filter_bar_controls = h_flex()

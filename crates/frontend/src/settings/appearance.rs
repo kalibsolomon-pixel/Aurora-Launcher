@@ -55,12 +55,12 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         widget: SettingItemWidget::Any(Rc::new({
                             let theme_folder = data.theme_folder.clone();
                             move |_, _| {
-                                crate::aurora_ui::components::raised(Button::new("open-theme-folder").icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
+                                Button::new("open-theme-folder").icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
                                     let theme_folder = theme_folder.clone();
                                     move |_, window, cx| {
                                         crate::open_folder(&theme_folder, window, cx);
                                     }
-                                }))
+                                }).into_any_element()
                             }
                         })),
                         advanced: true,

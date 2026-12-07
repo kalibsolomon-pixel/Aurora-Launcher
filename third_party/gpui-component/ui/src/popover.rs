@@ -282,6 +282,8 @@ impl Popover {
             .occlude()
             .tab_group()
             .when(appearance, |this| this.popover_style(cx).p_3())
+            // Aurora: a raised panel; content stays inside the padding, clear of the bevel band.
+            .when(appearance && crate::bevel::enabled(cx), |this| this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD)))
             .map(|this| match anchor {
                 Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => this.top_1(),
                 Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => this.bottom_1(),

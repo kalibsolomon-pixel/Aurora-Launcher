@@ -572,8 +572,11 @@ impl RenderOnce for Dialog {
                                 v_flex()
                                     .id(layer_ix)
                                     .bg(cx.theme().tokens.background)
-                                    .border_1()
-                                    .border_color(cx.theme().border)
+                                    // Aurora: a raised panel's bevel replaces the outline.
+                                    .when(!crate::bevel::enabled(cx), |this| {
+                                        this.border_1().border_color(cx.theme().border)
+                                    })
+                                    .when(crate::bevel::enabled(cx), |this| this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD)))
                                     .rounded(cx.theme().radius_lg)
                                     .min_h_24()
                                     .pt(paddings.top)

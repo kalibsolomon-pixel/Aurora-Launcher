@@ -498,7 +498,13 @@ impl RenderOnce for Button {
         let children = self.children;
         let instance_style = base.style().clone();
         let normal_style = style.normal(self.outline, cx);
-        let selected_style = style.selected(self.outline, cx);
+        let mut selected_style = style.selected(self.outline, cx);
+        let bevel = crate::bevel::enabled(cx)
+            && !(self.variant.is_ghost() || self.variant.is_link() || self.variant.is_text());
+        if bevel {
+            // Aurora: a pressed-in selected toggle also takes the theme color, so the choice stands out.
+            selected_style.fg = cx.theme().primary_hover;
+        }
         let disabled_style = style.disabled(self.outline, cx);
         let icon_size = match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
@@ -687,6 +693,12 @@ impl RenderOnce for Button {
         .tab_index(self.tab_index)
         .tab_stop(self.tab_stop)
         .child(content)
+        // Aurora: buttons with a face are raised, and a selected toggle (for example in a button group) is pressed
+        // in; ghost, link and text buttons stay flat.
+        .when(bevel, |this| {
+            let kind = if self.selected { crate::bevel::Bevel::Inset } else { crate::bevel::Bevel::Raised };
+            this.relative().child(crate::bevel::overlay(kind, crate::bevel::BAND_SM))
+        })
         // Fade the whole button while loading, so every variant is dimmed by
         // the same amount. Fading `bg`, `border` and `fg` one by one instead
         // only shows up on variants that have a background to begin with:

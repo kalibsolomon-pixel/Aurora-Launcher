@@ -578,7 +578,8 @@ impl RenderOnce for Input {
             .when(self.appearance, |this| {
                 this.bg(bg)
                     .rounded(cx.theme().radius)
-                    .when(self.bordered, |this| {
+                    // Aurora: a bevelled field's sunken edge replaces the outline.
+                    .when(self.bordered && !crate::bevel::enabled(cx), |this| {
                         this.border_1().border_color(cx.theme().input)
                     })
             })
@@ -628,6 +629,9 @@ impl RenderOnce for Input {
             })
             .relative()
             .children(overlays.floating)
+            .when(self.appearance && crate::bevel::enabled(cx), |this| {
+                this.child(crate::bevel::overlay(crate::bevel::Bevel::Inset, crate::bevel::BAND_SM))
+            })
             .render(window, cx)
     }
 }

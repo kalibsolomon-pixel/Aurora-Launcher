@@ -454,6 +454,7 @@ where
         let outline_visible = self.state.open || (is_focused && !self.state.disabled);
 
         let (bg, fg) = input_style(self.state.disabled, cx);
+        let bevel = crate::bevel::enabled(cx);
 
         self.state.list.update(cx, |list, cx| {
             list.set_searchable(searchable, cx);
@@ -480,7 +481,8 @@ where
                             this.bg(bg)
                                 .text_color(fg)
                                 .when(self.state.disabled, |this| this.opacity(0.5))
-                                .border_color(cx.theme().input)
+                                // Aurora: a bevelled trigger's raised edge replaces the outline.
+                                .when(!bevel, |this| this.border_color(cx.theme().input))
                                 .rounded(cx.theme().radius)
                         })
                         .input_size(self.state.size)
@@ -538,7 +540,10 @@ where
 
                                     this.child(icon)
                                 }),
-                        ),
+                        )
+                        .when(bevel && self.state.appearance, |this| {
+                            this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_SM))
+                        }),
                 )
                 .when(self.state.open, |this| {
                     this.child(
@@ -564,6 +569,9 @@ where
                                         .max_h(self.state.menu_max_h)
                                         .paddings(Edges::all(px(4.))),
                                 )
+                                .when(bevel, |this| {
+                                    this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD))
+                                })
                                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                                     this.escape(&Cancel, window, cx);
                                 })),

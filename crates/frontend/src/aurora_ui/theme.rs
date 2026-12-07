@@ -63,6 +63,8 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
     theme.radius = px(0.0);
     theme.radius_lg = px(0.0);
     theme.tile_radius = px(0.0);
+    // gpui-component's own controls paint the gem-facet bevel too.
+    theme.bevel = true;
 
     let hover = lifted(color);
     let active = deepened(color);

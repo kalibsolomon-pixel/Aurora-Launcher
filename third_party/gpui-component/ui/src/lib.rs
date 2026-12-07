@@ -23,6 +23,7 @@ pub(crate) mod actions {
 }
 
 pub mod accordion;
+pub mod bevel;
 pub mod alert;
 pub mod avatar;
 pub mod badge;

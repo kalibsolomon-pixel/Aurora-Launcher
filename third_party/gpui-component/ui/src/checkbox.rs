@@ -302,7 +302,12 @@ impl RenderOnce for Checkbox {
                         self.disabled,
                         window,
                         cx,
-                    )),
+                    ))
+                    // Aurora: sunken when empty, raised in the theme color when checked.
+                    .when(crate::bevel::enabled(cx), |this| {
+                        let kind = if checked { crate::bevel::Bevel::Raised } else { crate::bevel::Bevel::Inset };
+                        this.child(crate::bevel::overlay(kind, crate::bevel::BAND_SM))
+                    }),
             )
             .when(self.label.is_some() || !children.is_empty(), |this| {
                 this.child(
