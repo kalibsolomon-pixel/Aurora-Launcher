@@ -573,7 +573,7 @@ impl Render for SkinsPage {
                         })
                     }))
                 .child(Popover::new("copy-skin-popover")
-                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::Download).small().compact())
+                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::User).small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()

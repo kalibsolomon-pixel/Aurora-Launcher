@@ -261,7 +261,7 @@ impl InstanceSettingsSubpage {
         cx.subscribe(&wrapper_command_input_state, Self::on_wrapper_command_changed).detach();
 
         let jvm_flags_input_state = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(1, 8).default_value(jvm_flags.flags)
+            TextareaState::new(window, cx).auto_grow(1, 8).placeholder("-XX:+UseZGC -XX:+ZGenerational").default_value(jvm_flags.flags)
         });
         cx.subscribe(&jvm_flags_input_state, Self::on_jvm_flags_changed).detach();
 

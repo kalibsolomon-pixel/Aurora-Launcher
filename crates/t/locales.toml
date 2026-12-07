@@ -5909,8 +5909,12 @@ en = "Backups"
 [aurora.change_icon]
 en = "Change icon"
 [aurora.settings_window_title]
-en = "Aurora settings"
+en = "Aurora"
 [aurora.proxy_host_placeholder]
 en = "proxy.example.com"
 [aurora.proxy_username_placeholder]
 en = "Username"
+[aurora.file_kind]
+en = "${kind: &str} file"
+[aurora.folder_kind]
+en = "Folder"

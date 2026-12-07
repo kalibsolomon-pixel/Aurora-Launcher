@@ -216,7 +216,7 @@ impl ModrinthSearchPage {
             filter_loaders: Default::default(),
             filter_categories: Default::default(),
             sort_option: ModrinthSearchIndex::default(),
-            show_categories: Arc::new(AtomicBool::new(true)),
+            show_categories: Arc::new(AtomicBool::new(false)),
             show_sort_options: Arc::new(AtomicBool::new(false)),
             can_install_latest,
             specific_installed_content_by_project,
@@ -996,7 +996,7 @@ impl Render for ModrinthSearchPage {
             )
             .when(is_category_shown, |this| this.child(ButtonGroup::new("category_group")
                 .layout(Axis::Vertical)
-                .outline()
+                .ghost()
                 .multiple(true)
                 .children(categories.iter().map(|id| {
                     selection_button(*id, self.filter_categories.contains(id))
@@ -1027,7 +1027,7 @@ impl Render for ModrinthSearchPage {
             )
             .when(is_sort_shown, |this| this.child(ButtonGroup::new("sort_group")
                 .layout(Axis::Vertical)
-                .outline()
+                .ghost()
                 .children(ModrinthSearchIndex::iter().map(|search_index| {
                     selection_button(search_index.as_str(), search_index == self.sort_option)
                         .child(h_flex().w_full().justify_start().gap_2()

@@ -930,7 +930,16 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         }
 
         // Nothing but a file: a readable name over the file name (or its version, when known).
-        let detail = if version.is_empty() { plain_title(&filename) } else { SharedString::from(version) };
+        let detail = if !version.is_empty() {
+            SharedString::from(version)
+        } else {
+            match filename.rsplit_once('.') {
+                Some((_, extension)) if !extension.is_empty() && extension.len() <= 5 => {
+                    t::aurora::file_kind(&extension.to_uppercase()).into()
+                },
+                _ => t::aurora::folder_kind().into(),
+            }
+        };
         let description1 = v_flex()
             .min_w_0()
             .flex_1()
