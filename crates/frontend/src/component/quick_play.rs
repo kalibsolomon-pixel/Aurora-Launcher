@@ -826,6 +826,16 @@ pub fn format_last_played(unix_ms: i64) -> SharedString {
     }
 }
 
+/// "20h 59m" or "40m": a total without seconds, for summaries.
+pub fn format_hours_minutes(total_secs: u64) -> SharedString {
+    let (hours, minutes) = (total_secs / 3600, (total_secs % 3600) / 60);
+    if hours > 0 {
+        format!("{hours}{} {minutes}{}", t::time::h(), t::time::m()).into()
+    } else {
+        format!("{}{}", minutes.max(1), t::time::m()).into()
+    }
+}
+
 pub fn format_playtime(total_secs: u64) -> SharedString {
     let hours = total_secs / 3600;
     let minutes = (total_secs % 3600) / 60;

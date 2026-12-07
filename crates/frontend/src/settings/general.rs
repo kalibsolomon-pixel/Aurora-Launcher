@@ -31,7 +31,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
         symbol: "tune",
         groups: vec![
             SettingGroup {
-                title: None,
+                title: Some(t::aurora::settings_launcher_group),
                 items: vec![
                     SettingItem {
                         title: t::settings::general::general::language,

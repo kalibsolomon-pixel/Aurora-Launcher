@@ -5811,11 +5811,11 @@ en = "Choose where they live now. Aurora copies them and never changes the other
 [aurora.import_detail_aurora2]
 en = "Instances, icons and playtime"
 [aurora.import_detail_prism]
-en = "Instances from Prism Launcher"
+en = "Instances, worlds and mods"
 [aurora.import_detail_multimc]
-en = "Instances from MultiMC"
+en = "Instances, worlds and mods"
 [aurora.import_detail_app]
-en = "Instances from its app folder"
+en = "Profiles from its app folder"
 [aurora.import_modpack]
 en = "Modpack file"
 [aurora.import_modpack_detail]
@@ -5852,3 +5852,5 @@ en = "Colors"
 en = "Show advanced options"
 [aurora.sync_this_instance]
 en = "Sync this instance's files"
+[aurora.settings_launcher_group]
+en = "Launcher"

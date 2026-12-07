@@ -135,7 +135,21 @@ impl InstancesPage {
 }
 
 impl Page for InstancesPage {
-    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+
+    fn scrollable(&self, cx: &App) -> bool {
+        match InterfaceConfig::get(cx).instances_view_mode {
+            InstancesViewMode::Cards => true,
+            InstancesViewMode::List => false,
+        }
+    }
+}
+
+impl InstancesPage {
+    /// Search, view and Create instance in the page, like every other page's controls, rather than the title bar.
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let search = div().w(SEARCH_WIDTH).min_w_0().child(Input::new(&self.search_input).prefix(PandoraIcon::Search));
         let create_instance = Button::new("create_instance")
             .primary()
@@ -149,14 +163,16 @@ impl Page for InstancesPage {
         let select_view = div()
             .child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
 
-        h_flex().gap(SPACE_2).items_center().child(search).child(create_instance).child(select_view)
-    }
-
-    fn scrollable(&self, cx: &App) -> bool {
-        match InterfaceConfig::get(cx).instances_view_mode {
-            InstancesViewMode::Cards => true,
-            InstancesViewMode::List => false,
-        }
+        h_flex()
+            .w_full()
+            .px(SPACE_3)
+            .pt(SPACE_3)
+            .gap(SPACE_2)
+            .items_center()
+            .child(search)
+            .child(div().flex_1())
+            .child(select_view)
+            .child(create_instance)
     }
 }
 
@@ -228,6 +244,7 @@ impl Render for InstancesPage {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_dropped_files(paths.paths(), window, cx);
             }))
+            .child(self.toolbar(cx))
             .when_some(filter_strip, |this, strip| this.child(strip))
             .child(body)
     }

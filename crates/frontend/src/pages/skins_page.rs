@@ -289,7 +289,6 @@ impl Render for SkinsPage {
             .flex_1()
             .min_w_0()
             .w_full()
-            .text_xl()
             .content_start()
             .items_start();
 
@@ -421,6 +420,7 @@ impl Render for SkinsPage {
                             .child(h_flex()
                                 .id("toggle-capes")
                                 .mb_4()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(t::skins::capes())
                                 .child(PandoraIcon::ChevronLeft)
                                 .on_click(|_, _, cx| {
@@ -493,6 +493,7 @@ impl Render for SkinsPage {
                             .child(h_flex()
                                 .id("toggle-capes")
                                 .mb_1()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(t::skins::capes())
                                 .child(PandoraIcon::ChevronDown)
                                 .on_click(|_, _, cx| {
@@ -520,7 +521,7 @@ impl Render for SkinsPage {
                 .gap_x_3()
                 .gap_y_2()
                 .mb_2()
-                .child(h_flex().max_h_6().child(t::skins::title()))
+                .child(h_flex().max_h_6().font_weight(FontWeight::SEMIBOLD).child(t::skins::title()))
                 .child(Button::new("add-file")
                     .label(t::skins::add_from_file())
                     .icon(PandoraIcon::File)

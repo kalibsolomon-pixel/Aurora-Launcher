@@ -106,15 +106,15 @@ const SOURCES: [OtherLauncher; 6] = [
     OtherLauncher::ATLauncher,
 ];
 
-/// A source's Material Symbol and what importing from it brings in.
-fn source_details(launcher: OtherLauncher) -> (&'static str, SharedString) {
+/// A source's Material Symbol, its name and what importing from it brings in.
+fn source_details(launcher: OtherLauncher) -> (&'static str, &'static str, SharedString) {
     match launcher {
-        OtherLauncher::Aurora2 => ("auto_awesome", t::aurora::import_detail_aurora2().into()),
-        OtherLauncher::Prism => ("diamond", t::aurora::import_detail_prism().into()),
-        OtherLauncher::Modrinth => ("explore", t::aurora::import_detail_app().into()),
-        OtherLauncher::CurseForge => ("local_fire_department", t::aurora::import_detail_app().into()),
-        OtherLauncher::MultiMC => ("stacks", t::aurora::import_detail_multimc().into()),
-        OtherLauncher::ATLauncher => ("rocket_launch", t::aurora::import_detail_app().into()),
+        OtherLauncher::Aurora2 => ("auto_awesome", "Aurora Launcher 2.x", t::aurora::import_detail_aurora2().into()),
+        OtherLauncher::Prism => ("diamond", "Prism Launcher", t::aurora::import_detail_prism().into()),
+        OtherLauncher::Modrinth => ("explore", "Modrinth App", t::aurora::import_detail_app().into()),
+        OtherLauncher::CurseForge => ("local_fire_department", "CurseForge App", t::aurora::import_detail_app().into()),
+        OtherLauncher::MultiMC => ("stacks", "MultiMC", t::aurora::import_detail_multimc().into()),
+        OtherLauncher::ATLauncher => ("rocket_launch", "ATLauncher", t::aurora::import_detail_app().into()),
     }
 }
 
@@ -203,11 +203,11 @@ impl Render for ImportPage {
         let mut sources: Vec<AnyElement> = SOURCES
             .iter()
             .map(|&launcher| {
-                let (symbol, detail) = source_details(launcher);
+                let (symbol, title, detail) = source_details(launcher);
                 source_tile(
                     SharedString::from(format!("import-{}", launcher.name())),
                     symbol,
-                    t::import::from(launcher.name()).into(),
+                    title.into(),
                     detail,
                     selected.is_some_and(|selected| selected.name() == launcher.name()),
                     cx,
@@ -236,6 +236,7 @@ impl Render for ImportPage {
                 false,
                 cx,
             )
+            .col_span(2)
             .on_click(cx.listener(|page, _, window, cx| page.pick_modpack_file(window, cx)))
             .into_any_element(),
         );

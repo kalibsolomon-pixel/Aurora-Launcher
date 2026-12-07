@@ -270,7 +270,7 @@ impl HomePage {
             .map(|entry| {
                 let name = entry.name.clone();
                 let played = if entry.playtime.total_secs > 0 {
-                    t::aurora::instance_played(&quick_play::format_playtime(entry.playtime.total_secs)).to_string()
+                    t::aurora::instance_played(&quick_play::format_hours_minutes(entry.playtime.total_secs)).to_string()
                 } else {
                     t::aurora::never_played().to_string()
                 };
@@ -324,7 +324,12 @@ impl HomePage {
                     .child(div().flex_1())
                     .child(all),
             )
-            .child(div().grid().grid_cols(3).gap(SPACE_2).children(tiles))
+            // Rows stay full: four tiles are two by two, five or six are three across.
+            .child(div().grid().grid_cols(match instances.len().min(INSTANCE_TILES) {
+                count @ 1..=3 => count as u16,
+                4 => 2,
+                _ => 3,
+            }).gap(SPACE_2).children(tiles))
     }
 
     fn invalidate_quick_play(&mut self, cx: &mut Context<Self>) {
