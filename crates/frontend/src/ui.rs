@@ -231,10 +231,16 @@ impl LauncherUI {
             }
         }
 
-        let sidebar_state = ResizePanelState::new(px(default_sidebar_width), px(150.0), px(225.0))
+        // The sidebar's widths are saved for the default font size and grow with a larger one, so names keep their
+        // room. The iconized width stays fixed.
+        let scale = config.font_size.unwrap_or(crate::interface_config::DEFAULT_FONT_SIZE).clamp(8, 32) as f32
+            / crate::interface_config::DEFAULT_FONT_SIZE as f32;
+        let scaled_width = if default_sidebar_width == ICONIZED_SIDEBAR_WIDTH { default_sidebar_width } else { default_sidebar_width * scale };
+        let sidebar_state = ResizePanelState::new(px(scaled_width), px(MIN_SIDEBAR_WIDTH * scale), px(MAX_SIDEBAR_WIDTH * scale))
             .snap_point(px(ICONIZED_SIDEBAR_WIDTH))
-            .on_resize(|width, _, cx| {
-                InterfaceConfig::get_mut(cx).sidebar_width = width.as_f32();
+            .on_resize(move |width, _, cx| {
+                let width = width.as_f32();
+                InterfaceConfig::get_mut(cx).sidebar_width = if width == ICONIZED_SIDEBAR_WIDTH { width } else { width / scale };
             });
 
         let main_page = config.main_page.clone();
@@ -946,17 +952,17 @@ fn aurora_mark(cx: &App) -> AnyElement {
 }
 
 /// An instance's icon (its own image or its fallback icon) at `size`, with a raised bevel.
-pub fn instance_icon(instance: &InstanceEntry, size: Pixels, cx: &mut App) -> AnyElement {
+pub fn instance_icon(instance: &InstanceEntry, size: Rems, cx: &mut App) -> AnyElement {
     use crate::aurora_ui::components;
 
-    let art = components::icon_art_size(size);
+    let size_px = size.0 * cx.theme().font_size.as_f32();
     let icon = if let Some(icon) = instance.icon.clone() {
-        let pixels = art.as_f32().round() as u32;
+        let pixels = size_px.round() as u32;
         let transform = png_render_cache::ImageTransformation::Resize { width: pixels, height: pixels };
-        png_render_cache::render_with_transform(icon, transform, cx).size(art).into_any_element()
+        png_render_cache::render_with_transform(icon, transform, cx).size_full().into_any_element()
     } else {
         let icon_path = instance.configuration.instance_fallback_icon.map(|s| s.as_str()).unwrap_or("icons/box.svg");
-        Icon::default().path(icon_path).size(size * 0.55).into_any_element()
+        Icon::default().path(icon_path).size(px(size_px * 0.55)).into_any_element()
     };
     components::icon_frame(icon, size, cx)
 }

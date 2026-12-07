@@ -392,7 +392,7 @@ impl ContentListDelegate {
             .py(SPACE_3)
             .pl(SPACE_3)
             .when_some(expander, |this, expander| this.child(expander))
-            .child(components::icon_frame(icon.size(components::icon_art_size(ICON_LIST)).grayscale(!summary.enabled), ICON_LIST, cx))
+            .child(components::icon_frame(icon.size_full().grayscale(!summary.enabled), ICON_LIST, cx))
             .when(!summary.enabled, |this| this.line_through())
             .line_height(rems(1.2))
             .child(desc1)
@@ -410,7 +410,8 @@ impl ContentListDelegate {
         }
         right_buttons.push(delete_button.into_any_element());
         right_buttons.push(toggle_control.into_any_element());
-        item_content = item_content.child(h_flex().absolute().right(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
+        // In the row's flow, so long names and descriptions end in an ellipsis before the actions instead of under them.
+        item_content = item_content.child(h_flex().flex_none().ml_auto().pr(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
 
         // No padding of its own, so the hover and selection highlight cover exactly the row between its grooves.
         ListItem::new(("item", element_id)).p_0().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
@@ -552,7 +553,7 @@ impl ContentListDelegate {
                     })
                     .px(SPACE_2)
             )
-            .child(components::icon_frame(icon.size(components::icon_art_size(ICON_LIST)).grayscale(!visually_enabled), ICON_LIST, cx))
+            .child(components::icon_frame(icon.size_full().grayscale(!visually_enabled), ICON_LIST, cx))
             .line_height(rems(1.2))
             .child(desc1.when(!visually_enabled, |this| this.line_through()))
             .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
@@ -907,6 +908,9 @@ impl ListDelegate for ContentListDelegate {
     }
 }
 
+/// The height of a row's second line.
+const DETAIL_LINE: Rems = rems(1.25);
+
 /// The text beside a content icon: the name (with an optional badge) over "version, authors". Content without a
 /// name shows its file name, and resource packs without authors show their rich description instead.
 fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, grayscale: bool, filename: Arc<str>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
@@ -921,7 +925,9 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
                 .whitespace_nowrap()
                 .overflow_x_hidden()
                 .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
-                .child(div().text_sm().line_clamp(2).child(styled_text));
+                // Exactly one line, even when the description has line breaks: the list gives every row the first
+                // row's height, so a taller row would run into the next one.
+                .child(div().text_sm().line_height(DETAIL_LINE).h(DETAIL_LINE).overflow_hidden().child(styled_text));
             return (description1, None);
         }
 

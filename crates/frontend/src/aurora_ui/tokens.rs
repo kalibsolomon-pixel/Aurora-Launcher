@@ -1,40 +1,48 @@
 //! Aurora design tokens (docs/aurora/UI_DESIGN.md). Every gap, padding and size on an Aurora screen comes from
 //! here, on one 4 px grid, so spacing and alignment stay consistent; screens never use ad-hoc numbers.
+//!
+//! Spacing and sizes are in rems, so they grow with the launcher's font size (one rem is the font size, 16 px by
+//! default, where every value below lands on the 4 px grid). Bevel bands, grooves and the scrollbar gutter are
+//! edges, not layout, and stay in pixels.
 
-use gpui::{Pixels, px};
+use gpui::{Pixels, Rems, px, rems};
 
+/// Half a `SPACE_1`: the vertical padding of chips.
+pub const SPACE_HALF: Rems = rems(0.125);
 /// Icon to label, chip padding, gaps inside tight rows.
-pub const SPACE_1: Pixels = px(4.0);
+pub const SPACE_1: Rems = rems(0.25);
 /// Gaps between controls in a row, list row and sidebar item padding.
-pub const SPACE_2: Pixels = px(8.0);
+pub const SPACE_2: Rems = rems(0.5);
 /// Card padding, gaps between cards, page inset, header to body.
-pub const SPACE_3: Pixels = px(12.0);
+pub const SPACE_3: Rems = rems(0.75);
 /// Gaps between page sections.
-pub const SPACE_4: Pixels = px(16.0);
+pub const SPACE_4: Rems = rems(1.0);
 /// Large separations: empty states and dialogs.
-pub const SPACE_6: Pixels = px(24.0);
+pub const SPACE_6: Rems = rems(1.5);
 
 /// Inline row buttons, chips and toggles.
-pub const CONTROL_SM: Pixels = px(24.0);
+pub const CONTROL_SM: Rems = rems(1.5);
 /// Toolbar buttons, search fields and tab strip items.
-pub const CONTROL_MD: Pixels = px(28.0);
-/// The primary Play button.
-pub const CONTROL_LG: Pixels = px(40.0);
+pub const CONTROL_MD: Rems = rems(1.75);
+/// The primary Play button and the page tab bar.
+pub const CONTROL_LG: Rems = rems(2.5);
+/// A tab inside a `CONTROL_MD` tab strip (the strip less its `SPACE_1` padding).
+pub const TAB_HEIGHT: Rems = rems(1.25);
 
 /// Short text fields, such as a `#RRGGBB` color.
-pub const FIELD_SM: Pixels = px(120.0);
+pub const FIELD_SM: Rems = rems(7.5);
 
 /// Instance icon in the sidebar and world or server icon in a Quick play row.
-pub const ICON_ROW: Pixels = px(32.0);
+pub const ICON_ROW: Rems = rems(2.0);
 /// Content icon beside two lines of text (mods, resource packs, shaders).
-pub const ICON_LIST: Pixels = px(48.0);
+pub const ICON_LIST: Rems = rems(3.0);
 /// Height of the playtime chart.
-pub const CHART_HEIGHT: Pixels = px(64.0);
+pub const CHART_HEIGHT: Rems = rems(4.0);
 
 /// Instance icon in a page header.
-pub const ICON_HERO: Pixels = px(56.0);
+pub const ICON_HERO: Rems = rems(3.5);
 /// Instance art in Home's hero card.
-pub const ICON_FEATURE: Pixels = px(72.0);
+pub const ICON_FEATURE: Rems = rems(4.5);
 
 /// Bevel band of controls up to `CONTROL_MD`, list icons, chips and swatches (shared with gpui-component).
 pub const BEVEL_SM: Pixels = gpui_component::bevel::BAND_SM;
@@ -46,6 +54,6 @@ pub const BEVEL_FRAME: Pixels = px(6.0);
 /// The groove between rows: a dark line over a light line.
 pub const GROOVE: Pixels = px(2.0);
 
-/// Width of a scrollbar, equal to `SPACE_3` so it sits inside a page's or well's padding (shared with
-/// gpui-component).
+/// Width of a scrollbar, equal to `SPACE_3` at the default font size so it sits inside a page's or well's padding
+/// (shared with gpui-component).
 pub const SCROLLBAR_GUTTER: Pixels = gpui_component::bevel::SCROLLBAR_GUTTER;

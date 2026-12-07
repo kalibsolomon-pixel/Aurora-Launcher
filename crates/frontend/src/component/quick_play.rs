@@ -334,7 +334,7 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
         .gap(SPACE_3)
         .p(SPACE_2)
         .bg(cx.theme().sidebar)
-        .child(components::icon_frame(icon.size(components::icon_art_size(ICON_ROW)), ICON_ROW, cx))
+        .child(components::icon_frame(icon.size_full(), ICON_ROW, cx))
         .child(
             v_flex()
                 .flex_1()

@@ -612,7 +612,7 @@ impl ModrinthSearchPage {
                     .gap(SPACE_3)
                     .w_full()
                     .h(RESULT_HEIGHT)
-                    .child(components::icon_frame(image.size(components::icon_art_size(ICON_HERO)), ICON_HERO, cx))
+                    .child(components::icon_frame(image.size_full(), ICON_HERO, cx))
                     .child(
                         v_flex()
                             .id(("open-project", index))
@@ -641,7 +641,7 @@ impl ModrinthSearchPage {
                                 div()
                                     .text_decoration_0()
                                     .flex_auto()
-                                    .line_height(px(20.0))
+                                    .line_height(rems(1.25))
                                     .line_clamp(2)
                                     .child(description),
                             )
@@ -800,11 +800,11 @@ impl PrimaryAction {
     }
 }
 
-/// A result card's outer height: two text lines, the tag row and the card's padding.
-const RESULT_HEIGHT: Pixels = px(128.0);
+/// A result card's outer height: the title, two description lines, the tag row and the card's padding.
+const RESULT_HEIGHT: Rems = rems(8.0);
 /// Half of the `SPACE_3` gap between result cards. Each row carries half above and half below, and the list is
 /// inset by the same half, so cards are `SPACE_3` apart and `SPACE_3` from the well's edges.
-const ROW_GAP_HALF: Pixels = px(6.0);
+const ROW_GAP_HALF: Rems = rems(0.375);
 
 /// One row of the results list: inset from the well's left edge, with half a gap above and below.
 fn list_row() -> Div {
@@ -1020,7 +1020,7 @@ impl Render for ModrinthSearchPage {
             .h_full()
             .overflow_y_scrollbar()
             .w_auto()
-            .min_w(px(200.0))
+            .min_w(rems(12.5))
             .p(SPACE_3)
             .gap(SPACE_3)
             .child(type_button_group)

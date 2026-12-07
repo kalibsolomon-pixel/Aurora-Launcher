@@ -751,7 +751,19 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
     }
 
     let use_custom_titlebar = crate::root::should_render_custom_titlebar();
-    let display_id = main_window.display(cx).map(|d| d.id());
+    let display = main_window.display(cx);
+    let display_id = display.as_ref().map(|d| d.id());
+    // Roomy enough to read a whole settings page: three quarters of the display, within comfortable bounds.
+    let window_size = match &display {
+        Some(display) => {
+            let area = display.bounds().size;
+            size(
+                (area.width * 0.75).clamp(px(960.0), px(1440.0)).min(area.width),
+                (area.height * 0.8).clamp(px(640.0), px(1040.0)).min(area.height),
+            )
+        },
+        None => size(px(1200.0), px(800.0)),
+    };
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(t::settings::title().into()),
@@ -760,13 +772,13 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
         }),
         app_owns_titlebar_drag: use_custom_titlebar,
         window_decorations: Some(if use_custom_titlebar { WindowDecorations::Client } else { WindowDecorations::Server }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display_id, size(px(960.0), px(540.0)), cx))),
-        window_min_size: Some(size(px(480.0), px(270.0))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display_id, window_size, cx))),
+        window_min_size: Some(size(px(640.0), px(400.0))),
         ..Default::default()
     };
     _ = cx.open_window(options, |window, cx| {
         let settings_root = cx.new(|cx| {
-            let sidebar_state = ResizePanelState::new(px(175.0), px(150.0), px(225.0));
+            let sidebar_state = ResizePanelState::new(px(200.0), px(150.0), px(260.0));
 
             let search_state = cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t::common::search())

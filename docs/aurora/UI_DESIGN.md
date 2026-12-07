@@ -13,6 +13,12 @@ ad-hoc numbers.
 - Corner radius is 0 everywhere (theme `radius` and `radius.lg`).
 - One 4 px grid. Every gap, padding, size and offset is a multiple of 4 px,
   except bevel bands, which are part of an element's own edge.
+- Spacing and size tokens are rems (one rem is the launcher's font size, 16 px
+  by default, where the px values below apply), so the layout grows with the
+  font size setting. Bevel bands, grooves and the scrollbar gutter stay in
+  pixels. The sidebar's saved width is scaled the same way.
+- List rows that share a list have one height: the list gives every row the
+  first row's height, so a row's second line is always exactly one line.
 
 ## Spacing tokens
 
@@ -137,8 +143,10 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   then the update action ("Up to date" for current managed mods), delete and
   the toggle. Resource pack file names are shown without Minecraft formatting
   codes.
-- **Settings window:** the selected page is raised like the main sidebar's
-  selected item, and every group is a raised card.
+- **Settings window:** opens at three quarters of the display's width and
+  four fifths of its height (960 to 1440 by 640 to 1040 px), with a 200 px
+  sidebar; the selected page is raised like the main sidebar's selected item,
+  and every group is a raised card.
 - Widgets are not customizable; playtime and quick play are built in.
 
 ## Implementation notes

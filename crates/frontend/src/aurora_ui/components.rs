@@ -1,7 +1,7 @@
 //! Aurora surfaces built only from tokens, so every screen gets the same spacing, padding and bevel.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Rems,
     SharedString, StatefulInteractiveElement, Stateful, Styled, div, hsla, linear_color_stop, linear_gradient,
     prelude::FluentBuilder, white,
 };
@@ -10,7 +10,7 @@ use gpui_component::{ActiveTheme, h_flex};
 use super::{
     bevel::{self, Bevel},
     theme::lifted,
-    tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, CONTROL_MD, GROOVE, ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
+    tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, GROOVE, ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_HALF, TAB_HEIGHT},
 };
 
 /// The soft shadow raised cards and primary buttons cast down and to the right (shared with gpui-component).
@@ -60,14 +60,14 @@ pub fn chip(label: impl Into<SharedString>, accent: bool, cx: &App) -> AnyElemen
         h_flex()
             .flex_none()
             .px(SPACE_2)
-            .py(SPACE_1 / 2.0)
+            .py(SPACE_HALF)
             .text_xs()
             .bg(color.opacity(0.18))
             .text_color(lifted(lifted(color)))
             .child(label)
             .into_any_element()
     } else {
-        well(cx).flex().flex_none().px(SPACE_2).py(SPACE_1 / 2.0).text_xs().child(label).into_any_element()
+        well(cx).flex().flex_none().px(SPACE_2).py(SPACE_HALF).text_xs().child(label).into_any_element()
     }
 }
 
@@ -99,7 +99,7 @@ pub enum ActionKind {
 
 /// A bevelled button face. `height` is one of the `CONTROL_*` tokens, which also picks the bevel band and padding;
 /// callers add the icon, label and click handler.
-pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Pixels, cx: &App) -> Stateful<Div> {
+pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Rems, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let (face, text) = match kind {
         ActionKind::Primary => (accent_face(cx), theme.primary_foreground),
@@ -114,7 +114,7 @@ pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Pixels,
         },
         ActionKind::Neutral => (raised_face(cx), theme.foreground),
     };
-    let large = height >= CONTROL_LG;
+    let large = height.0 >= CONTROL_LG.0;
     face.id(id)
         .relative()
         .flex()
@@ -150,17 +150,17 @@ pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: b
     base.id(id)
         .flex()
         .items_center()
-        .h(CONTROL_MD - SPACE_1 * 2.0)
+        .h(TAB_HEIGHT)
         .px(SPACE_3)
         .text_sm()
         .cursor_pointer()
         .child(label.into())
 }
 
-/// A square, raised frame for artwork (mod, pack, world and instance icons) `size` wide. The art sits inside the
-/// bevel band, so it never runs under or past the border.
-pub fn icon_frame(art: impl IntoElement, size: Pixels, cx: &App) -> AnyElement {
-    let band = if size >= ICON_HERO { BEVEL_MD } else { BEVEL_SM };
+/// A square, raised frame for artwork (mod, pack, world and instance icons) `size` wide. The art fills the space
+/// inside the bevel band (callers size it with `size_full`), so it never runs under or past the border.
+pub fn icon_frame(art: impl IntoElement, size: Rems, cx: &App) -> AnyElement {
+    let band = if size.0 >= ICON_HERO.0 { BEVEL_MD } else { BEVEL_SM };
     raised_face(cx)
         .relative()
         .flex()
@@ -173,12 +173,6 @@ pub fn icon_frame(art: impl IntoElement, size: Pixels, cx: &App) -> AnyElement {
         .child(art)
         .child(bevel::overlay(Bevel::Raised, band))
         .into_any_element()
-}
-
-/// The inner size of an `icon_frame` of `size`: what the art should be sized to.
-pub fn icon_art_size(size: Pixels) -> Pixels {
-    let band = if size >= ICON_HERO { BEVEL_MD } else { BEVEL_SM };
-    size - band * 2.0
 }
 
 /// The sunken bar that holds a page's `page_tab`s: full width and `CONTROL_LG` tall, the tabs sharing it equally.
