@@ -159,6 +159,11 @@ page, system title bar, window behaviour on launch, and the privacy toggles.
   shareable folders and files, each a tile with its switch and how it stands
   across the members, plus a field for any other path. Instances in no group
   are listed last.
+- **Instance settings:** the middle column opens with Performance mode, a
+  tab strip of Efficient, Balanced and Performance with a line on what the
+  selected mode does and the memory suggested for this machine, with "Use
+  suggestion" while the memory override differs from it. Game window (width,
+  height, start in fullscreen) follows the memory fields.
 - **Settings window:** opens at three quarters of the display's width and
   four fifths of its height (960 to 1440 by 640 to 1040 px), with a 200 px
   sidebar; the selected page is raised like the main sidebar's selected item,

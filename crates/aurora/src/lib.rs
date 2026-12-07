@@ -9,6 +9,7 @@ pub mod discover;
 pub mod download;
 pub mod github;
 pub mod jar;
+pub mod performance;
 pub mod versions;
 
 /// A mod that Aurora Launcher manages.

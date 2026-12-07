@@ -158,10 +158,10 @@ lacks. Work proceeds roughly in this order:
 
 1. Shell: content centred, larger and more comfortable, better use of icons,
    especially in the sidebar.
-2. Performance modes (Efficient, Balanced, Performance, Custom: low-latency GC
+2. Performance modes (Efficient, Balanced, Performance: low-latency GC
    presets, memory advice from the machine, Windows EcoQoS opt-out). Ephemera's
    smooth gameplay depends partly on what the launcher sets. Per-instance window
-   resolution and fullscreen.
+   resolution and fullscreen. (Done.)
 3. Ephemera renderer conflict handling (Sodium, Iris, VulkanMod, Nvidium), and
    adding Aurora Client or Ephemera to an existing Fabric instance.
 4. Play readiness: why Play won't work and the fix, shown as the launcher's
@@ -177,6 +177,25 @@ lacks. Work proceeds roughly in this order:
    HSV accent picker, a manual launcher update check and launcher shortcuts.
 10. Storage manager and install recovery.
 11. Discord Rich Presence, reimplemented from scratch.
+
+Done so far:
+
+- Shell: the page column is centred with a maximum width, sizes follow the font
+  size, and the sidebar uses Material Symbols.
+- Performance modes: `crates/aurora/src/performance.rs` carries 2.x's collector
+  preset and memory advice with their thresholds. Performance mode adds
+  Generational ZGC (Java 21 and newer, at least 6 GiB of machine memory and a
+  4 GiB heap) or a tuned G1 (Java 17 and newer), pins and pre-touches the heap
+  only when the user set one and the machine has 2 GiB to spare above it, and
+  on Windows opts the game out of power throttling. User JVM arguments that
+  choose a collector or an initial heap win. The Java version is asked of the
+  binary actually launched, so custom Java is covered. Efficient and Balanced
+  change nothing at launch; every mode sets what the memory suggestion aims
+  for (1.5, 2 and 4 GiB), applied only with "Use suggestion". 2.x's Custom
+  mode becomes Balanced on import, its JVM arguments carried as flags.
+- Game window: width and height (100 to 7680, both needed) feed Mojang's
+  custom resolution arguments, and fullscreen adds `--fullscreen`. The 2.x
+  importer carries the mode, window size and fullscreen across.
 
 Not carried over: account session status, mod update pinning, modpack merge
 review, content origin labels, a downloads queue, the Borealis background, a

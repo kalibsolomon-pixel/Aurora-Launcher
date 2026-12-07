@@ -5,7 +5,7 @@ use std::{
 use schema::{
     backend_config::{BackendConfig, ProxyConfig}, instance::{
         InstanceConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration,
-        InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration, UpdateChannel,
+        InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWindowConfiguration, InstanceWrapperCommandConfiguration, PerformanceMode, UpdateChannel,
     }, loader::Loader, minecraft_profile::{MinecraftProfileCape, SkinVariant}, pandora_update::UpdatePrompt, quickplay::QuickplayPreset, unique_bytes::UniqueBytes
 };
 use ustr::Ustr;
@@ -124,6 +124,14 @@ pub enum MessageToBackend {
     SetInstanceMemory {
         id: InstanceID,
         memory: InstanceMemoryConfiguration,
+    },
+    SetInstancePerformanceMode {
+        id: InstanceID,
+        mode: PerformanceMode,
+    },
+    SetInstanceWindow {
+        id: InstanceID,
+        window: InstanceWindowConfiguration,
     },
     SetInstanceWrapperCommand {
         id: InstanceID,

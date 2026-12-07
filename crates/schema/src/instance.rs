@@ -37,6 +37,12 @@ pub struct InstanceConfiguration {
     /// Ignored while `disable_file_syncing` is set.
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "crate::skip_if_none")]
     pub sync_group: Option<Ustr>,
+    /// How the launcher tunes the game.
+    #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "PerformanceMode::is_default")]
+    pub performance_mode: PerformanceMode,
+    /// The game window's size and fullscreen state. `None` leaves the game's own defaults.
+    #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "crate::skip_if_none")]
+    pub window: Option<InstanceWindowConfiguration>,
     #[serde(default, deserialize_with = "crate::try_deserialize")]
     pub show_shader_tab: bool,
     #[serde(default, deserialize_with = "crate::try_deserialize")]
@@ -62,6 +68,8 @@ impl InstanceConfiguration {
             instance_fallback_icon: None,
             disable_file_syncing: false,
             sync_group: None,
+            performance_mode: PerformanceMode::default(),
+            window: None,
             show_shader_tab: false,
             sandbox: false,  // todo: for now, off by default. In the future, turn this on by default
             group: None,
@@ -203,6 +211,63 @@ pub fn is_default_memory_configuration(config: &Option<InstanceMemoryConfigurati
             && config.max == InstanceMemoryConfiguration::DEFAULT_MAX
     } else {
         true
+    }
+}
+
+/// How the launcher tunes a launch. Performance adds a low-latency garbage collector preset and, on Windows, keeps
+/// the game out of power throttling; every mode sets what the memory advice aims for.
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PerformanceMode {
+    Efficient,
+    #[default]
+    Balanced,
+    Performance,
+}
+
+impl PerformanceMode {
+    pub const ALL: [PerformanceMode; 3] = [PerformanceMode::Efficient, PerformanceMode::Balanced, PerformanceMode::Performance];
+
+    /// The heap the memory advice aims for, in MiB.
+    pub const fn heap_target_mib(self) -> u32 {
+        match self {
+            PerformanceMode::Efficient => 1536,
+            PerformanceMode::Balanced => 2048,
+            PerformanceMode::Performance => 4096,
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The game window. A size applies only when both dimensions are set and within bounds.
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub struct InstanceWindowConfiguration {
+    #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "crate::skip_if_none")]
+    pub width: Option<u32>,
+    #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "crate::skip_if_none")]
+    pub height: Option<u32>,
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub fullscreen: bool,
+}
+
+impl InstanceWindowConfiguration {
+    pub const MIN_SIZE: u32 = 100;
+    pub const MAX_SIZE: u32 = 7680;
+
+    /// The window size, when both dimensions are set and within bounds.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        let valid = |value: u32| (Self::MIN_SIZE..=Self::MAX_SIZE).contains(&value);
+        match (self.width, self.height) {
+            (Some(width), Some(height)) if valid(width) && valid(height) => Some((width, height)),
+            _ => None,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -352,4 +417,42 @@ fn get_shared_library_path_for_name(name: &str) -> Option<Arc<Path>> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod launch_settings_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_stay_out_of_the_file_and_settings_round_trip() {
+        let mut configuration = InstanceConfiguration::new("1.21.11".into(), Loader::Vanilla);
+        let json = serde_json::to_value(&configuration).unwrap();
+        assert!(json.get("performance_mode").is_none() && json.get("window").is_none());
+
+        configuration.performance_mode = PerformanceMode::Performance;
+        configuration.window = Some(InstanceWindowConfiguration { width: Some(1920), height: Some(1080), fullscreen: true });
+        let json = serde_json::to_string(&configuration).unwrap();
+        let restored: InstanceConfiguration = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.performance_mode, PerformanceMode::Performance);
+        assert_eq!(restored.window, configuration.window);
+    }
+
+    #[test]
+    fn unreadable_settings_fall_back_to_defaults() {
+        let restored: InstanceConfiguration = serde_json::from_str(
+            r#"{"minecraft_version":"1.21.11","loader":"vanilla","performance_mode":"turbo","window":{"width":"wide"}}"#,
+        )
+        .unwrap();
+        assert_eq!(restored.performance_mode, PerformanceMode::Balanced);
+        assert_eq!(restored.window.unwrap_or_default().size(), None);
+    }
+
+    #[test]
+    fn window_size_needs_both_dimensions_in_bounds() {
+        let window = |width, height| InstanceWindowConfiguration { width, height, fullscreen: false };
+        assert_eq!(window(Some(1280), Some(720)).size(), Some((1280, 720)));
+        assert_eq!(window(Some(1280), None).size(), None);
+        assert_eq!(window(Some(99), Some(720)).size(), None);
+        assert_eq!(window(Some(7681), Some(720)).size(), None);
+    }
 }

@@ -7,7 +7,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
 };
-use schema::{fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration, LwjglLibraryPath, UpdateChannel}, loader::Loader, version_manifest::MinecraftVersionManifest};
+use schema::{fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWindowConfiguration, InstanceWrapperCommandConfiguration, LwjglLibraryPath, PerformanceMode, UpdateChannel}, loader::Loader, version_manifest::MinecraftVersionManifest};
 use strum::IntoEnumIterator;
 use uuid::Uuid;
 
@@ -42,6 +42,11 @@ pub struct InstanceSettingsSubpage {
     sandbox_available: bool,
     sandbox: bool,
 
+    performance_mode: PerformanceMode,
+    host_memory: Option<aurora::performance::HostMemory>,
+    window_width_input_state: Entity<InputState>,
+    window_height_input_state: Entity<InputState>,
+    window_fullscreen: bool,
     memory_override_enabled: bool,
     memory_min_input_state: Entity<InputState>,
     memory_max_input_state: Entity<InputState>,
@@ -107,6 +112,8 @@ impl InstanceSettingsSubpage {
         };
 
         let memory = entry.configuration.memory.unwrap_or_default();
+        let game_window = entry.configuration.window.unwrap_or_default();
+        let performance_mode = entry.configuration.performance_mode;
         let wrapper_command = entry.configuration.wrapper_command.clone().unwrap_or_default();
         let jvm_flags = entry.configuration.jvm_flags.clone().unwrap_or_default();
         let jvm_binary = entry.configuration.jvm_binary.clone().unwrap_or_default();
@@ -212,6 +219,19 @@ impl InstanceSettingsSubpage {
         cx.subscribe_in(&memory_max_input_state, window, Self::on_memory_step).detach();
         cx.subscribe(&memory_max_input_state, Self::on_memory_changed).detach();
 
+        let window_width_input_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("854")
+                .default_value(game_window.width.map(|width| width.to_string()).unwrap_or_default())
+        });
+        cx.subscribe(&window_width_input_state, Self::on_window_size_changed).detach();
+        let window_height_input_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("480")
+                .default_value(game_window.height.map(|height| height.to_string()).unwrap_or_default())
+        });
+        cx.subscribe(&window_height_input_state, Self::on_window_size_changed).detach();
+
         let wrapper_command_input_state = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(1, 8).default_value(wrapper_command.flags)
         });
@@ -238,6 +258,11 @@ impl InstanceSettingsSubpage {
             disable_file_syncing,
             sandbox_available,
             sandbox,
+            performance_mode,
+            host_memory: aurora::performance::host_memory(),
+            window_width_input_state,
+            window_height_input_state,
+            window_fullscreen: game_window.fullscreen,
             memory_override_enabled: memory.enabled,
             memory_min_input_state,
             memory_max_input_state,
@@ -608,7 +633,147 @@ impl InstanceSettingsSubpage {
                 id: self.instance_id,
                 memory: self.get_memory_configuration(cx)
             });
+            cx.notify();
         }
+    }
+
+    pub fn on_window_size_changed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
+        if let InputEvent::Change = event {
+            self.send_window_configuration(cx);
+        }
+    }
+
+    fn send_window_configuration(&self, cx: &App) {
+        let dimension = |state: &Entity<InputState>| state.read(cx).value().trim().parse::<u32>().ok();
+        self.backend_handle.send(MessageToBackend::SetInstanceWindow {
+            id: self.instance_id,
+            window: InstanceWindowConfiguration {
+                width: dimension(&self.window_width_input_state),
+                height: dimension(&self.window_height_input_state),
+                fullscreen: self.window_fullscreen,
+            },
+        });
+    }
+
+    /// The memory size suggested for this machine and the chosen mode, in MiB.
+    fn memory_advice(&self) -> Option<u32> {
+        let host = self.host_memory?;
+        aurora::performance::recommend_heap(host, self.performance_mode.heap_target_mib(), std::env::consts::ARCH)
+    }
+
+    /// Turns the memory override on with the suggested maximum.
+    fn apply_memory_advice(&mut self, advice: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.memory_override_enabled = true;
+        let min = self.memory_min_input_state.read(cx).value().parse::<u32>().ok();
+        if min.is_none_or(|min| min > advice) {
+            self.memory_min_input_state.update(cx, |input, cx| {
+                input.set_value(InstanceMemoryConfiguration::DEFAULT_MIN.min(advice).to_string(), window, cx)
+            });
+        }
+        self.memory_max_input_state.update(cx, |input, cx| input.set_value(advice.to_string(), window, cx));
+        self.backend_handle.send(MessageToBackend::SetInstanceMemory {
+            id: self.instance_id,
+            memory: self.get_memory_configuration(cx),
+        });
+        cx.notify();
+    }
+
+    fn render_performance(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::aurora_ui::{components, tokens::SPACE_2};
+
+        let mut modes = components::tab_strip(cx);
+        for mode in PerformanceMode::ALL {
+            let label = match mode {
+                PerformanceMode::Efficient => t::aurora::performance_efficient(),
+                PerformanceMode::Balanced => t::aurora::performance_balanced(),
+                PerformanceMode::Performance => t::aurora::performance_performance(),
+            };
+            let id = SharedString::from(format!("performance-{mode:?}"));
+            modes = modes.child(
+                components::tab(id, label, mode == self.performance_mode, cx).on_click(cx.listener(
+                    move |page, _, _, cx| {
+                        if page.performance_mode != mode {
+                            page.performance_mode = mode;
+                            page.backend_handle.send(MessageToBackend::SetInstancePerformanceMode {
+                                id: page.instance_id,
+                                mode,
+                            });
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+        }
+        let help = match self.performance_mode {
+            PerformanceMode::Efficient => t::aurora::performance_efficient_help(),
+            PerformanceMode::Balanced => t::aurora::performance_balanced_help(),
+            PerformanceMode::Performance => t::aurora::performance_performance_help(),
+        };
+        let muted = cx.theme().muted_foreground;
+        let advice = match self.memory_advice() {
+            Some(advice) => {
+                let memory = self.get_memory_configuration(cx);
+                let applied = memory.enabled && memory.max == advice;
+                h_flex()
+                    .flex_wrap()
+                    .gap(SPACE_2)
+                    .child(div().text_sm().child(t::aurora::memory_advice(&advice.to_string())))
+                    .when(!applied, |row| {
+                        row.child(
+                            Button::new("apply_memory_advice")
+                                .small()
+                                .label(t::aurora::memory_advice_apply())
+                                .on_click(cx.listener(move |page, _, window, cx| {
+                                    page.apply_memory_advice(advice, window, cx)
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            },
+            None => div().text_sm().text_color(muted).child(t::aurora::memory_advice_none()).into_any_element(),
+        };
+
+        crate::labelled(
+            t::aurora::performance(),
+            v_flex()
+                .gap(SPACE_2)
+                .child(h_flex().child(modes))
+                .child(div().text_sm().text_color(muted).child(help))
+                .child(advice),
+        )
+    }
+
+    fn render_game_window(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::aurora_ui::tokens::{FIELD_SM, SPACE_2};
+
+        let muted = cx.theme().muted_foreground;
+        crate::labelled(
+            t::aurora::window(),
+            v_flex()
+                .gap(SPACE_2)
+                .child(
+                    h_flex()
+                        .gap(SPACE_2)
+                        .text_sm()
+                        .child(t::aurora::window_width())
+                        .child(div().w(FIELD_SM).child(Input::new(&self.window_width_input_state).small()))
+                        .child(t::aurora::window_height())
+                        .child(div().w(FIELD_SM).child(Input::new(&self.window_height_input_state).small())),
+                )
+                .child(div().text_sm().text_color(muted).child(t::aurora::window_help()))
+                .child(
+                    Checkbox::new("window_fullscreen")
+                        .label(t::aurora::window_fullscreen())
+                        .checked(self.window_fullscreen)
+                        .on_click(cx.listener(|page, value, _, cx| {
+                            if page.window_fullscreen != *value {
+                                page.window_fullscreen = *value;
+                                page.send_window_configuration(cx);
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
     }
 
     fn get_memory_configuration(&self, cx: &App) -> InstanceMemoryConfiguration {
@@ -910,6 +1075,7 @@ impl Render for InstanceSettingsSubpage {
             .gap_4()
             .size_full()
             .overflow_y_scrollbar()
+            .child(self.render_performance(cx))
             .child(v_flex()
                 .gap_1()
                 .child(Checkbox::new("memory").label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
@@ -936,7 +1102,9 @@ impl Render for InstanceSettingsSubpage {
                         .child(t::common::min())
                         .child(t::common::max()))
                 )
-            ).child(v_flex()
+            )
+            .child(self.render_game_window(cx))
+            .child(v_flex()
                 .gap_1()
                 .child(Checkbox::new("jvm_flags").label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_flags_enabled != *value {

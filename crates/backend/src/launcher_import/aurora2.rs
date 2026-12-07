@@ -15,7 +15,10 @@ use bridge::{
     modal_action::{ModalAction, ProgressTrackerFinishType},
 };
 use schema::{
-    instance::{InstanceConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+    instance::{
+        InstanceConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration,
+        InstanceWindowConfiguration, PerformanceMode,
+    },
     loader::Loader,
 };
 use serde::Deserialize;
@@ -94,6 +97,19 @@ struct Configuration {
     additional_jvm_arguments: Option<String>,
     #[serde(default)]
     java: Option<JavaSelection>,
+    /// `efficient`, `balanced`, `performance` or `custom`.
+    #[serde(default)]
+    performance_mode: Option<String>,
+    #[serde(default)]
+    window: Option<WindowSize>,
+    #[serde(default)]
+    fullscreen: bool,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct WindowSize {
+    width: u32,
+    height: u32,
 }
 
 #[derive(Deserialize)]
@@ -397,6 +413,18 @@ fn configuration(record: &InstanceRecord) -> Result<InstanceConfiguration, Strin
     {
         configuration.jvm_binary = Some(InstanceJvmBinaryConfiguration { enabled: true, path: Some(path.as_path().into()) });
     }
+    // 2.x's Custom mode only meant "my own JVM arguments", which carry over as JVM flags.
+    configuration.performance_mode = match settings.performance_mode.as_deref() {
+        Some("efficient") => PerformanceMode::Efficient,
+        Some("performance") => PerformanceMode::Performance,
+        _ => PerformanceMode::Balanced,
+    };
+    let window = InstanceWindowConfiguration {
+        width: settings.window.map(|window| window.width),
+        height: settings.window.map(|window| window.height),
+        fullscreen: settings.fullscreen,
+    };
+    configuration.window = (!window.is_default()).then_some(window);
     Ok(configuration)
 }
 
@@ -487,6 +515,21 @@ mod tests {
         assert_eq!((memory.enabled, memory.min, memory.max), (true, 512, 6144));
         assert_eq!(&*configuration.jvm_flags.unwrap().flags, "-XX:+UseZGC");
         assert_eq!(configuration.jvm_binary.unwrap().path.as_deref(), Some(Path::new("C:/Java/bin/javaw.exe")));
+        assert_eq!(configuration.performance_mode, PerformanceMode::Balanced);
+        assert!(configuration.window.is_none());
+
+        let tuned = record(serde_json::json!({
+            "id": "t", "displayName": "Tuned",
+            "installed": {"minecraftVersion": "26.3", "platform": {"kind": "vanilla"}},
+            "configuration": {
+                "loader": {"kind": "vanilla"}, "memoryMib": 4096, "additionalJvmArguments": "",
+                "performanceMode": "performance", "window": {"width": 1920, "height": 1080}, "fullscreen": true
+            }
+        }));
+        let configuration = super::configuration(&tuned).unwrap();
+        assert_eq!(configuration.performance_mode, PerformanceMode::Performance);
+        let window = configuration.window.unwrap();
+        assert_eq!((window.size(), window.fullscreen), (Some((1920, 1080)), true));
 
         let automatic = record(serde_json::json!({
             "id": "a", "displayName": "Vanilla",

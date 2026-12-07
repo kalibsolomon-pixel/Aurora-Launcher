@@ -100,6 +100,30 @@ impl PandoraProcess {
         };
     }
 
+    /// Opts the process out of Windows power throttling (EcoQoS), so a game that loses focus or runs on battery keeps
+    /// full CPU speed. Best effort: returns whether Windows accepted it (older Windows 10 builds lack the setting).
+    #[cfg(windows)]
+    pub fn opt_out_of_power_throttling(&self) -> bool {
+        use windows::Win32::System::Threading::{
+            PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+        };
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        unsafe {
+            SetProcessInformation(
+                self.process_handle,
+                ProcessPowerThrottling,
+                (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        }
+        .is_ok()
+    }
+
     // Kill the process forcefully (SIGKILL / TerminateProcess())
     pub fn kill(mut self) -> std::io::Result<()> {
         if self.terminate_state >= ProcessTerminateState::Killed {

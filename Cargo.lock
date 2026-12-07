@@ -610,6 +610,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "url",
+ "windows 0.62.2",
  "zip",
 ]
 
@@ -2638,6 +2639,7 @@ version = "5.3.1"
 dependencies = [
  "anyhow",
  "atomic-time",
+ "aurora",
  "bridge",
  "casefold",
  "chrono",

@@ -5351,3 +5351,33 @@ en = "Not syncing"
 en = "These instances are in no group. Add them to a group with Edit members."
 [aurora.sync_save]
 en = "Save"
+[aurora.performance]
+en = "Performance mode"
+[aurora.performance_efficient]
+en = "Efficient"
+[aurora.performance_balanced]
+en = "Balanced"
+[aurora.performance_performance]
+en = "Performance"
+[aurora.performance_efficient_help]
+en = "Suggests a smaller memory size. Suits light instances and machines with little memory."
+[aurora.performance_balanced_help]
+en = "The standard launch, with a moderate memory suggestion."
+[aurora.performance_performance_help]
+en = "Smoother frame times: a low-latency garbage collector on Java 17 and newer, and on Windows the game is kept out of power throttling. Skipped when your JVM arguments choose a collector."
+[aurora.memory_advice]
+en = "Suggested for this machine: ${amount: &str} MiB"
+[aurora.memory_advice_none]
+en = "Too little memory is free right now to suggest a size."
+[aurora.memory_advice_apply]
+en = "Use suggestion"
+[aurora.window]
+en = "Game window"
+[aurora.window_width]
+en = "Width"
+[aurora.window_height]
+en = "Height"
+[aurora.window_fullscreen]
+en = "Start in fullscreen"
+[aurora.window_help]
+en = "Leave the size empty for the game's default. Sizes run from 100 to 7680."

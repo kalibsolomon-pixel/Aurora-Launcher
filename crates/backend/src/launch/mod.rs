@@ -14,7 +14,7 @@ use rc_zip_sync::{ArchiveHandle, ReadZip, rc_zip::EntryKind};
 use regex::Regex;
 use rustc_hash::FxHashMap;
 use schema::{
-    assets_index::AssetsIndex, fabric_launch::FabricLaunch, forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration}, java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest}, loader::Loader, maven::MavenCoordinate, version::{
+    assets_index::AssetsIndex, fabric_launch::FabricLaunch, forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration, PerformanceMode}, java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest}, loader::Loader, maven::MavenCoordinate, version::{
         GameLibrary, GameLibraryArtifact, GameLibraryDownloads, GameLibraryExtractOptions, GameLogging, LaunchArgument, LaunchArgumentValue, MinecraftVersion, OsArch, OsName, PartialMinecraftVersion, Rule, RuleAction
     }, version_manifest::MinecraftVersionManifest
 };
@@ -125,7 +125,7 @@ impl Launcher {
 
         let launch_rule_context = LaunchRuleContext {
             is_demo_user: false,
-            custom_resolution: None,
+            custom_resolution: instance_info.window.and_then(|window| window.size()),
             quick_play,
         };
 
@@ -230,6 +230,21 @@ impl Launcher {
             }
         }
 
+        let performance_arguments = if instance_info.performance_mode == PerformanceMode::Performance {
+            let launch_wrapper = self.launch_wrapper.clone();
+            let binary = java_path.clone();
+            let java_major = tokio::task::spawn_blocking(move || java_major_version(&launch_wrapper, &binary))
+                .await
+                .ok()
+                .flatten();
+            let total_mib = aurora::performance::host_memory().map(|memory| memory.total_mib.min(u32::MAX as u64) as u32);
+            let arguments = performance_arguments(&instance_info, java_major, total_mib);
+            log::info!("Performance mode (Java {java_major:?}): {arguments:?}");
+            arguments
+        } else {
+            Vec::new()
+        };
+
         let launch_context = LaunchContext {
             launch_wrapper_path: self.launch_wrapper.clone(),
             java_path,
@@ -244,6 +259,7 @@ impl Launcher {
             assets_index_name,
             classpath,
             log_configuration,
+            performance_arguments,
             rule_context: launch_rule_context,
             login_info,
         };
@@ -1312,31 +1328,36 @@ impl Launcher {
     }
 
     fn get_major_java_version(&self, binary: &Path) -> Option<u32> {
-        let mut command = std::process::Command::new(binary);
-        command.arg("-jar");
-        command.arg(self.launch_wrapper.as_os_str().to_os_string());
-        command.stdin(Stdio::piped());
-        command.stdout(Stdio::piped());
-
-        let mut process = command.spawn().ok()?;
-
-        let mut stdin = process.stdin.take().unwrap();
-        stdin.write_all(b"printproperty\njava.specification.version\nexit\n").ok()?;
-        stdin.flush().ok()?;
-
-        let output = process.wait_with_output().ok()?;
-
-        if !output.status.success() {
-            return None;
-        }
-
-        let output = output.stdout.trim_ascii();
-        let mut output = str::from_utf8(output).ok()?;
-        if output.starts_with("1.") {
-            output = &output[2..];
-        }
-        output.parse().ok()
+        java_major_version(&self.launch_wrapper, binary)
     }
+}
+
+/// Asks a Java binary for its major version through the launch wrapper.
+fn java_major_version(launch_wrapper: &Path, binary: &Path) -> Option<u32> {
+    let mut command = std::process::Command::new(binary);
+    command.arg("-jar");
+    command.arg(launch_wrapper.as_os_str().to_os_string());
+    command.stdin(Stdio::piped());
+    command.stdout(Stdio::piped());
+
+    let mut process = command.spawn().ok()?;
+
+    let mut stdin = process.stdin.take().unwrap();
+    stdin.write_all(b"printproperty\njava.specification.version\nexit\n").ok()?;
+    stdin.flush().ok()?;
+
+    let output = process.wait_with_output().ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let output = output.stdout.trim_ascii();
+    let mut output = str::from_utf8(output).ok()?;
+    if output.starts_with("1.") {
+        output = &output[2..];
+    }
+    output.parse().ok()
 }
 
 fn expand_logging_argument(argument: &str, path: &Path) -> OsString {
@@ -2060,6 +2081,80 @@ impl LaunchRuleContext {
     }
 }
 
+/// The low-latency collector preset for Performance mode on a machine with `total_mib` of memory. Nothing when the
+/// user's JVM arguments already choose a collector, the Java version is unknown or older than 17, or the machine or
+/// heap is too small.
+fn performance_arguments(configuration: &InstanceConfiguration, java_major: Option<u32>, total_mib: Option<u32>) -> Vec<String> {
+    use aurora::performance::{gc_preset_arguments, has_conflicting_collector_flag, has_initial_heap_flag, select_gc_preset};
+
+    let Some(java_major) = java_major else {
+        return Vec::new();
+    };
+    let user_flags: Vec<String> = match &configuration.jvm_flags {
+        Some(jvm_flags) if jvm_flags.enabled => shell_words::split(&jvm_flags.flags)
+            .unwrap_or_else(|_| jvm_flags.flags.split_whitespace().map(str::to_owned).collect()),
+        _ => Vec::new(),
+    };
+    if has_conflicting_collector_flag(user_flags.iter().map(String::as_str)) {
+        return Vec::new();
+    }
+    let memory = configuration.memory.filter(|memory| memory.enabled);
+    // Without a set heap the JVM takes a quarter of the machine's memory, and the launcher never pins a heap the user
+    // did not choose.
+    let heap_mib = match memory {
+        Some(memory) => memory.max.max(memory.min).max(128),
+        None => total_mib.map_or(0, |total| total / 4),
+    };
+    let Some(mut preset) = select_gc_preset(total_mib, heap_mib, java_major) else {
+        return Vec::new();
+    };
+    if memory.is_none() || has_initial_heap_flag(user_flags.iter().map(String::as_str)) {
+        preset.pin_initial_heap_and_pretouch = false;
+    }
+    gc_preset_arguments(preset, heap_mib)
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use schema::{
+        instance::{InstanceConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+        loader::Loader,
+    };
+
+    use super::performance_arguments;
+
+    fn configuration(memory_mib: Option<u32>, jvm_flags: &str) -> InstanceConfiguration {
+        let mut configuration = InstanceConfiguration::new("1.21.11".into(), Loader::Fabric);
+        configuration.memory = memory_mib.map(|max| InstanceMemoryConfiguration { enabled: true, min: 512, max });
+        configuration.jvm_flags = Some(InstanceJvmFlagsConfiguration { enabled: true, flags: jvm_flags.into() });
+        configuration
+    }
+
+    #[test]
+    fn a_chosen_heap_is_pinned_and_pre_touched() {
+        assert_eq!(
+            performance_arguments(&configuration(Some(4096), ""), Some(21), Some(16384)),
+            ["-Xms4096m", "-XX:+AlwaysPreTouch", "-XX:+UseZGC", "-XX:+ZGenerational"]
+        );
+    }
+
+    #[test]
+    fn the_users_own_choices_win() {
+        let total = Some(16384);
+        assert!(performance_arguments(&configuration(Some(4096), "-XX:+UseShenandoahGC"), Some(21), total).is_empty());
+        assert_eq!(performance_arguments(&configuration(Some(4096), "-Xms1g"), Some(25), total), ["-XX:+UseZGC"]);
+        // No heap set: the JVM's own quarter of the machine is sized against, but never pinned.
+        assert_eq!(performance_arguments(&configuration(None, ""), Some(25), total), ["-XX:+UseZGC"]);
+    }
+
+    #[test]
+    fn nothing_without_a_suitable_java_or_machine() {
+        assert!(performance_arguments(&configuration(Some(4096), ""), None, Some(16384)).is_empty());
+        assert!(performance_arguments(&configuration(Some(4096), ""), Some(8), Some(16384)).is_empty());
+        assert!(performance_arguments(&configuration(Some(4096), ""), Some(21), None).is_empty());
+    }
+}
+
 pub struct LaunchContext {
     pub launch_wrapper_path: Arc<Path>,
     pub java_path: PathBuf,
@@ -2074,6 +2169,7 @@ pub struct LaunchContext {
     pub assets_index_name: String,
     pub classpath: Vec<PathBuf>,
     pub log_configuration: Option<OsString>,
+    pub performance_arguments: Vec<String>,
     pub rule_context: LaunchRuleContext,
     pub login_info: MinecraftLoginInfo,
 }
@@ -2217,6 +2313,10 @@ impl LaunchContext {
             command.arg(format!("-Xmx{}m", memory.max.max(memory.min).max(128)));
         }
 
+        for argument in &self.performance_arguments {
+            command.arg(argument.clone());
+        }
+
         if let Some(jvm_flags) = &self.configuration.jvm_flags && jvm_flags.enabled {
             if let Ok(split) = shell_words::split(&jvm_flags.flags) {
                 for arg in split {
@@ -2289,6 +2389,13 @@ impl LaunchContext {
             command.spawn().await?
         };
 
+        #[cfg(windows)]
+        if self.configuration.performance_mode == PerformanceMode::Performance
+            && !child.process.opt_out_of_power_throttling()
+        {
+            log::debug!("Windows did not accept the power throttling opt-out");
+        }
+
         let mut stdin = child.stdin.take().expect("stdin present");
 
         let mut stdin_arguments = String::new();
@@ -2325,6 +2432,10 @@ impl LaunchContext {
                     stdin_arguments.push('\n');
                 }
             }
+        }
+
+        if self.configuration.window.is_some_and(|window| window.fullscreen) {
+            stdin_arguments.push_str("arg\n--fullscreen\n");
         }
 
         stdin_arguments.push_str("launch\n");

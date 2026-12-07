@@ -179,6 +179,20 @@ impl BackendState {
                     });
                 }
             },
+            MessageToBackend::SetInstancePerformanceMode { id, mode } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.performance_mode = mode;
+                    });
+                }
+            },
+            MessageToBackend::SetInstanceWindow { id, window } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.window = (!window.is_default()).then_some(window);
+                    });
+                }
+            },
             MessageToBackend::SetInstanceWrapperCommand { id, wrapper_command } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {

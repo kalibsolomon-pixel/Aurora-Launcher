@@ -15,3 +15,6 @@ thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
