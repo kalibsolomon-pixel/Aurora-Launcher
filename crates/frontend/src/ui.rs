@@ -276,6 +276,13 @@ impl LauncherUI {
         let mut pending_page = None;
 
         Self::offer_aurora2_import(&data.backend_handle, window, cx);
+        // For capturing screenshots: open Settings on a page at startup.
+        if let Some(page) = std::env::var("AURORA_OPEN_SETTINGS_PAGE").ok().and_then(|page| page.parse::<usize>().ok()) {
+            let data = data.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                crate::settings::open_settings_window_at(window, &data, Some(page), cx);
+            });
+        }
         cx.observe_window_appearance(window, |_, _, cx| {
             if InterfaceConfig::get(cx).theme_mode == crate::interface_config::AuroraThemeMode::Auto {
                 InterfaceConfig::apply_theme(cx, false);

@@ -103,7 +103,12 @@ impl Element for PlayerModel {
         window: &mut gpui::Window,
         _cx: &mut gpui::App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        let layout_id = window.request_measured_layout(Style::default(), move |known, available_space, _window, _cx| {
+        // Free to shrink, so controls laid out below the model keep their room.
+        let mut style = Style::default();
+        style.flex_grow = 1.0;
+        style.flex_shrink = 1.0;
+        style.min_size.height = px(0.0).into();
+        let layout_id = window.request_measured_layout(style, move |known, available_space, _window, _cx| {
             let height = if let Some(height) = known.height {
                 height
             } else {

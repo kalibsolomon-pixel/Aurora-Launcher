@@ -187,8 +187,11 @@ impl Render for PlayerModelWidget {
 
         v_flex()
             .h_full()
+            // The model takes the room the controls leave, so they always stay in view.
             .child(v_flex()
-                .size_full()
+                .w_full()
+                .flex_1()
+                .min_h_0()
                 .items_center()
                 .id("player_model_widget")
                 .child(PlayerModel::new(&self.player_model_state))

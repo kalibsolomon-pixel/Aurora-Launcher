@@ -26,14 +26,14 @@ use crate::{
         components,
         tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
     },
-    component::responsive_grid::ResponsiveGrid,
     entity::instance::InstanceEntry,
     icon::PandoraIcon,
 };
 
 const MAX_SCREENSHOTS: usize = 200;
-const TILE_WIDTH: Rems = rems(13.75);
-const TILE_HEIGHT: Rems = rems(7.75);
+/// Tiles share the card's width in this many columns.
+const GALLERY_COLUMNS: u16 = 4;
+const TILE_HEIGHT: Rems = rems(10.5);
 const PREVIEW_WIDTH: Rems = rems(47.5);
 const PREVIEW_HEIGHT: Rems = rems(30.0);
 const THUMBNAIL_PIXELS: u32 = 440;
@@ -319,7 +319,8 @@ impl Render for InstanceScreenshotsSubpage {
                         .relative()
                         .flex()
                         .flex_col()
-                        .w(TILE_WIDTH)
+                        .w_full()
+                        .min_w_0()
                         .bg(cx.theme().sidebar)
                         .p(SPACE_2)
                         .gap(SPACE_1)
@@ -349,13 +350,12 @@ impl Render for InstanceScreenshotsSubpage {
                         .child(div().text_xs().text_color(muted).truncate().child(subtitle))
                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                 });
-                let cell = Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent);
                 div()
                     .id("screenshots-scroll")
                     .tab_group()
                     .size_full()
                     .overflow_y_scrollbar()
-                    .child(ResponsiveGrid::new(cell).size_full().gap(SPACE_3).children(cards))
+                    .child(div().grid().grid_cols(GALLERY_COLUMNS).w_full().gap(SPACE_3).children(cards))
                     .into_any_element()
             },
         };

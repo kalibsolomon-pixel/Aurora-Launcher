@@ -571,7 +571,7 @@ pub fn world_row(
     let detail: SharedString = if show_instance {
         format!("{} \u{b7} {}", target.name, format_last_played(world.last_played)).into()
     } else {
-        world.subtitle.to_string().into()
+        t::aurora::world_played(&format_last_played(world.last_played)).into()
     };
     let (id, name, data) = (target.id, target.name.clone(), data.clone());
     let level = world.level_path.file_name().map(|name| name.to_owned()).unwrap_or_default();

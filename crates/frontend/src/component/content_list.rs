@@ -930,13 +930,15 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
             return (description1, None);
         }
 
+        // Nothing but a file: a readable name over the file name (or its version, when known).
+        let detail = if version.is_empty() { plain_title(&filename) } else { SharedString::from(version) };
         let description1 = v_flex()
             .min_w_0()
             .flex_1()
             .whitespace_nowrap()
             .overflow_x_hidden()
-            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
-            .child(div().text_sm().text_color(secondary).child(SharedString::from(version)));
+            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(readable_title(&filename)))
+            .child(div().text_sm().text_color(secondary).line_height(DETAIL_LINE).h(DETAIL_LINE).truncate().child(detail));
         return (description1, None);
     }
 
@@ -955,6 +957,18 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         .child(div().text_sm().text_color(secondary).text_ellipsis().child(detail));
 
     (description1, None)
+}
+
+/// A content file's name as a title: without its extension (and `.disabled`), underscores as spaces.
+fn readable_title(filename: &str) -> SharedString {
+    let mut stem = filename.strip_suffix(".disabled").unwrap_or(filename);
+    for extension in [".zip", ".jar"] {
+        if let Some(without) = stem.strip_suffix(extension) {
+            stem = without;
+        }
+    }
+    let stem = stem.replace('_', " ");
+    plain_title(&stem)
 }
 
 /// A file name for display: Minecraft formatting codes (`\u{a7}` and the character after it), which resource pack

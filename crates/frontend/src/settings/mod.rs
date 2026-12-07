@@ -764,6 +764,11 @@ impl Settings {
 }
 
 pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut App) {
+    open_settings_window_at(main_window, data, None, cx);
+}
+
+/// Opens the Settings window, on `page` (an index into the sidebar's pages) when given.
+pub fn open_settings_window_at(main_window: &Window, data: &DataEntities, page: Option<usize>, cx: &mut App) {
     let existing = cx.windows().into_iter().find_map(|w| {
         let root = w.downcast::<Root>()?;
         if !root.read(cx).ok()?.view().clone().downcast::<SettingsRoot>().is_ok() {
@@ -812,8 +817,12 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
 
             cx.subscribe(&search_state, SettingsRoot::on_search).detach();
 
+            let mut settings = create_settings(data, window, cx);
+            if let Some(page) = page.filter(|page| *page < settings.pages.len()) {
+                settings.selected_page = Some(page);
+            }
             let mut root = SettingsRoot {
-                settings: create_settings(data, window, cx),
+                settings,
                 search_state,
                 use_custom_titlebar,
                 sidebar_state,

@@ -5804,3 +5804,21 @@ en = "Zoom out"
 
 [aurora.account_remove]
 en = "Remove account"
+[aurora.import_heading]
+en = "Bring in your instances"
+[aurora.import_help]
+en = "Choose where they live now. Aurora copies them and never changes the other launcher's files."
+[aurora.import_detail_aurora2]
+en = "Instances, icons and playtime"
+[aurora.import_detail_prism]
+en = "Instances from Prism Launcher"
+[aurora.import_detail_multimc]
+en = "Instances from MultiMC"
+[aurora.import_detail_app]
+en = "Instances from its app folder"
+[aurora.import_modpack]
+en = "Modpack file"
+[aurora.import_modpack_detail]
+en = "A Modrinth .mrpack becomes a new instance"
+[aurora.world_played]
+en = "Played ${when: &str}"

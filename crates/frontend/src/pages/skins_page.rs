@@ -838,11 +838,12 @@ impl Render for SkinsPage {
                     })
             })));
 
-        h_flex().p(SPACE_3)
+        h_flex().size_full().p(SPACE_3)
             .gap(SPACE_3)
             .child(v_flex()
                 .gap(SPACE_3)
                 .h_full()
+                .min_h_0()
                 .child(controls)
                 .child(self.player_model_widget.clone()))
             .child(library
