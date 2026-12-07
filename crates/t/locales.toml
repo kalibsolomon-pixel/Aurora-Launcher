@@ -5918,3 +5918,5 @@ en = "Username"
 en = "${kind: &str} file"
 [aurora.folder_kind]
 en = "Folder"
+[aurora.more_tags]
+en = "+${count: &str} more"

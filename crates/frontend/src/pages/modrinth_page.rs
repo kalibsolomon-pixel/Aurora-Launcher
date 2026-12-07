@@ -544,7 +544,7 @@ impl ModrinthSearchPage {
                 if categories.len() > SHOWN_TAGS {
                     let more = categories.len() - SHOWN_TAGS;
                     categories.truncate(SHOWN_TAGS);
-                    categories.push(h_flex().child(format!("+{more}")));
+                    categories.push(h_flex().child(t::aurora::more_tags(&more.to_string())));
                 }
 
                 // The download count closes the meta line, so the right column holds only the action.

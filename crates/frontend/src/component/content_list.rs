@@ -134,7 +134,7 @@ impl ContentListDelegate {
         let (desc1, desc2) = create_descriptions(summary.content_summary.name.clone(),
             summary.content_summary.version_str.clone(), summary.content_summary.authors.clone(),
             summary.content_summary.rich_description.clone(),
-            !summary.enabled, summary.filename.clone(), cx.theme().muted_foreground,
+            summary.filename.clone(), cx.theme().muted_foreground,
             managed.then(|| components::chip(t::aurora::managed_badge(), true, cx)));
 
         let id = self.id;
@@ -512,7 +512,7 @@ impl ContentListDelegate {
 
         let (desc1, desc2) = create_descriptions(summary.name.clone(),
             summary.version_str.clone(), summary.authors.clone(), summary.rich_description.clone(),
-            !visually_enabled, child.path.clone(), cx.theme().muted_foreground, None);
+            child.path.clone(), cx.theme().muted_foreground, None);
 
         let mut item_content = h_flex()
             .relative()
@@ -911,10 +911,10 @@ const DETAIL_LINE: Rems = rems(1.25);
 
 /// The text beside a content icon: the name (with an optional badge) over "version, authors". Content without a
 /// name shows its file name, and resource packs without authors show their rich description instead.
-fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, grayscale: bool, filename: Arc<str>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
+fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, filename: Arc<str>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
     if name.is_none() && authors.is_empty() {
         if let Some(rich_description) = rich_description {
-            let styled_text = super::create_styled_text(&*rich_description, grayscale);
+            let styled_text = super::create_styled_text(&*rich_description);
 
             let description1 = v_flex()
                 .min_w_0()
