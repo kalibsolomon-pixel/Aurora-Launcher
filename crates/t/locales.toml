@@ -2750,7 +2750,7 @@ ru = "Логи"
 fr = "Journaux"
 it = "Logs"
 [instance.logs.none]
-en = "No available logs"
+en = "No logs yet"
 tr = "Kullanılabilir günlük yok"
 pl = "Brak dostępnych logów"
 de = "Keine verfügbaren Logdateien"
@@ -5842,3 +5842,7 @@ en = "${count: &str} in total"
 en = "Show all"
 [aurora.instance_played]
 en = "${time: &str} played"
+[aurora.no_play_in]
+en = "No play in the ${range: &str}"
+[aurora.logs_empty_hint]
+en = "Game logs and crash reports appear here after you play this instance."

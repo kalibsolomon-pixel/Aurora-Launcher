@@ -747,7 +747,7 @@ impl Render for SkinsPage {
                     .top(SPACE_1)
                     .child(
                         Button::new(("rename-skin", i))
-                            .icon(PandoraIcon::Type)
+                            .icon(PandoraIcon::Pencil)
                             .ghost()
                             .compact()
                             .small()

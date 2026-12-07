@@ -84,10 +84,8 @@ impl PageType {
             PageType::Import => t::import::label().into(),
             PageType::Syncing => t::instance::sync::label().into(),
             PageType::ModrinthProject { project_title, .. } => project_title.clone(),
-            PageType::InstancePage { name } => {
-                InstanceEntries::find_title_by_name(&data.instances, name, cx)
-                    .unwrap_or_else(|| name.clone())
-            },
+            // The instance's header shows its version and loader, so the title is just its name.
+            PageType::InstancePage { name } => name.clone(),
         }
     }
 }

@@ -185,13 +185,12 @@ impl InstanceQuickplaySubpage {
         } else {
             self.world_rows("", OVERVIEW_ROWS, false, cx)
         };
-        let (muted, foreground) = (cx.theme().muted_foreground, cx.theme().foreground);
         let show_all = div()
             .id("quick-play-show-all")
             .text_sm()
-            .text_color(muted)
+            .text_color(crate::aurora_ui::theme::lifted(crate::aurora_ui::theme::lifted(cx.theme().primary)))
             .cursor_pointer()
-            .hover(move |style| style.text_color(foreground))
+            .hover(|style| style.underline())
             .child(t::aurora::show_all())
             .on_click(|_, _, cx| InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::Worlds);
 
@@ -207,9 +206,9 @@ impl InstanceQuickplaySubpage {
                 h_flex()
                     .gap(SPACE_2)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
-                    .child(show_all)
                     .child(div().flex_1())
-                    .child(tabs),
+                    .child(tabs)
+                    .child(show_all),
             )
             .child(
                 v_flex()

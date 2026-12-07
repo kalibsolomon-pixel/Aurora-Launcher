@@ -157,7 +157,24 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
                 .child(div().flex_1().text_color(muted).child(range_label))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs))),
         )
-        .child(chart)
+        // A range without play says so over the empty chart.
+        .child(div().relative().flex().flex_col().flex_1().child(chart).when(range_secs == 0, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(if range == PlaytimeRange::AllTime {
+                        SharedString::from(t::aurora::never_played())
+                    } else {
+                        t::aurora::no_play_in(&range_label.to_lowercase()).into()
+                    }),
+            )
+        }))
 }
 
 /// Several instances' playtime as one: totals and buckets are summed, the latest play wins.

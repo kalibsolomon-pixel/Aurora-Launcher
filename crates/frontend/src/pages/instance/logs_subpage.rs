@@ -327,12 +327,24 @@ impl Render for InstanceLogsSubpage {
         let mut header = h_flex()
             .flex_wrap()
             .gap(SPACE_2)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::title()));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::title()))
+            // Actions sit on the right, as on the other tabs.
+            .child(div().flex_1());
 
         let mut content = components::well(cx).size_full().overflow_hidden();
 
         if self.no_available_logs {
-            content = content.child(h_flex().justify_center().size_full().text_lg().child(t::instance::logs::none()));
+            // An empty state that says when logs appear.
+            content = content.child(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(crate::aurora_ui::tokens::SPACE_2)
+                    .child(div().size(crate::aurora_ui::tokens::ICON_HERO).child(symbols::icon(Some("description"), cx.theme().muted_foreground)))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::none()))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::logs_empty_hint())),
+            );
         } else {
             if let Some(available_logs) = self.available_logs.as_ref() {
                 header = header.child(Select::new(available_logs).small().placeholder(t::instance::logs::select_file()));
@@ -375,7 +387,7 @@ impl Render for InstanceLogsSubpage {
             );
 
         if let Some(clean_old_logs_text) = self.clean_old_logs_text.clone() {
-            header = header.child(Button::new("cleanold").label(clean_old_logs_text).primary().compact().small().on_click({
+            header = header.child(Button::new("cleanold").label(clean_old_logs_text).compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let instance = self.instance.clone();
                 cx.listener(move |this, _, window, cx| {

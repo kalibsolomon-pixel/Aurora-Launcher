@@ -294,7 +294,7 @@ impl SyncingPage {
         let rename = Button::new(("rename", group_index(&group.id)))
             .ghost()
             .small()
-            .icon(PandoraIcon::Type)
+            .icon(PandoraIcon::Pencil)
             .tooltip(t::aurora::sync_rename())
             .on_click(cx.listener(move |page, _, window, cx| {
                 page.renaming = Some(rename_id.clone());
