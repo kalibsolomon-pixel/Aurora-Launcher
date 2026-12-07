@@ -3140,7 +3140,7 @@ fr = "Trier par"
 it = "Ordina per"
 [instance.content.downloads.b]
 # Billion
-en = "${num: f64}B Downloads"
+en = "${num: f64}B downloads"
 tr = "${num: f64} Mr İndirme"
 pl = "${num: f64} mld pobrań"
 de = "${num: f64}Mrd. Downloads"
@@ -3151,7 +3151,7 @@ fr = "${num: f64} Md téléchargements"
 it = "${num: f64}Mld Download"
 [instance.content.downloads.m]
 # Million
-en = "${num: f64}M Downloads"
+en = "${num: f64}M downloads"
 tr = "${num: f64} Mn İndirme"
 pl = "${num: f64} mln pobrań"
 de = "${num: f64}Mil. Downloads"
@@ -3162,7 +3162,7 @@ fr = "${num: f64} millions de téléchargements"
 it = "${num: f64}M Download"
 [instance.content.downloads.k]
 # Thousand
-en = "${num: f64}K Downloads"
+en = "${num: f64}K downloads"
 tr = "${num: f64} B İndirme"
 pl = "${num: f64} tyś. pobrań"
 de = "${num: f64}Tsd. Downloads"
@@ -3172,7 +3172,7 @@ ru = "${num: f64} тыс. загрузок"
 fr = "${num: f64} k téléchargements"
 it = "${num: f64}K Download"
 [instance.content.downloads.n]
-en = "${num: u64} Downloads"
+en = "${num: u64} downloads"
 tr = "${num: u64} İndirme"
 pl = "${num: u64} pobrań"
 de = "${num: u64} Downloads"
@@ -5850,3 +5850,5 @@ en = "Game logs and crash reports appear here after you play this instance."
 en = "Colors"
 [aurora.advanced_options]
 en = "Show advanced options"
+[aurora.sync_this_instance]
+en = "Sync this instance's files"

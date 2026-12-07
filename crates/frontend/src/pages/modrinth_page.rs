@@ -870,7 +870,7 @@ impl Render for ModrinthSearchPage {
             .w_full()
             .gap(SPACE_3)
             .child(type_tabs)
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search_state)));
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search_state).prefix(PandoraIcon::Search)));
 
 
         if self.can_install_latest {

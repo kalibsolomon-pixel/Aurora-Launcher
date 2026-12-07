@@ -8,14 +8,14 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, switch::Switch, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
 };
 use schema::{fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWindowConfiguration, InstanceWrapperCommandConfiguration, LwjglLibraryPath, PerformanceMode, UpdateChannel}, loader::Loader, version_manifest::MinecraftVersionManifest};
 use strum::IntoEnumIterator;
 use uuid::Uuid;
 
 use crate::{
-    aurora_ui::{components, tokens::{SPACE_2, SPACE_3, SPACE_4}},
+    aurora_ui::{components, tokens::{SPACE_2, SPACE_3, SPACE_4, SPACE_6}},
 	component::{named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, path_label::PathLabel},
 	entity::{DataEntities, account::{AccountEntries, AccountExt}, instance::{InstanceEntry, InstanceModifiedEvent}, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, TypelessFrontendMetadataResult}},
 	icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList,
@@ -1166,7 +1166,7 @@ impl InstanceSettingsSubpage {
                 )
                 .child(div().text_sm().text_color(muted).child(t::aurora::window_help()))
                 .child(
-                    Checkbox::new("window_fullscreen")
+                    Switch::new("window_fullscreen")
                         .label(t::aurora::window_fullscreen())
                         .checked(self.window_fullscreen)
                         .on_click(cx.listener(|page, value, _, cx| {
@@ -1322,8 +1322,11 @@ impl Render for InstanceSettingsSubpage {
             .clone()
             .map(|icon| crate::ui::icon_choice_preview(&icon, crate::aurora_ui::tokens::ICON_ROW, cx));
 
-        let mut basic_content = v_flex()
-            .gap(SPACE_4)
+        let mut basic_content = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(SPACE_6)
+            .gap_y(SPACE_4)
             .w_full()
             .child(crate::labelled(
                 t::instance::instance_name(),
@@ -1439,17 +1442,18 @@ impl Render for InstanceSettingsSubpage {
             ))
             .child(crate::labelled(
                 t::instance::sync::label(),
-                Checkbox::new("syncing").label(t::instance::sync::disable_syncing()).checked(self.disable_file_syncing).on_click(cx.listener(|page, value, _, _| {
-                    page.disable_file_syncing = *value;
+                // Stated positively: on means this instance takes part in syncing.
+                Switch::new("syncing").label(t::aurora::sync_this_instance()).checked(!self.disable_file_syncing).on_click(cx.listener(|page, value: &bool, _, _| {
+                    page.disable_file_syncing = !*value;
                     page.backend_handle.send(MessageToBackend::SetInstanceDisableFileSyncing {
                         id: page.instance_id,
-                        disable_file_syncing: *value
+                        disable_file_syncing: !*value
                     });
                 }))
             ))
             .child(crate::labelled(
                 t::instance::security::label(),
-                Checkbox::new("sandbox")
+                Switch::new("sandbox")
                     .label(t::instance::security::sandbox())
                     .disabled(!self.sandbox && !self.sandbox_available)
                     .tooltip(if self.sandbox_available {
@@ -1467,13 +1471,16 @@ impl Render for InstanceSettingsSubpage {
                 }))
             ));
 
-        let runtime_content = v_flex()
-            .gap(SPACE_4)
+        let runtime_content = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(SPACE_6)
+            .gap_y(SPACE_4)
             .w_full()
             .child(self.render_performance(cx))
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("memory").label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("memory").label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.memory_override_enabled != *value {
                         page.memory_override_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceMemory {
@@ -1503,7 +1510,7 @@ impl Render for InstanceSettingsSubpage {
             .child(self.render_game_window(cx))
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("jvm_flags").label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("jvm_flags").label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_flags_enabled != *value {
                         page.jvm_flags_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
@@ -1517,7 +1524,7 @@ impl Render for InstanceSettingsSubpage {
             )
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("jvm_binary").label(t::instance::jvm_binary()).checked(jvm_binary_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("jvm_binary").label(t::instance::jvm_binary()).checked(jvm_binary_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_binary_enabled != *value {
                         page.jvm_binary_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmBinary {
@@ -1539,7 +1546,7 @@ impl Render for InstanceSettingsSubpage {
             )
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("system_glfw").label(t::instance::glfw_lib()).checked(self.override_glfw_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("system_glfw").label(t::instance::glfw_lib()).checked(self.override_glfw_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.override_glfw_enabled != *value {
                         page.override_glfw_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceSystemLibraries {
@@ -1560,7 +1567,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
             ).child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("system_openal").label(t::instance::openal_lib()).checked(self.override_openal_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("system_openal").label(t::instance::openal_lib()).checked(self.override_openal_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.override_openal_enabled != *value {
                         page.override_openal_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceSystemLibraries {
@@ -1582,7 +1589,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
             ).child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("wrapper_command").label(t::instance::wrapper_command()).checked(wrapper_command_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("wrapper_command").label(t::instance::wrapper_command()).checked(wrapper_command_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.wrapper_command_enabled != *value {
                         page.wrapper_command_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceWrapperCommand {
@@ -1599,7 +1606,7 @@ impl Render for InstanceSettingsSubpage {
         let runtime_content = runtime_content.child(v_flex()
             .gap_1()
             .child(t::instance::linux::label())
-            .child(Checkbox::new("use_mangohud")
+            .child(Switch::new("use_mangohud")
                 .label(t::instance::linux::use_mangohud())
                 .checked(self.use_mangohud && self.mangohud_available)
                 .disabled(!self.mangohud_available)
@@ -1613,7 +1620,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-            .child(Checkbox::new("use_gamemode")
+            .child(Switch::new("use_gamemode")
                 .label(t::instance::linux::use_gamemode())
                 .checked(self.use_gamemode && self.gamemode_available)
                 .disabled(!self.gamemode_available)
@@ -1627,7 +1634,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-            .child(Checkbox::new("use_discrete_gpu")
+            .child(Switch::new("use_discrete_gpu")
                 .label(t::instance::linux::use_discrete_gpu())
                 .checked(self.use_discrete_gpu)
                 .on_click(cx.listener(|page, value, _, cx| {
@@ -1640,7 +1647,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-            .child(Checkbox::new("disable_gl_threaded_optimizations")
+            .child(Switch::new("disable_gl_threaded_optimizations")
                 .label(t::instance::linux::disable_gl_threaded_optimizations())
                 .checked(self.disable_gl_threaded_optimizations)
                 .on_click(cx.listener(|page, value, _, cx| {
@@ -1655,8 +1662,11 @@ impl Render for InstanceSettingsSubpage {
                 })))
         );
 
-        let actions_content = v_flex()
-            .gap(SPACE_4)
+        let actions_content = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(SPACE_6)
+            .gap_y(SPACE_4)
             .w_full()
             .child(crate::labelled(
                 t::instance::folder(),
@@ -1761,22 +1771,20 @@ impl Render for InstanceSettingsSubpage {
                 }
             }));
 
-        // Three cards, each under a short heading, as tall as their content; the page scrolls as one, so nothing is
-        // clipped inside a column.
+        // Three cards stacked in one scrolling column, each under a short heading with its fields in two columns,
+        // like the Settings window's one-column flow.
         let column = |title: &'static str, content, cx: &App| {
             components::card(cx)
                 .flex()
                 .flex_col()
-                .gap(SPACE_2)
-                .flex_1()
-                .min_w_0()
+                .gap(SPACE_3)
+                .w_full()
                 .child(components::section_title(title, cx).px_0().pt_0())
                 .child(content)
         };
         div().id("instance-settings-scroll").size_full().overflow_y_scrollbar().child(
-            h_flex()
+            v_flex()
                 .w_full()
-                .items_start()
                 .gap(SPACE_3)
                 .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
                 .child(column(t::aurora::settings_column_instance(), basic_content, cx))
