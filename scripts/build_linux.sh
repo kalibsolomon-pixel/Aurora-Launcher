@@ -16,7 +16,8 @@ mkdir -p dist
 mv target/x86_64-unknown-linux-gnu/release/aurora-launcher dist/AuroraLauncher-Linux-x86_64
 
 cargo install cargo-packager
-env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\
+package() {
+    env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager -vv --config '{'\
 '  "name": "aurora-launcher",'\
 '  "outDir": "./dist",'\
 '  "formats": ["deb", "appimage"],'\
@@ -28,6 +29,14 @@ env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\
 '  "binaries": [{ "path": "AuroraLauncher-Linux-x86_64", "main": true }],'\
 '  "icons": ["package/windows_icons/icon_16x16.png", "package/windows_icons/icon_32x32.png", "package/windows_icons/icon_48x48.png", "package/windows_icons/icon_256x256.png"]'\
 '}'
+}
+
+# appimagetool rejects an AppDir whose AppRun is not world-executable, and cargo-packager caches AppRun with
+# mode 0744. The first run downloads it, so fix its mode and package again.
+if ! package; then
+    chmod a+rx "$HOME"/.cache/.cargo-packager/AppImage/AppRun-*
+    package
+fi
 
 mv -f dist/AuroraLauncher-Linux-x86_64 dist/AuroraLauncher-Linux-x86_64-Portable
 mv -f 'dist/AuroraLauncher-Linux-x86_64_'$version'_x86_64.AppImage' dist/AuroraLauncher-Linux-x86_64.AppImage
