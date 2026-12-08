@@ -560,17 +560,18 @@ impl Render for SkinsPage {
         let skin_count = self.skin_order.as_ref().map_or(0, Vec::len);
         let skins_header = h_flex()
             .w_full()
+            .flex_wrap()
             .items_center()
             .gap(SPACE_2)
             .mb(SPACE_2)
             .child(
                 h_flex()
+                    .mr(SPACE_2)
                     .gap(SPACE_2)
                     .items_baseline()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::skins::title()))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(skin_count.to_string())),
             )
-            .child(div().flex_1())
             .child({
                 let mut btn = Button::new("toggle-skin-favourites")
                     .icon(PandoraIcon::Star)

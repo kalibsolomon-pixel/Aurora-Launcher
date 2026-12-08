@@ -908,7 +908,7 @@ impl Render for InstanceContentSubpage {
             })
             .absolute()
             .top(SPACE_1)
-            .right(SPACE_3);
+            .right(SPACE_6 + SPACE_2);
 
         let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
             crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, mods_locked, cx)

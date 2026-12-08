@@ -212,6 +212,7 @@ impl RenderOnce for Slider {
         let start_ring = is_range.then(|| ThumbRing::new(entity_id, true, ring_color, window, cx));
         let end_ring = ThumbRing::new(entity_id, false, ring_color, window, cx);
 
+        let is_gradient = self.track.is_some();
         let thumb = |position: DefiniteLength, start: bool, ring: ThumbRing| {
             SliderThumb::new(&self.state)
                 .axis(axis)
@@ -220,18 +221,28 @@ impl RenderOnce for Slider {
                 .when(!self.disabled, |this| {
                     this.absolute()
                         .when(axis.is_horizontal(), |this| {
-                            this.top(px(-5.)).left(position).ml(-px(8.))
+                            if is_gradient {
+                                // Gradient tracks are h_3() (12px) with a 1px border (10px inner box);
+                                // a 18px-tall vertical rectangle at top(-4px) extends 3px symmetrically
+                                // above and below the outer track edges.
+                                this.top(px(-4.)).left(position).ml(-px(4.)).w(px(8.)).h(px(18.))
+                            } else {
+                                this.top(px(-5.)).left(position).ml(-px(8.)).size_4()
+                            }
                         })
                         .when(axis.is_vertical(), |this| {
-                            this.bottom(position).left(px(-5.)).mb(-px(8.))
+                            this.bottom(position).left(px(-5.)).mb(-px(8.)).size_4()
                         })
                         .flex()
                         .items_center()
                         .justify_center()
                         .flex_shrink_0()
                         .rounded_full_style(cx)
-                        .bg(bar_color.opacity(0.5))
-                        .size_4()
+                        .bg(if is_gradient {
+                            gpui::hsla(0., 0., 0., 0.55).into()
+                        } else {
+                            bar_color.opacity(0.5)
+                        })
                         .p(px(1.))
                         .on_hover({
                             let interaction = ring.interaction.clone();

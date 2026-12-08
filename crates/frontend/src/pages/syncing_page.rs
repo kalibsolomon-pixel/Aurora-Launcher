@@ -439,6 +439,7 @@ impl SyncingPage {
                 h_flex()
                     .gap(SPACE_3)
                     .py(SPACE_1)
+                    .pr(SPACE_3)
                     .child(self.instance_icon(id, cx))
                     .child(
                         v_flex()
@@ -673,7 +674,9 @@ impl SyncingPage {
             .flex()
             .items_center()
             .gap(SPACE_2)
-            .p(SPACE_2)
+            .py(SPACE_2)
+            .pl(SPACE_2)
+            .pr(SPACE_3)
             .child(div().flex_none().text_color(if enabled { theme.primary } else { muted }).child(icon))
             .child(
                 v_flex()
@@ -765,6 +768,7 @@ impl Render for SyncingPage {
         let content = v_flex()
             .w_full()
             .p(SPACE_3)
+            .pr(SPACE_6)
             .pb(SPACE_6)
             .gap(SPACE_3)
             .child(header)

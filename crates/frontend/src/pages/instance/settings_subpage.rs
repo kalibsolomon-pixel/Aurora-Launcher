@@ -1796,6 +1796,7 @@ impl Render for InstanceSettingsSubpage {
                 .flex()
                 .flex_col()
                 .gap(SPACE_3)
+                .pr(SPACE_6)
                 .w_full()
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(content)
@@ -1805,7 +1806,7 @@ impl Render for InstanceSettingsSubpage {
                 .w_full()
                 .gap(SPACE_3)
                 .pb(SPACE_6)
-                .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
+                .pr(SPACE_6)
                 .child(column(t::aurora::settings_column_instance(), basic_content, cx))
                 .child(column(t::aurora::settings_column_game(), runtime_content, cx))
                 .child(column(t::aurora::settings_column_manage(), actions_content, cx)),

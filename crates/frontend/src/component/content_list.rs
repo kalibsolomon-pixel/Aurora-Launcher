@@ -409,7 +409,16 @@ impl ContentListDelegate {
         right_buttons.push(div().w(crate::aurora_ui::tokens::SPACE_4).into_any_element());
         right_buttons.push(toggle_control.into_any_element());
         // In the row's flow, so long names and descriptions end in an ellipsis before the actions instead of under them.
-        item_content = item_content.child(h_flex().flex_none().ml_auto().pr(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
+        // Leave generous space past the scrollbar gutter so toggles never crowd the scrollbar or right edge.
+        item_content = item_content.child(
+            h_flex()
+                .flex_none()
+                .ml_auto()
+                .pr(crate::aurora_ui::tokens::SPACE_6 + crate::aurora_ui::tokens::SPACE_2)
+                .gap(SPACE_2)
+                .items_center()
+                .children(right_buttons),
+        );
 
         // No padding of its own, so the hover and selection highlight cover exactly the row between its grooves.
         ListItem::new(("item", element_id)).p_0().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
