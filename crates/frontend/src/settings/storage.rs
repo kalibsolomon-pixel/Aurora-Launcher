@@ -17,7 +17,7 @@ use gpui_component::{
 use crate::{
     aurora_ui::{
         components,
-        tokens::{SPACE_1, SPACE_2, SPACE_3},
+        tokens::{CONTROL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_6},
     },
     entity::DataEntities,
     icon::PandoraIcon,
@@ -29,6 +29,7 @@ pub(super) fn create_page(data: &DataEntities, cx: &mut App) -> SettingPage {
 
     SettingPage {
         title: t::aurora::storage_title,
+        symbol: "hard_drive",
         groups: vec![SettingGroup {
             title: Some(t::aurora::storage_overview),
             items: vec![SettingItem {
@@ -137,7 +138,7 @@ impl Render for StorageManagerView {
             .small()
             .compact()
             .icon(PandoraIcon::RefreshCcw)
-            .tooltip(t::aurora::storage_refresh())
+            .label(t::aurora::storage_refresh())
             .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         let Some(overview) = &self.overview else {
@@ -152,18 +153,58 @@ impl Render for StorageManagerView {
                 .into_any_element();
         };
 
-        let header = h_flex()
+        let total = overview.total_bytes.max(1) as f32;
+        let instances_share = (overview.instances_bytes as f32 / total).clamp(0.0, 1.0);
+        let shared_share = (overview.shared_game_bytes as f32 / total).clamp(0.0, 1.0);
+        let cache_bytes = overview.temp_bytes + overview.metadata_cache_bytes + overview.aurora_jar_cache_bytes;
+        let cache_share = (cache_bytes as f32 / total).clamp(0.0, 1.0);
+        let primary = cx.theme().primary;
+        let success = cx.theme().success;
+        let warning = cx.theme().warning;
+        let usage_bar = components::well(cx)
+            .flex()
+            .w_full()
+            .h(SPACE_2)
+            .overflow_hidden()
+            .when(instances_share > 0.002, |bar| bar.child(div().h_full().w(relative(instances_share)).bg(primary)))
+            .when(shared_share > 0.002, |bar| bar.child(div().h_full().w(relative(shared_share)).bg(success)))
+            .when(cache_share > 0.002, |bar| bar.child(div().h_full().w(relative(cache_share)).bg(warning)));
+        let legend_item = |color: Hsla, label: &'static str| {
+            h_flex()
+                .gap(SPACE_1)
+                .items_center()
+                .child(div().size(SPACE_2).flex_none().bg(color))
+                .child(label)
+        };
+        let usage_legend = h_flex()
+            .flex_wrap()
+            .gap(SPACE_3)
+            .text_xs()
+            .text_color(muted)
+            .child(legend_item(primary, t::aurora::storage_instances()))
+            .child(legend_item(success, t::aurora::storage_shared_game()))
+            .child(legend_item(warning, t::aurora::storage_legend_caches()));
+
+        // Refresh sits cleanly aligned on the header row beside the total figure.
+        let header = v_flex()
             .w_full()
             .gap(SPACE_2)
-            .items_center()
             .child(
-                v_flex()
-                    .flex_1()
-                    .child(div().text_xs().text_color(muted).child(t::aurora::storage_total()))
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).child(format_size(overview.total_bytes))),
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_xs().text_color(muted).child(t::aurora::storage_total()))
+                            .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(format_size(overview.total_bytes))),
+                    )
+                    .when(busy, |row| row.child(Spinner::new().small()))
+                    .child(refresh),
             )
-            .when(busy, |row| row.child(Spinner::new().small()))
-            .child(refresh);
+            .child(usage_bar)
+            .child(usage_legend);
 
         let cache_rows = components::well(cx)
             .flex()
@@ -171,17 +212,19 @@ impl Render for StorageManagerView {
             .w_full()
             .p(SPACE_2)
             .gap(SPACE_2)
-            .child(stat_row(t::aurora::storage_instances(), overview.instances_bytes, None, muted))
+            .child(stat_row(t::aurora::storage_instances(), Some(primary), overview.instances_bytes, None, muted))
             .child(components::groove())
-            .child(stat_row(t::aurora::storage_shared_game(), overview.shared_game_bytes, None, muted))
+            .child(stat_row(t::aurora::storage_shared_game(), Some(success), overview.shared_game_bytes, None, muted))
             .child(components::groove())
             .child(stat_row(
                 t::aurora::storage_temp(),
+                Some(warning),
                 overview.temp_bytes,
                 Some(
                     Button::new("prune-temp")
                         .small()
                         .compact()
+                        .w_full()
                         .label(t::aurora::storage_clean_temp())
                         .disabled(busy || overview.temp_bytes == 0)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -201,11 +244,13 @@ impl Render for StorageManagerView {
             .child(components::groove())
             .child(stat_row(
                 t::aurora::storage_metadata_cache(),
+                Some(warning),
                 overview.metadata_cache_bytes,
                 Some(
                     Button::new("prune-metadata")
                         .small()
                         .compact()
+                        .w_full()
                         .label(t::aurora::storage_clear_metadata())
                         .disabled(busy || overview.metadata_cache_bytes == 0)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -225,11 +270,13 @@ impl Render for StorageManagerView {
             .child(components::groove())
             .child(stat_row(
                 t::aurora::storage_aurora_cache(),
+                Some(warning),
                 overview.aurora_jar_cache_bytes,
                 Some(
                     Button::new("prune-aurora-cache")
                         .small()
                         .compact()
+                        .w_full()
                         .label(t::aurora::storage_prune_aurora())
                         .disabled(busy || overview.aurora_jar_cache_bytes == 0)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -263,9 +310,10 @@ impl Render for StorageManagerView {
                         .gap(SPACE_2)
                         .items_center()
                         .child(div().flex_1().text_sm().truncate().child(rt.name.to_string()))
-                        .child(div().text_xs().text_color(muted).child(format_size(rt.size_bytes)))
+                        .child(div().w(SIZE_COLUMN).text_right().text_sm().text_color(muted).child(format_size(rt.size_bytes)))
                         .child(
                             Button::new(("remove-runtime", idx))
+                                .w(ACTION_COLUMN)
                                 .small()
                                 .compact()
                                 .danger()
@@ -286,17 +334,17 @@ impl Render for StorageManagerView {
             }
         }
 
-        let mut root = v_flex().w_full().gap(SPACE_3).child(header).child(cache_rows).child(
+        let mut root = v_flex().w_full().pb(SPACE_6).gap(SPACE_3).child(header).child(cache_rows).child(
             v_flex()
                 .gap(SPACE_1)
                 .child(
                     h_flex()
-                        .justify_between()
-                        .text_xs()
+                        .gap(SPACE_3)
+                        .pt(SPACE_2)
+                        .pr(SPACE_2)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted)
-                        .child(t::aurora::storage_runtimes())
-                        .child(format_size(overview.runtimes_bytes)),
+                        .child(div().flex_1().child(t::aurora::storage_runtimes()))
+                        .child(div().w(SIZE_COLUMN).text_right().text_sm().child(format_size(overview.runtimes_bytes))),
                 )
                 .child(runtimes_box),
         );
@@ -307,22 +355,37 @@ impl Render for StorageManagerView {
                 if idx > 0 {
                     inst_box = inst_box.child(components::groove());
                 }
-                let breakdown = format!(
-                    "Mods {} · Worlds {} · Backups {} · Logs {}",
-                    format_size(inst.mods_bytes),
-                    format_size(inst.saves_bytes),
-                    format_size(inst.backups_bytes),
-                    format_size(inst.logs_bytes),
-                );
+                let accounted = inst.mods_bytes.saturating_add(inst.saves_bytes).saturating_add(inst.backups_bytes).saturating_add(inst.logs_bytes);
+                let other_bytes = inst.total_bytes.saturating_sub(accounted);
+                let breakdown = if other_bytes > 0 {
+                    format!(
+                        "Mods {} · Worlds {} · Backups {} · Logs {} · {} {}",
+                        format_size(inst.mods_bytes),
+                        format_size(inst.saves_bytes),
+                        format_size(inst.backups_bytes),
+                        format_size(inst.logs_bytes),
+                        t::aurora::storage_other(),
+                        format_size(other_bytes),
+                    )
+                } else {
+                    format!(
+                        "Mods {} · Worlds {} · Backups {} · Logs {}",
+                        format_size(inst.mods_bytes),
+                        format_size(inst.saves_bytes),
+                        format_size(inst.backups_bytes),
+                        format_size(inst.logs_bytes),
+                    )
+                };
                 inst_box = inst_box.child(
                     v_flex()
                         .gap(SPACE_1)
                         .child(
                             h_flex()
-                                .justify_between()
-                                .gap(SPACE_2)
+                                .gap(SPACE_3)
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()
@@ -330,8 +393,10 @@ impl Render for StorageManagerView {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .w(SIZE_COLUMN)
+                                        .text_right()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
                                         .child(format_size(inst.total_bytes)),
                                 ),
                         )
@@ -343,10 +408,9 @@ impl Render for StorageManagerView {
                     .gap(SPACE_1)
                     .child(
                         div()
-                            .text_xs()
+                            .pt(SPACE_2)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted)
-                            .child(t::aurora::storage_instances()),
+                            .child(t::aurora::storage_by_instance()),
                     )
                     .child(inst_box),
             );
@@ -356,14 +420,28 @@ impl Render for StorageManagerView {
     }
 }
 
-fn stat_row(label: &'static str, bytes: u64, action: Option<AnyElement>, muted: Hsla) -> AnyElement {
+/// Width of the size column, so figures line up down the list.
+const SIZE_COLUMN: Rems = rems(6.0);
+/// Width of the action column; rows without an action keep the space.
+const ACTION_COLUMN: Rems = rems(7.5);
+
+fn stat_row(label: &'static str, swatch: Option<Hsla>, bytes: u64, action: Option<AnyElement>, muted: Hsla) -> AnyElement {
     h_flex()
         .w_full()
-        .gap(SPACE_2)
+        .min_h(CONTROL_SM)
+        .gap(SPACE_3)
         .items_center()
-        .child(div().flex_1().text_sm().child(label))
-        .child(div().text_xs().text_color(muted).child(format_size(bytes)))
-        .when_some(action, |this, btn| this.child(btn))
+        .child(
+            h_flex()
+                .flex_1()
+                .gap(SPACE_2)
+                .items_center()
+                .text_sm()
+                .when_some(swatch, |row, color| row.child(div().size(SPACE_2).flex_none().bg(color)))
+                .child(label),
+        )
+        .child(div().w(SIZE_COLUMN).text_right().text_sm().text_color(muted).child(format_size(bytes)))
+        .child(h_flex().w(ACTION_COLUMN).flex_none().justify_end().children(action))
         .into_any_element()
 }
 

@@ -253,6 +253,40 @@ impl SkinsPage {
             false
         }
     }
+
+    fn prompt_add_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t::skins::select_skin().into()),
+        });
+
+        let entity = cx.entity();
+        self.add_from_file_task = window.spawn(cx, async move |cx| {
+            let Ok(result) = receiver.await else {
+                return;
+            };
+            _ = cx.update_window_entity(&entity, move |this, window, cx| match result {
+                Ok(Some(paths)) => {
+                    for path in paths {
+                        this.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
+                            source: UrlOrFile::File { path },
+                        });
+                    }
+                },
+                Ok(None) => {},
+                Err(error) => {
+                    let error = format!("{}", error);
+                    let notification = Notification::new()
+                        .autohide(false)
+                        .with_type(NotificationType::Error)
+                        .title(error);
+                    window.push_notification(notification, cx);
+                },
+            });
+        });
+    }
 }
 
 impl Page for SkinsPage {
@@ -289,7 +323,6 @@ impl Render for SkinsPage {
             .flex_1()
             .min_w_0()
             .w_full()
-            .text_xl()
             .content_start()
             .items_start();
 
@@ -311,7 +344,7 @@ impl Render for SkinsPage {
                 controls = h_flex()
                     .gap_2()
                     .child(Button::new("reset-changes")
-                        .label(t::common::reset())
+                        .label(t::aurora::skins_discard())
                         .disabled(true))
                     .child(Button::new("apply-changes")
                         .flex_1()
@@ -335,8 +368,9 @@ impl Render for SkinsPage {
                         };
                         controls = h_flex()
                             .gap_2()
+                            .when(!can_apply_changes, |row| row.invisible())
                             .child(Button::new("reset-changes")
-                                .label(t::common::reset())
+                                .label(t::aurora::skins_discard())
                                 .disabled(!can_apply_changes)
                                 .on_click({
                                     let skin = skin.clone();
@@ -421,8 +455,11 @@ impl Render for SkinsPage {
                             .child(h_flex()
                                 .id("toggle-capes")
                                 .mb_4()
+                                .gap(SPACE_1)
+                                .cursor_pointer()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(PandoraIcon::ChevronRight)
                                 .child(t::skins::capes())
-                                .child(PandoraIcon::ChevronLeft)
                                 .on_click(|_, _, cx| {
                                     InterfaceConfig::get_mut(cx).collapse_capes_in_skins_page = false;
                                 })
@@ -446,15 +483,18 @@ impl Render for SkinsPage {
                             };
                             let button = v_flex()
                                 .gap_1()
-                                .size(px(144.0))
-                                .min_size(px(144.0))
-                                .max_size(px(144.0))
+                                .w(px(156.0))
+                                .min_w(px(156.0))
+                                .h(px(144.0))
+                                .min_h(px(144.0))
+                                .max_h(px(144.0))
                                 .text_base()
                                 .id(("select-cape", i))
                                 .rounded(radius)
                                 .items_center()
                                 .justify_center()
-                                .p(padding)
+                                .py(padding)
+                                .px(SPACE_3)
                                 .when_else(selected, |this| {
                                     this.bg(list_active).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
                                 }, |this| {
@@ -463,7 +503,7 @@ impl Render for SkinsPage {
                                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                                 })
                                 .when(active, |this| {
-                                    this.child(Icon::new(PandoraIcon::Flag).absolute().right(SPACE_1).bottom(SPACE_1))
+                                    this.child(Icon::new(PandoraIcon::Check).absolute().right(SPACE_1).bottom(SPACE_1))
                                 })
                                 .child(ShrinkingText::new(cape.alias.clone().into()))
                                 .on_click({
@@ -493,8 +533,11 @@ impl Render for SkinsPage {
                             .child(h_flex()
                                 .id("toggle-capes")
                                 .mb_1()
-                                .child(t::skins::capes())
+                                .gap(SPACE_1)
+                                .cursor_pointer()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(PandoraIcon::ChevronDown)
+                                .child(t::skins::capes())
                                 .on_click(|_, _, cx| {
                                     InterfaceConfig::get_mut(cx).collapse_capes_in_skins_page = true;
                                 }))
@@ -514,59 +557,92 @@ impl Render for SkinsPage {
         );
         self.update_skin_order(cx);
 
-        library = library
-            .child(h_flex()
-                .flex_wrap()
-                .gap_x_3()
-                .gap_y_2()
-                .mb_2()
-                .child(h_flex().max_h_6().child(t::skins::title()))
-                .child(Button::new("add-file")
-                    .label(t::skins::add_from_file())
-                    .icon(PandoraIcon::File)
-                    .primary()
+        let skin_count = self.skin_order.as_ref().map_or(0, Vec::len);
+        let skins_header = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(SPACE_2)
+            .mb(SPACE_2)
+            .child(
+                h_flex()
+                    .mr(SPACE_2)
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::skins::title()))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(skin_count.to_string())),
+            )
+            .child({
+                let mut btn = Button::new("toggle-skin-favourites")
+                    .icon(PandoraIcon::Star)
+                    .label(t::aurora::servers_favourites_only())
+                    .tooltip(t::aurora::skins_favourites_only())
                     .small()
                     .compact()
-                    .on_click({
-                        cx.listener(move |page, _, window, cx| {
-                            let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                files: true,
-                                directories: false,
-                                multiple: true,
-                                prompt: Some(t::skins::select_skin().into())
-                            });
+                    .selected(self.favourites_only)
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.favourites_only = !page.favourites_only;
+                        page.skin_order = None;
+                        cx.notify();
+                    }));
+                if self.favourites_only {
+                    btn = btn.primary();
+                }
+                btn
+            })
+            .child(Button::new("toggle-sort")
+                .icon(if InterfaceConfig::get(cx).skin_list_sort_desc { PandoraIcon::SortDescending } else { PandoraIcon::SortAscending })
+                .label(t::aurora::skins_sort_label())
+                .tooltip(if InterfaceConfig::get(cx).skin_list_sort_desc { t::skins::sort::newest_first() } else { t::skins::sort::oldest_first() })
+                .small()
+                .compact()
+                .on_click(cx.listener(|page, _, _, cx| {
+                    InterfaceConfig::get_mut(cx).skin_list_sort_desc ^= true;
+                    page.skin_order = None;
+                    cx.notify();
+                })))
+            .child(Button::new("toggle-3d")
+                .icon(if InterfaceConfig::get(cx).skin_list_show_3d { PandoraIcon::Image } else { PandoraIcon::Box })
+                .label(if InterfaceConfig::get(cx).skin_list_show_3d { t::aurora::skins_view_2d() } else { t::aurora::skins_view_3d() })
+                .tooltip(if InterfaceConfig::get(cx).skin_list_show_3d { t::skins::switch_view::texture() } else { t::skins::switch_view::model() })
+                .small()
+                .compact()
+                .on_click(cx.listener(|_, _, _, cx| {
+                    InterfaceConfig::get_mut(cx).skin_list_show_3d ^= true;
+                    cx.notify();
+                })))
+            .child(Button::new("open-folder")
+                .tooltip(t::skins::open_folder())
+                .icon(PandoraIcon::FolderOpen)
+                .label(t::aurora::skins_folder_short())
+                .small()
+                .compact()
+                .when_some(skin_library.as_ref(), |this, skin_library| {
+                    let folder = skin_library.folder.clone();
+                    this.on_click(move |_, window, cx| {
+                        crate::open_folder(&folder, window, cx);
+                    })
+                }));
 
-                            let entity = cx.entity();
-                            let add_from_file_task = window.spawn(cx, async move |cx| {
-                                let Ok(result) = receiver.await else {
-                                    return;
-                                };
-                                _ = cx.update_window_entity(&entity, move |this, window, cx| {
-                                    match result {
-                                        Ok(Some(paths)) => {
-                                            for path in paths {
-                                                this.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
-                                                    source: UrlOrFile::File { path }
-                                                });
-                                            }
-                                        },
-                                        Ok(None) => {},
-                                        Err(error) => {
-                                            let error = format!("{}", error);
-                                            let notification = Notification::new()
-                                                .autohide(false)
-                                                .with_type(NotificationType::Error)
-                                                .title(error);
-                                            window.push_notification(notification, cx);
-                                        },
-                                    }
-                                });
-                            });
-                            page.add_from_file_task = add_from_file_task;
-                        })
-                    }))
+        library = library
+            .child(skins_header)
+            .child(h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(SPACE_2)
+                .mb(SPACE_3)
+                .child(Button::new("add-file")
+                    .primary()
+                    .label(t::skins::add_from_file())
+                    .icon(PandoraIcon::File)
+                    .small()
+                    .compact()
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.prompt_add_from_file(window, cx);
+                    })))
                 .child(Popover::new("copy-skin-popover")
-                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::Download).primary().small().compact())
+                    .trigger(Button::new("copy-skin").label(t::skins::copy_from_player()).icon(PandoraIcon::User).small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()
@@ -600,7 +676,7 @@ impl Render for SkinsPage {
                             })
                         })))
                 .child(Popover::new("add-url-popover")
-                    .trigger(Button::new("add-url").label(t::skins::add_from_url()).icon(PandoraIcon::Link).primary().small().compact())
+                    .trigger(Button::new("add-url").label(t::skins::add_from_url()).icon(PandoraIcon::Link).small().compact())
                     .gap_2()
                     .w_full()
                     .items_start()
@@ -630,54 +706,7 @@ impl Render for SkinsPage {
                                 page.skin_download_popover_open = false;
                                 cx.notify();
                             })
-                        })))
-                .child(Button::new("open-folder")
-                    .label(t::skins::open_folder())
-                    .icon(PandoraIcon::FolderOpen)
-                    
-                    .small()
-                    .compact()
-                    .when_some(skin_library.as_ref(), |this, skin_library| {
-                        let folder = skin_library.folder.clone();
-                        this.on_click(move |_, window, cx| {
-                            crate::open_folder(&folder, window, cx);
-                        })
-                    }))
-                .child(Button::new("toggle-sort")
-                    .icon(if InterfaceConfig::get(cx).skin_list_sort_desc { PandoraIcon::SortDescending } else { PandoraIcon::SortAscending })
-                    .label(if InterfaceConfig::get(cx).skin_list_sort_desc { t::skins::sort::newest_first() } else { t::skins::sort::oldest_first() })
-                    .small()
-                    .compact()
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        InterfaceConfig::get_mut(cx).skin_list_sort_desc ^= true;
-                        page.skin_order = None;
-                        cx.notify();
-                    })))
-                .child(Button::new("toggle-3d")
-                    .icon(if InterfaceConfig::get(cx).skin_list_show_3d { PandoraIcon::Image } else { PandoraIcon::Box })
-                    .label(if InterfaceConfig::get(cx).skin_list_show_3d { t::skins::switch_view::texture() } else { t::skins::switch_view::model() })
-                    .small()
-                    .compact()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        InterfaceConfig::get_mut(cx).skin_list_show_3d ^= true;
-                        cx.notify();
-                    })))
-                .child({
-                    let mut btn = Button::new("toggle-skin-favourites")
-                        .icon(PandoraIcon::Star)
-                        .label(t::aurora::skins_favourites_only())
-                        .small()
-                        .compact()
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.favourites_only = !page.favourites_only;
-                            page.skin_order = None;
-                            cx.notify();
-                        }));
-                    if self.favourites_only {
-                        btn = btn.primary();
-                    }
-                    btn
-                }))
+                        }))))
             .child(h_flex().w_full().gap(SPACE_2).flex_wrap().children(self.skin_order.as_ref().unwrap().iter().copied().map(|i| {
                 let SkinListEntry { active, skin, variant, key } = &self.skin_entries[i];
                 let (active, variant) = (*active, *variant);
@@ -713,10 +742,12 @@ impl Render for SkinsPage {
                     ).w(SKIN_TEXTURE).into_any_element()
                 };
 
+                let badge_bg = hsla(0.0, 0.0, 0.05, 0.65);
                 let fav_btn = div()
                     .absolute()
                     .right(SPACE_1)
                     .top(SPACE_1)
+                    .bg(badge_bg)
                     .child(
                         Button::new(("fav-skin", i))
                             .selected(is_fav)
@@ -745,9 +776,10 @@ impl Render for SkinsPage {
                     .absolute()
                     .left(SPACE_1)
                     .top(SPACE_1)
+                    .bg(badge_bg)
                     .child(
                         Button::new(("rename-skin", i))
-                            .icon(PandoraIcon::Type)
+                            .icon(PandoraIcon::Pencil)
                             .ghost()
                             .compact()
                             .small()
@@ -800,7 +832,15 @@ impl Render for SkinsPage {
                         )
                     })
                     .when_else(active, |this| {
-                        this.child(Icon::new(PandoraIcon::Flag).absolute().right(SPACE_1).bottom(SPACE_1))
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(SPACE_1)
+                                .bottom(SPACE_1)
+                                .p(crate::aurora_ui::tokens::SPACE_HALF)
+                                .bg(badge_bg)
+                                .child(Icon::new(PandoraIcon::Check)),
+                        )
                     }, |this| {
                         this.child(Button::new(("delete-skin", i))
                             .icon(PandoraIcon::Trash2)
@@ -836,16 +876,44 @@ impl Render for SkinsPage {
                             page.select_skin(skin.clone(), variant, cx);
                         })
                     })
-            })));
+            }))
+            .child(
+                crate::aurora_ui::components::well(cx)
+                    .id("drop-add-skin")
+                    .size(SKIN_TILE)
+                    .p(SPACE_3)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(SPACE_2)
+                    .cursor_pointer()
+                    .text_color(cx.theme().muted_foreground)
+                    .hover(|style| style.bg(secondary_hover).text_color(cx.theme().foreground))
+                    .child(Icon::new(PandoraIcon::Plus).size_6())
+                    .child(div().text_xs().text_center().child(t::aurora::skins_drop_tile()))
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.prompt_add_from_file(window, cx);
+                    })),
+            ));
 
-        h_flex().p(SPACE_3)
+        // The preview and the library each sit on a raised card.
+        h_flex().size_full().p(SPACE_3)
             .gap(SPACE_3)
-            .child(v_flex()
+            .child(crate::aurora_ui::components::card(cx)
+                .flex()
+                .flex_col()
                 .gap(SPACE_3)
                 .h_full()
-                .child(controls)
-                .child(self.player_model_widget.clone()))
-            .child(library
+                .min_h_0()
+                .child(self.player_model_widget.clone())
+                .child(controls))
+            .child(crate::aurora_ui::components::card(cx)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(library
+                .size_full()
                 .overflow_y_scrollbar()
                 .drag_over(|style, _: &ExternalPaths, _, cx| {
                     style.bg(cx.theme().accent.opacity(0.5))
@@ -856,7 +924,7 @@ impl Render for SkinsPage {
                             source: UrlOrFile::File { path: path.clone() }
                         });
                     }
-                })))
+                }))))
             .overflow_hidden()
     }
 }

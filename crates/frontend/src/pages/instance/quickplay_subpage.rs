@@ -65,8 +65,8 @@ impl InstanceQuickplaySubpage {
         let worlds = entry.worlds.clone();
         let servers = entry.servers.clone();
 
-        let world_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
-        let server_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
+        let world_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::search_worlds()).clean_on_escape());
+        let server_search = cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::search_servers()).clean_on_escape());
         let on_search = |_: &mut Self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>| {
             if let InputEvent::Change = event {
                 cx.notify();
@@ -185,13 +185,12 @@ impl InstanceQuickplaySubpage {
         } else {
             self.world_rows("", OVERVIEW_ROWS, false, cx)
         };
-        let (muted, foreground) = (cx.theme().muted_foreground, cx.theme().foreground);
         let show_all = div()
             .id("quick-play-show-all")
             .text_sm()
-            .text_color(muted)
+            .text_color(crate::aurora_ui::theme::lifted(crate::aurora_ui::theme::lifted(cx.theme().primary)))
             .cursor_pointer()
-            .hover(move |style| style.text_color(foreground))
+            .hover(|style| style.underline())
             .child(t::aurora::show_all())
             .on_click(|_, _, cx| InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::Worlds);
 
@@ -207,9 +206,9 @@ impl InstanceQuickplaySubpage {
                 h_flex()
                     .gap(SPACE_2)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
-                    .child(show_all)
                     .child(div().flex_1())
-                    .child(tabs),
+                    .child(tabs)
+                    .child(show_all),
             )
             .child(
                 v_flex()
@@ -222,6 +221,7 @@ impl InstanceQuickplaySubpage {
         h_flex()
             .w_full()
             .max_h_full()
+            .min_h_0()
             .items_stretch()
             .gap(SPACE_3)
             .child(quick_play::playtime_card(&playtime, None, cx).flex_1().min_w_0())
@@ -244,14 +244,22 @@ impl InstanceQuickplaySubpage {
         };
         let world_query = Self::query(&self.world_search, cx);
         let server_query = Self::query(&self.server_search, cx);
-        let worlds = quick_play::row_list(self.world_rows(&world_query, usize::MAX, true, cx), "world-rows", cx);
-        let servers = quick_play::row_list(
-            self.server_rows(&server_query, usize::MAX, true, self.favourites_only, cx),
-            "server-rows",
-            cx,
-        );
+        let world_rows = self.world_rows(&world_query, usize::MAX, true, cx);
+        let server_rows = self.server_rows(&server_query, usize::MAX, true, self.favourites_only, cx);
+        let world_count = world_rows.as_ref().map(Vec::len);
+        let server_count = server_rows.as_ref().map(Vec::len);
+        let worlds = quick_play::row_list(world_rows, "world-rows", cx);
+        let servers = quick_play::row_list(server_rows, "server-rows", cx);
 
-        let worlds_header = div().font_weight(FontWeight::SEMIBOLD).child(t::instance::worlds()).into_any_element();
+        let muted = cx.theme().muted_foreground;
+        let worlds_header = h_flex()
+            .gap(SPACE_2)
+            .items_baseline()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::worlds()))
+            .when_some(world_count, |row, count| {
+                row.child(div().text_xs().text_color(muted).child(count.to_string()))
+            })
+            .into_any_element();
         let fav_toggle = {
             let mut btn = Button::new("servers-favourites-filter")
                 .small()
@@ -264,21 +272,28 @@ impl InstanceQuickplaySubpage {
                 }));
             if self.favourites_only {
                 btn = btn.primary();
-            } else {
-                btn = btn.ghost();
             }
             btn
         };
         let servers_header = h_flex()
             .gap(SPACE_2)
             .items_center()
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::instance::servers()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::servers()))
+                    .when_some(server_count, |row, count| {
+                        row.child(div().text_xs().text_color(muted).child(count.to_string()))
+                    }),
+            )
             .child(fav_toggle)
             .into_any_element();
 
         h_flex()
             .size_full()
-            .items_start()
+            .items_stretch()
             .gap(SPACE_3)
             .child(list_card(worlds_header, &self.world_search, worlds, cx))
             .child(list_card(servers_header, &self.server_search, servers, cx))

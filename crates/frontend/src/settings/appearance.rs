@@ -16,9 +16,10 @@ use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, Searcha
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
     SettingPage {
         title: t::aurora::customization,
+        symbol: "palette",
         groups: vec![
             SettingGroup {
-                title: Some(t::aurora::theme_color),
+                title: Some(t::aurora::colors),
                 items: vec![
                     SettingItem {
                         title: t::aurora::theme_color,
@@ -30,6 +31,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         title: t::aurora::custom_color,
                         description: t::aurora::custom_color_desc,
                         widget: SettingItemWidget::Any(Rc::new(custom_color_input)),
+                        align_top: true,
                         ..Default::default()
                     },
                     SettingItem {
@@ -45,7 +47,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                 title: Some(t::aurora::advanced),
                 items: vec![
                     SettingItem {
-                        title: t::aurora::advanced,
+                        title: t::aurora::advanced_options,
                         description: t::aurora::advanced_desc,
                         widget: SettingItemWidget::Any(Rc::new(|_, cx| advanced_toggle(cx))),
                         ..Default::default()
@@ -161,6 +163,7 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
             div()
                 .id(*name)
                 .flex_none()
+                .p(px(2.0))
                 .border_2()
                 .border_color(if selected { selected_frame } else { gpui::transparent_black() })
                 .cursor_pointer()
@@ -174,9 +177,8 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
 /// Full HSV accent picker paired with a `#RRGGBB` input field and live color preview swatch.
 fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
     use crate::aurora_ui::{
-        components,
         theme::parse_theme_color,
-        tokens::{CONTROL_SM, FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
+        tokens::{FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2, SPACE_3},
     };
 
     let current = current_theme_color(cx);
@@ -250,18 +252,22 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let h_val = h_slider.read(cx).value().start().round() as i32;
     let s_val = s_slider.read(cx).value().start().round() as i32;
     let v_val = v_slider.read(cx).value().start().round() as i32;
+    // Each track shows the colors it picks between, so the sliders read as a color picker.
+    let (hf, sf, vf) = (h_val as f32, s_val as f32, v_val as f32);
+    let (spectrum_s, spectrum_v) = (sf.max(50.0), vf.max(50.0));
+    let hue_track: Vec<(Hsla, Hsla)> = (0..6)
+        .map(|k| {
+            let from = k as f32 * 60.0;
+            (hsv_color(from, spectrum_s, spectrum_v), hsv_color(from + 60.0, spectrum_s, spectrum_v))
+        })
+        .collect();
+    let saturation_track = vec![(hsv_color(hf, 0.0, vf), hsv_color(hf, 100.0, vf))];
+    let brightness_track = vec![(hsv_color(hf, sf, 0.0), hsv_color(hf, sf, 100.0))];
 
-    v_flex()
-        .w(SLIDER_FIELD_WIDTH)
-        .max_w_full()
+    let sliders = v_flex()
+        .flex_1()
+        .min_w_0()
         .gap(SPACE_2)
-        .child(
-            h_flex()
-                .gap(SPACE_2)
-                .items_center()
-                .child(components::raised(div().size(CONTROL_SM).bg(preview_color)))
-                .child(div().w(FIELD_SM).child(Input::new(&hex_state).small())),
-        )
         .child(
             v_flex()
                 .gap(SPACE_1)
@@ -273,7 +279,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(t::aurora::hsv_hue())
                         .child(format!("{h_val}°")),
                 )
-                .child(Slider::new(&h_slider)),
+                .child(Slider::new(&h_slider).track_gradient(hue_track).text_color(gpui::white())),
         )
         .child(
             v_flex()
@@ -286,7 +292,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(t::aurora::hsv_saturation())
                         .child(format!("{s_val}%")),
                 )
-                .child(Slider::new(&s_slider)),
+                .child(Slider::new(&s_slider).track_gradient(saturation_track).text_color(gpui::white())),
         )
         .child(
             v_flex()
@@ -299,8 +305,30 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                         .child(t::aurora::hsv_brightness())
                         .child(format!("{v_val}%")),
                 )
-                .child(Slider::new(&v_slider)),
+                .child(Slider::new(&v_slider).track_gradient(brightness_track).text_color(gpui::white())),
+        );
+
+    h_flex()
+        .w(SLIDER_FIELD_WIDTH + FIELD_SM)
+        .max_w_full()
+        .items_start()
+        .gap(SPACE_3)
+        .child(
+            v_flex()
+                .flex_none()
+                .w(FIELD_SM)
+                .gap(SPACE_2)
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(rems(4.5))
+                        .bg(preview_color)
+                        .child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, crate::aurora_ui::tokens::BEVEL_SM)),
+                )
+                .child(Input::new(&hex_state).small()),
         )
+        .child(sliders)
         .into_any_element()
 }
 
@@ -327,6 +355,11 @@ fn hex_to_hsv(hex: &str) -> Option<(f32, f32, f32)> {
     let s = if max <= 1e-6 { 0.0 } else { (delta / max) * 100.0 };
     let v = max * 100.0;
     Some((h.clamp(0.0, 360.0), s.clamp(0.0, 100.0), v.clamp(0.0, 100.0)))
+}
+
+/// `hsv_to_hex` as a color. Hue in degrees, saturation and value in percent.
+fn hsv_color(h: f32, s: f32, v: f32) -> Hsla {
+    gpui_component::try_parse_color(&hsv_to_hex(h, s, v)).unwrap_or_default()
 }
 
 fn hsv_to_hex(h: f32, s: f32, v: f32) -> String {
@@ -377,15 +410,11 @@ fn theme_mode_strip(cx: &mut Context<SettingsRoot>) -> AnyElement {
 
 /// Expands or collapses every advanced option.
 fn advanced_toggle(cx: &mut Context<SettingsRoot>) -> AnyElement {
-    use crate::aurora_ui::{components::{ActionKind, action_button}, tokens::CONTROL_MD};
-
     let expanded = InterfaceConfig::get(cx).show_advanced_customization;
-    action_button("aurora-advanced-toggle", ActionKind::Neutral, CONTROL_MD, cx)
-        .child(if expanded { t::aurora::hide_advanced() } else { t::aurora::show_advanced() })
-        .child(if expanded { PandoraIcon::ChevronUp } else { PandoraIcon::ChevronDown })
-        .on_click(|_, _, cx| {
-            let config = InterfaceConfig::get_mut(cx);
-            config.show_advanced_customization = !config.show_advanced_customization;
+    gpui_component::switch::Switch::new("aurora-advanced-toggle")
+        .checked(expanded)
+        .on_click(|value: &bool, _, cx| {
+            InterfaceConfig::get_mut(cx).show_advanced_customization = *value;
             cx.refresh_windows();
         })
         .into_any_element()

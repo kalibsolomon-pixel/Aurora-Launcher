@@ -38,8 +38,9 @@ impl Bevel {
         let white = |alpha| hsla(0.0, 0.0, 1.0, alpha);
         let black = |alpha| hsla(0.0, 0.0, 0.0, alpha);
         match self {
-            Bevel::Raised => [white(0.17), white(0.09), black(0.30), black(0.46)],
-            Bevel::Inset => [black(0.50), black(0.34), white(0.07), white(0.13)],
+            // Fine facets: the gem-facet edge reads without heavy outlines.
+            Bevel::Raised => [white(0.11), white(0.06), black(0.20), black(0.32)],
+            Bevel::Inset => [black(0.36), black(0.24), white(0.05), white(0.09)],
         }
     }
 }
@@ -60,9 +61,9 @@ pub fn raised_face(cx: &App) -> Background {
 /// The soft shadow raised panels cast down and to the right.
 pub fn drop_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.45),
-        offset: point(px(3.0), px(4.0)),
-        blur_radius: px(7.0),
+        color: hsla(0.0, 0.0, 0.0, 0.30),
+        offset: point(px(0.0), px(3.0)),
+        blur_radius: px(8.0),
         spread_radius: px(0.0),
         inset: false,
     }]

@@ -60,6 +60,13 @@ impl Switch {
         self
     }
 
+    /// Aurora: put the label first and the switch at the far end of the row, like a settings row.
+    pub fn label_leading(mut self) -> Self {
+        self.label_side = Side::Left;
+        self.style.size.width = Some(gpui::relative(1.).into());
+        self
+    }
+
     /// Add a click handler for the switch.
     pub fn on_click<F>(mut self, handler: F) -> Self
     where
@@ -112,18 +119,21 @@ impl RenderOnce for Switch {
             .color
             .map(Background::from)
             .unwrap_or(cx.theme().tokens.primary.into());
-        let unchecked_bg: Background = cx.theme().tokens.switch.into();
+        // Aurora: an off track that reads against cards, and a light thumb in both states, so on and off differ by
+        // position and track color rather than by a faint knob.
+        let unchecked_bg: Background = cx.theme().muted_foreground.opacity(0.3).into();
         let disabled_checked_bg = checked_bg.clone().opacity(0.5);
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
+        let off_thumb_bg: Background = cx.theme().muted_foreground.opacity(0.8).into();
         let bevel = crate::bevel::enabled(cx);
 
         let (bg_width, bg_height) = match self.size {
             Size::XSmall | Size::Small => (px(28.), px(16.)),
-            _ => (px(36.), px(20.)),
+            _ => (px(40.), px(22.)),
         };
         let bar_width = match self.size {
             Size::XSmall | Size::Small => px(12.),
-            _ => px(16.),
+            _ => px(18.),
         };
         let inset = px(2.);
         let radius = if cx.theme().radius >= px(4.) {
@@ -163,7 +173,9 @@ impl RenderOnce for Switch {
                 .h_flex()
                 .gap_2()
                 .items_start()
-                .when(self.label_side.is_left(), |this| this.flex_row_reverse())
+                .when(self.label_side.is_left(), |this| {
+                    this.flex_row_reverse().w_full().justify_between()
+                })
                 .child(
                     // Switch Bar
                     SwitchTrack::new((self.id.clone(), "track"))
@@ -195,7 +207,10 @@ impl RenderOnce for Switch {
                                 .rounded(radius)
                                 .size(bar_width)
                                 .left(thumb_x)
-                                .when(!self.disabled, |this| this.bg(toggle_bg))
+                                // Aurora: a bright knob only when on; off, it is a dim knob, so the state reads at a glance.
+                                .when(!self.disabled, |this| {
+                                    this.bg(if checked { toggle_bg.clone() } else { off_thumb_bg.clone() })
+                                })
                                 .styles(|styles| {
                                     styles
                                         .disabled(|style| style.bg(toggle_bg.clone().opacity(0.35)))
@@ -217,7 +232,9 @@ impl RenderOnce for Switch {
                             })
                             .line_height(bg_height)
                             .child(label)
+                            // Aurora: a leading label sits at field-label size.
                             .map(|this| match self.size {
+                                _ if self.label_side.is_left() => this.text_sm(),
                                 Size::XSmall | Size::Small => this.text_sm(),
                                 _ => this.text_base(),
                             }),

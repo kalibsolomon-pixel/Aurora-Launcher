@@ -108,14 +108,9 @@ impl Element for ResponsiveGrid {
                             let min_element_width_plus_padding = min_element_width.to_f64() + gap_width.to_f64();
                             let horizontal_count = (bounds_width_plus_padding / min_element_width_plus_padding).floor().max(1.0) as usize;
 
-                            let (element_width, horizontal_count) = if horizontal_count >= children_count {
-                                (min_element_width, children_count)
-                            } else {
-                                let padding_width = gap_width * (horizontal_count - 1);
-                                let width = (base_width - padding_width) / horizontal_count as f32;
-
-                                (width, horizontal_count)
-                            };
+                            let padding_width = gap_width * (horizontal_count - 1);
+                            let element_width = (base_width - padding_width) / horizontal_count as f32;
+                            let horizontal_count = horizontal_count.min(children_count);
 
                             (element_width * children_count + gap_width * children_count.saturating_sub(1), horizontal_count)
                         };
@@ -163,14 +158,9 @@ impl Element for ResponsiveGrid {
                 let min_element_width_plus_padding = element_size.width.to_f64() + gap_width.to_f64();
                 let horizontal_count = (bounds_width_plus_padding / min_element_width_plus_padding).floor().max(1.0) as usize;
 
-                let (width, horizontal_count) = if horizontal_count >= children_count {
-                    (element_size.width, children_count)
-                } else {
-                    let padding_width = gap_width * (horizontal_count - 1);
-                    let width = (bounds.size.width - padding_width) / horizontal_count as f32;
-
-                    (width, horizontal_count)
-                };
+                let padding_width = gap_width * (horizontal_count - 1);
+                let width = (bounds.size.width - padding_width) / horizontal_count as f32;
+                let horizontal_count = horizontal_count.min(children_count);
 
                 for (index, child) in self.children.iter_mut().enumerate() {
                     let available_space = Size::new(

@@ -8,14 +8,14 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
+    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants}, switch::Switch, h_flex, input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState}, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{SearchableVec, Select, SelectEvent, SelectState}, skeleton::Skeleton, v_flex
 };
 use schema::{fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWindowConfiguration, InstanceWrapperCommandConfiguration, LwjglLibraryPath, PerformanceMode, UpdateChannel}, loader::Loader, version_manifest::MinecraftVersionManifest};
 use strum::IntoEnumIterator;
 use uuid::Uuid;
 
 use crate::{
-    aurora_ui::{components, tokens::{SPACE_2, SPACE_3, SPACE_4}},
+    aurora_ui::{components, tokens::{SPACE_3, SPACE_4, SPACE_6}},
 	component::{named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem}, path_label::PathLabel},
 	entity::{DataEntities, account::{AccountEntries, AccountExt}, instance::{InstanceEntry, InstanceModifiedEvent}, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, TypelessFrontendMetadataResult}},
 	icon::PandoraIcon, interface_config::InterfaceConfig, pages::instances_page::VersionList,
@@ -261,7 +261,7 @@ impl InstanceSettingsSubpage {
         cx.subscribe(&wrapper_command_input_state, Self::on_wrapper_command_changed).detach();
 
         let jvm_flags_input_state = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(1, 8).default_value(jvm_flags.flags)
+            TextareaState::new(window, cx).auto_grow(1, 8).placeholder("-XX:+UseZGC -XX:+ZGenerational").default_value(jvm_flags.flags)
         });
         cx.subscribe(&jvm_flags_input_state, Self::on_jvm_flags_changed).detach();
 
@@ -756,7 +756,6 @@ impl InstanceSettingsSubpage {
                         Button::new("recovery_repair")
                             .small()
                             .compact()
-                            .primary()
                             .label(t::aurora::recovery_repair())
                             .disabled(busy || !stopped)
                             .when(!stopped, |button| button.tooltip("Close all Minecraft instances before repairing the shared game files."))
@@ -866,20 +865,28 @@ impl InstanceSettingsSubpage {
             },
             None => {
                 let backend = self.backend_handle.clone();
-                Button::new("add_aurora_client")
-                    .small()
-                    .icon(PandoraIcon::Plus)
-                    .label(t::aurora::add_client())
-                    .disabled(mods_locked)
-                    .on_click(move |_, window, cx| {
-                        crate::modals::add_aurora::open_add_aurora_product(
-                            instance_id,
-                            AuroraProduct::Client,
-                            backend.clone(),
-                            window,
-                            cx,
-                        );
-                    })
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Button::new("add_aurora_client")
+                            .min_w(rems(11.5))
+                            .small()
+                            .icon(PandoraIcon::Plus)
+                            .label(t::aurora::add_client())
+                            .disabled(mods_locked)
+                            .on_click(move |_, window, cx| {
+                                crate::modals::add_aurora::open_add_aurora_product(
+                                    instance_id,
+                                    AuroraProduct::Client,
+                                    backend.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(div().text_xs().text_color(muted).child(t::aurora::aurora_not_installed()))
                     .into_any_element()
             },
         };
@@ -935,21 +942,29 @@ impl InstanceSettingsSubpage {
             },
             None => {
                 let backend = self.backend_handle.clone();
-                let mut col = v_flex().gap(SPACE_1).child(
-                    Button::new("add_ephemera")
-                        .small()
-                        .icon(PandoraIcon::Plus)
-                        .label(t::aurora::add_ephemera())
-                        .disabled(mods_locked)
-                        .on_click(move |_, window, cx| {
-                            crate::modals::add_aurora::open_add_aurora_product(
-                                instance_id,
-                                AuroraProduct::Ephemera,
-                                backend.clone(),
-                                window,
-                                cx,
-                            );
-                        }),
+                let mut col = v_flex().w_full().gap(SPACE_1).items_start().child(
+                    h_flex()
+                        .gap(SPACE_2)
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            Button::new("add_ephemera")
+                                .min_w(rems(11.5))
+                                .small()
+                                .icon(PandoraIcon::Plus)
+                                .label(t::aurora::add_ephemera())
+                                .disabled(mods_locked)
+                                .on_click(move |_, window, cx| {
+                                    crate::modals::add_aurora::open_add_aurora_product(
+                                        instance_id,
+                                        AuroraProduct::Ephemera,
+                                        backend.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .child(div().text_xs().text_color(muted).child(t::aurora::aurora_not_installed())),
                 );
                 if !status.renderer_conflicts.is_empty() {
                     let mut names = Vec::new();
@@ -958,18 +973,17 @@ impl InstanceSettingsSubpage {
                             names.push(conflict.display_name.to_string());
                         }
                     }
-                    col = col.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(t::aurora::ephemera_conflict_hint(&names.join(", "))),
-                    );
+                    col = col.child(components::warning_callout(
+                        PandoraIcon::TriangleAlert,
+                        t::aurora::ephemera_conflict_hint(&names.join(", ")),
+                        cx,
+                    ));
                 }
                 col.into_any_element()
             },
         };
 
-        let mut section = v_flex().gap(SPACE_2).child(client_row).child(ephemera_row);
+        let mut section = v_flex().w_full().gap(SPACE_2).items_start().child(client_row).child(ephemera_row);
         if let Some(banner) = crate::modals::add_aurora::render_conflict_banners(
             instance_id, status, &self.backend_handle, mods_locked, cx,
         ) {
@@ -1167,7 +1181,8 @@ impl InstanceSettingsSubpage {
                 )
                 .child(div().text_sm().text_color(muted).child(t::aurora::window_help()))
                 .child(
-                    Checkbox::new("window_fullscreen")
+                    Switch::new("window_fullscreen")
+                        .label_leading()
                         .label(t::aurora::window_fullscreen())
                         .checked(self.window_fullscreen)
                         .on_click(cx.listener(|page, value, _, cx| {
@@ -1312,7 +1327,6 @@ impl InstanceSettingsSubpage {
 
 impl Render for InstanceSettingsSubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let header = div().font_weight(FontWeight::SEMIBOLD).child(t::settings::title());
 
         let memory_override_enabled = self.memory_override_enabled;
         let wrapper_command_enabled = self.wrapper_command_enabled;
@@ -1324,11 +1338,12 @@ impl Render for InstanceSettingsSubpage {
             .clone()
             .map(|icon| crate::ui::icon_choice_preview(&icon, crate::aurora_ui::tokens::ICON_ROW, cx));
 
-        let mut basic_content = v_flex()
-            .gap(SPACE_4)
-            .size_full()
-            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
-            .overflow_y_scrollbar()
+        let mut basic_content = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(SPACE_6)
+            .gap_y(SPACE_4)
+            .w_full()
             .child(crate::labelled(
                 t::instance::instance_name(),
                 h_flex()
@@ -1359,7 +1374,7 @@ impl Render for InstanceSettingsSubpage {
                 t::common::icon(),
                 {
                     let mut row = h_flex().gap_2()
-                        .child(Button::new("icon").icon(crate::icon::PandoraIcon::Plus).label(t::instance::select_icon()).on_click({
+                        .child(Button::new("icon").icon(crate::icon::PandoraIcon::Image).label(t::aurora::change_icon()).on_click({
                             let entity = cx.entity();
                             move |_, window, cx| {
                                 let entity = entity.clone();
@@ -1441,19 +1456,19 @@ impl Render for InstanceSettingsSubpage {
                 .gap_2()
                 .child(Select::new(&self.account_items).placeholder(t::common::no_override()).search_placeholder(t::common::search()).cleanable(true))
             ))
-            .child(crate::labelled(
-                t::instance::sync::label(),
-                Checkbox::new("syncing").label(t::instance::sync::disable_syncing()).checked(self.disable_file_syncing).on_click(cx.listener(|page, value, _, _| {
-                    page.disable_file_syncing = *value;
+            .child(div().pt(crate::aurora_ui::tokens::SPACE_2).child(
+                // Stated positively: on means this instance takes part in syncing.
+                Switch::new("syncing").label_leading().label(t::aurora::sync_this_instance()).checked(!self.disable_file_syncing).on_click(cx.listener(|page, value: &bool, _, _| {
+                    page.disable_file_syncing = !*value;
                     page.backend_handle.send(MessageToBackend::SetInstanceDisableFileSyncing {
                         id: page.instance_id,
-                        disable_file_syncing: *value
+                        disable_file_syncing: !*value
                     });
                 }))
             ))
-            .child(crate::labelled(
-                t::instance::security::label(),
-                Checkbox::new("sandbox")
+            .child(div().pt(crate::aurora_ui::tokens::SPACE_2).child(
+                v_flex().gap(crate::aurora_ui::tokens::SPACE_1).child(Switch::new("sandbox")
+                    .label_leading()
                     .label(t::instance::security::sandbox())
                     .disabled(!self.sandbox && !self.sandbox_available)
                     .tooltip(if self.sandbox_available {
@@ -1468,18 +1483,24 @@ impl Render for InstanceSettingsSubpage {
                         id: page.instance_id,
                         sandbox: *value
                     });
+                })))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(if self.sandbox_available {
+                    t::instance::security::sandbox::tooltip()
+                } else {
+                    t::instance::security::sandbox::not_available()
                 }))
             ));
 
-        let runtime_content = v_flex()
-            .gap(SPACE_4)
-            .size_full()
-            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
-            .overflow_y_scrollbar()
+        let runtime_content = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(SPACE_6)
+            .gap_y(SPACE_3)
+            .w_full()
             .child(self.render_performance(cx))
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("memory").label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("memory").label_leading().label(t::instance::memory()).checked(memory_override_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.memory_override_enabled != *value {
                         page.memory_override_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceMemory {
@@ -1489,27 +1510,23 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(h_flex()
+                .child(v_flex()
                     .gap_1()
-                    .child(v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(NumberInput::new(&self.memory_min_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))
-                        .child(NumberInput::new(&self.memory_max_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))
-                    )
-                    .child(v_flex()
-                        .flex_none()
-                        .gap_1()
-                        .line_height(px(24.0))
-                        .child(t::common::min())
-                        .child(t::common::max()))
+                    .opacity(if memory_override_enabled { 1.0 } else { 0.7 })
+                    .child(h_flex()
+                        .gap(SPACE_3)
+                        .child(div().w(rems(4.5)).text_sm().child(t::aurora::memory_minimum()))
+                        .child(div().w(rems(14.0)).child(NumberInput::new(&self.memory_min_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))))
+                    .child(h_flex()
+                        .gap(SPACE_3)
+                        .child(div().w(rems(4.5)).text_sm().child(t::aurora::memory_maximum()))
+                        .child(div().w(rems(14.0)).child(NumberInput::new(&self.memory_max_input_state).small().suffix(t::common::size::mib()).disabled(!memory_override_enabled))))
                 )
             )
             .child(self.render_game_window(cx))
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("jvm_flags").label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("jvm_flags").label_leading().label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_flags_enabled != *value {
                         page.jvm_flags_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
@@ -1519,11 +1536,11 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled))
+                .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.7 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
             )
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("jvm_binary").label(t::instance::jvm_binary()).checked(jvm_binary_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("jvm_binary").label_leading().label(t::instance::jvm_binary()).checked(jvm_binary_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_binary_enabled != *value {
                         page.jvm_binary_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmBinary {
@@ -1545,7 +1562,7 @@ impl Render for InstanceSettingsSubpage {
             )
             .child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("system_glfw").label(t::instance::glfw_lib()).checked(self.override_glfw_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("system_glfw").label_leading().label(t::instance::glfw_lib()).checked(self.override_glfw_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.override_glfw_enabled != *value {
                         page.override_glfw_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceSystemLibraries {
@@ -1566,7 +1583,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
             ).child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("system_openal").label(t::instance::openal_lib()).checked(self.override_openal_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("system_openal").label_leading().label(t::instance::openal_lib()).checked(self.override_openal_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.override_openal_enabled != *value {
                         page.override_openal_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceSystemLibraries {
@@ -1588,7 +1605,7 @@ impl Render for InstanceSettingsSubpage {
                 })))
             ).child(v_flex()
                 .gap_1()
-                .child(Checkbox::new("wrapper_command").label(t::instance::wrapper_command()).checked(wrapper_command_enabled).on_click(cx.listener(|page, value, _, cx| {
+                .child(Switch::new("wrapper_command").label_leading().label(t::instance::wrapper_command()).checked(wrapper_command_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.wrapper_command_enabled != *value {
                         page.wrapper_command_enabled = *value;
                         page.backend_handle.send(MessageToBackend::SetInstanceWrapperCommand {
@@ -1598,14 +1615,15 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-                .child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled))
+                .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.7 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
             );
 
         #[cfg(target_os = "linux")]
         let runtime_content = runtime_content.child(v_flex()
             .gap_1()
             .child(t::instance::linux::label())
-            .child(Checkbox::new("use_mangohud")
+            .child(Switch::new("use_mangohud")
+                .label_leading()
                 .label(t::instance::linux::use_mangohud())
                 .checked(self.use_mangohud && self.mangohud_available)
                 .disabled(!self.mangohud_available)
@@ -1619,7 +1637,8 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-            .child(Checkbox::new("use_gamemode")
+            .child(Switch::new("use_gamemode")
+                .label_leading()
                 .label(t::instance::linux::use_gamemode())
                 .checked(self.use_gamemode && self.gamemode_available)
                 .disabled(!self.gamemode_available)
@@ -1633,7 +1652,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-            .child(Checkbox::new("use_discrete_gpu")
+            .child(Switch::new("use_discrete_gpu")
                 .label(t::instance::linux::use_discrete_gpu())
                 .checked(self.use_discrete_gpu)
                 .on_click(cx.listener(|page, value, _, cx| {
@@ -1646,7 +1665,7 @@ impl Render for InstanceSettingsSubpage {
                         cx.notify();
                     }
                 })))
-            .child(Checkbox::new("disable_gl_threaded_optimizations")
+            .child(Switch::new("disable_gl_threaded_optimizations")
                 .label(t::instance::linux::disable_gl_threaded_optimizations())
                 .checked(self.disable_gl_threaded_optimizations)
                 .on_click(cx.listener(|page, value, _, cx| {
@@ -1661,11 +1680,12 @@ impl Render for InstanceSettingsSubpage {
                 })))
         );
 
-        let actions_content = v_flex()
-            .gap(SPACE_4)
-            .size_full()
-            .pr(gpui_component::bevel::SCROLLBAR_GUTTER)
-            .overflow_y_scrollbar()
+        let actions_content = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(SPACE_6)
+            .gap_y(SPACE_3)
+            .w_full()
             .child(crate::labelled(
                 t::instance::folder(),
                 self.instance_root_label.button("relocate").on_click({
@@ -1694,7 +1714,7 @@ impl Render for InstanceSettingsSubpage {
                     }
                 })
             ))
-            .child(Button::new("shortcut").label(t::instance::create_shortcut()).icon(PandoraIcon::ExternalLink).overflow_x_hidden().primary().on_click({
+            .child(Button::new("shortcut").label(t::instance::create_shortcut()).icon(PandoraIcon::ExternalLink).overflow_x_hidden().on_click({
                 let instance = self.instance.clone();
                 let backend_handle = self.backend_handle.clone();
                 move |_: &ClickEvent, _, cx| {
@@ -1769,21 +1789,27 @@ impl Render for InstanceSettingsSubpage {
                 }
             }));
 
-        let column = |content, cx: &App| {
-            components::card(cx).flex_1().min_w_0().min_h_0().h_full().child(content)
-        };
-        v_flex()
-            .size_full()
-            .gap(SPACE_2)
-            .child(header)
-            .child(h_flex()
-                .w_full()
-                .flex_1()
-                .min_h_0()
+        // Three cards stacked in one scrolling column, each under a short heading with its fields in two columns,
+        // like the Settings window's one-column flow.
+        let column = |title: &'static str, content, cx: &App| {
+            components::card(cx)
+                .flex()
+                .flex_col()
                 .gap(SPACE_3)
-                .child(column(basic_content, cx))
-                .child(column(runtime_content, cx))
-                .child(column(actions_content, cx))
-            )
+                .pr(SPACE_6)
+                .w_full()
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(content)
+        };
+        div().id("instance-settings-scroll").size_full().overflow_y_scrollbar().child(
+            v_flex()
+                .w_full()
+                .gap(SPACE_3)
+                .pb(SPACE_6)
+                .pr(SPACE_6)
+                .child(column(t::aurora::settings_column_instance(), basic_content, cx))
+                .child(column(t::aurora::settings_column_game(), runtime_content, cx))
+                .child(column(t::aurora::settings_column_manage(), actions_content, cx)),
+        )
     }
 }

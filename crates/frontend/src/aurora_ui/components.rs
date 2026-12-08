@@ -42,6 +42,23 @@ pub fn well(cx: &App) -> Div {
     div().relative().bg(cx.theme().tab_bar).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
 }
 
+/// A warning the user should read before acting: an icon and text on a faint warning-tinted panel.
+pub fn warning_callout(icon: impl IntoElement, text: impl IntoElement, cx: &App) -> Div {
+    let warning = cx.theme().warning;
+    h_flex()
+        .w_full()
+        .gap(SPACE_2)
+        .items_start()
+        .px(SPACE_3)
+        .py(SPACE_2)
+        .bg(warning.opacity(0.07))
+        .border_1()
+        .border_color(warning.opacity(0.5))
+        .text_sm()
+        .child(div().flex_none().text_color(warning).child(icon))
+        .child(div().flex_1().min_w_0().child(text))
+}
+
 /// The groove between rows: a dark line over a light line, together `GROOVE` tall.
 pub fn groove() -> Div {
     div()
@@ -73,7 +90,14 @@ pub fn chip(label: impl Into<SharedString>, accent: bool, cx: &App) -> AnyElemen
 
 /// An uppercase section heading such as "INSTANCES".
 pub fn section_title(label: impl Into<SharedString>, cx: &App) -> Div {
-    div().px(SPACE_2).pt(SPACE_3).pb(SPACE_1).text_xs().text_color(cx.theme().muted_foreground).child(label.into())
+    div()
+        .px(SPACE_2)
+        .pt(SPACE_3)
+        .pb(SPACE_1)
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label.into())
 }
 
 /// A row that can be selected (sidebar items, list rows): raised when selected, a subtle hover otherwise. Callers
@@ -138,11 +162,16 @@ pub fn tab_strip(cx: &App) -> Div {
     well(cx).flex().flex_row().flex_none().items_center().gap(SPACE_1).p(SPACE_1)
 }
 
-/// One tab in a `tab_strip`: raised in the theme color when selected, muted text otherwise.
+/// One tab in a `tab_strip`: raised with its label in the theme color when selected, muted text otherwise. Solid
+/// theme color is kept for a page's main action.
 pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let base = if selected {
-        accent_face(cx).relative().child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+        raised_face(cx)
+            .relative()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
     } else {
         let hover = theme.foreground;
         div().relative().text_color(theme.muted_foreground).hover(move |style| style.text_color(hover))
@@ -180,11 +209,15 @@ pub fn page_tab_bar(cx: &App) -> Div {
     well(cx).flex().flex_row().flex_none().items_center().w_full().h(CONTROL_LG).gap(SPACE_1).p(SPACE_1)
 }
 
-/// One tab in a `page_tab_bar`: raised in the theme color when selected, a raised hover otherwise.
+/// One tab in a `page_tab_bar`: raised with bright, heavier text when selected, a raised hover otherwise.
 pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let base = if selected {
-        accent_face(cx).relative().font_weight(FontWeight::SEMIBOLD).child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+        raised_face(cx)
+            .relative()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.foreground)
+            .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
     } else {
         let (hover_face, hover_text) = (theme.secondary, theme.foreground);
         div()
@@ -192,9 +225,10 @@ pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, select
             .text_color(theme.muted_foreground)
             .hover(move |style| style.bg(hover_face).text_color(hover_text))
     };
+    // Each tab is its label plus an equal share of the spare width, so the gaps between labels look even.
     base.id(id)
         .flex()
-        .flex_1()
+        .flex_grow(1.0)
         .min_w_0()
         .items_center()
         .justify_center()

@@ -336,7 +336,7 @@ impl InstanceList {
                     .child(Button::new((group_name.clone(), 0x23B40E19))
                         .ghost()
                         .small()
-                        .icon(PandoraIcon::Menu))
+                        .icon(PandoraIcon::EllipsisVertical))
                     .child(Button::new((group_name.clone(), 0x23B40E18))
                         .ghost()
                         .small()
@@ -366,13 +366,23 @@ impl InstanceList {
 
     fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>) -> Div {
         let index = item.id.index;
+        // Version first, as in the sidebar and on Home.
         let loader_and_version = format!(
-            "{} {}",
-            item.configuration.loader.pretty_name(),
+            "{} \u{b7} {}",
             item.configuration.minecraft_version.as_str(),
+            item.configuration.loader.pretty_name(),
         );
 
         let icon = crate::ui::instance_icon(item, ICON_HERO, cx);
+        let played_line: SharedString = match item.playtime.last_played_unix_ms {
+            Some(last) if item.playtime.total_secs > 0 => format!(
+                "{} \u{b7} {}",
+                t::aurora::world_played(&crate::component::quick_play::format_last_played(last).to_lowercase()),
+                t::aurora::instance_played(&crate::component::quick_play::format_hours_minutes(item.playtime.total_secs)),
+            )
+            .into(),
+            _ => t::aurora::not_played_yet().into(),
+        };
 
         let play_button = render_play_button(item, index, self.data.clone());
 
@@ -400,6 +410,7 @@ impl InstanceList {
             .child(h_flex().absolute().right(SPACE_3).top(SPACE_3).gap(SPACE_1).child(pin_button).child(menu))
             .child(h_flex()
                 .w_full()
+                .items_start()
                 .gap(SPACE_3)
                 .child(icon)
                 .child(v_flex()
@@ -408,6 +419,7 @@ impl InstanceList {
                     .gap(SPACE_1)
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(item.name.clone()))
                     .child(div().text_sm().text_color(muted).child(loader_and_version))
+                    .child(div().text_sm().text_color(muted).truncate().child(played_line))
                     .when(!tags.is_empty(), |this| {
                         this.child(
                             h_flex()
@@ -419,9 +431,10 @@ impl InstanceList {
                     .pr(CONTROL_SM * 2.0 + SPACE_2)
                 )
             ).child(h_flex()
+                .pl(ICON_HERO + SPACE_3)
                 .gap(SPACE_2)
-                .child(play_button.flex_1().small())
-                .child(Button::new(("view", index)).flex_1().small().label(t::instance::view()).on_click({
+                .child(play_button)
+                .child(Button::new(("view", index)).label(t::instance::view()).on_click({
                     let name = item.name.clone();
                     move |_, window, cx| {
                         root::switch_page(ui::PageType::InstancePage { name: name.clone() },
@@ -439,7 +452,7 @@ impl InstanceList {
             .ghost()
             .small()
             .compact()
-            .icon(PandoraIcon::Menu)
+            .icon(PandoraIcon::EllipsisVertical)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let pinned = InterfaceConfig::get(cx).is_instance_pinned(&instance.name);
                 let pin_name = instance.name.clone();
@@ -457,7 +470,7 @@ impl InstanceList {
                     .item(PopupMenuItem::new(t::aurora::instance_edit_tags()).on_click(move |_, window, cx| {
                         open_edit_tags_dialog(tag_name.clone(), tags_table.clone(), window, cx);
                     }))
-                    .item(PopupMenuItem::new("Move to Group").on_click(move |_, window, cx| {
+                    .item(PopupMenuItem::new("Move to group").on_click(move |_, window, cx| {
                         crate::modals::move_instance_to_group::open_move_instance_to_group_modal(
                             id, name.clone(), instances.clone(), backend.clone(), window, cx,
                         );
@@ -565,7 +578,8 @@ fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) ->
         InstanceStatus::NotRunning => {
             Button::new(("start_instance", index))
                 .primary()
-                .label(t::instance::start::label())
+                .icon(PandoraIcon::PlayFilled)
+                .label(t::aurora::play())
                 .on_click(
                 move |_, window, cx| {
                     root::start_instance(id, name.clone(), None, &data, window, cx);

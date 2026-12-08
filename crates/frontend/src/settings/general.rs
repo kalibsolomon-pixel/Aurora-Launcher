@@ -28,9 +28,10 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
 
     SettingPage {
         title: t::settings::general,
+        symbol: "tune",
         groups: vec![
             SettingGroup {
-                title: None,
+                title: Some(t::aurora::settings_launcher_group),
                 items: vec![
                     SettingItem {
                         title: t::settings::general::general::language,
@@ -322,7 +323,7 @@ fn launcher_shortcuts_buttons(backend_handle: &BackendHandle) -> AnyElement {
         let backend = backend_handle.clone();
         Button::new(id)
             .small()
-            .icon(PandoraIcon::ExternalLink)
+            .icon(PandoraIcon::Plus)
             .label(label)
             .on_click(move |_, window, cx| {
                 let (tx, rx) = tokio::sync::oneshot::channel();

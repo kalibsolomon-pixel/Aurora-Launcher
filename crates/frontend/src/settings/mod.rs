@@ -8,7 +8,7 @@ use schema::{
     instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
 
-use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 mod general;
 mod appearance;
@@ -182,13 +182,14 @@ impl SettingsRoot {
 
 impl Render for SettingsRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = option_env!("PANDORA_RELEASE_VERSION").unwrap_or("Dev");
+        let release = option_env!("PANDORA_RELEASE_VERSION");
+        let version = release.map_or_else(|| t::aurora::settings_dev_build().to_string(), |version| version.to_string());
         let version_string = if let Some(git_rev) = option_env!("GIT_REVISION") {
-            SharedString::new(format!("{} ({})", version, git_rev))
+            SharedString::new(format!("{version} \u{b7} {git_rev}"))
         } else {
             version.into()
         };
-        let version_icon = if version == "Dev" {
+        let version_icon = if release.is_none() {
             PandoraIcon::GitBranch
         } else {
             PandoraIcon::Rocket
@@ -199,13 +200,31 @@ impl Render for SettingsRoot {
             .p_3()
             .when(cfg!(target_os = "macos"), |this| this.pt_8())
             .gap_3()
+            .child(
+                h_flex()
+                    .gap(SPACE_2)
+                    .items_center()
+                    .child(crate::ui::aurora_mark(cx))
+                    .child(
+                        v_flex()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::settings_window_title()))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t::aurora::settings_subtitle())),
+                    ),
+            )
             .child(Input::new(&self.search_state).prefix(PandoraIcon::Search).w_full())
             .children(self.render_sidebar_items(cx))
             .child(div().flex_1())
-            .child(h_flex().text_sm().gap_2().child(version_icon.clone()).child(version_string.clone()));
+            .child(
+                h_flex()
+                    .text_xs()
+                    .gap_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(version_icon.clone())
+                    .child(version_string.clone()),
+            );
 
         let left_content = if let Some(selected_page) = self.settings.selected_page {
-            vec![(self.settings.pages[selected_page].title)().into_any_element()]
+            vec![div().text_xl().font_weight(FontWeight::SEMIBOLD).child((self.settings.pages[selected_page].title)()).into_any_element()]
         } else {
             vec![]
         };
@@ -249,7 +268,13 @@ impl SettingsRoot {
                 .text_sm()
                 .overflow_x_hidden()
                 .whitespace_nowrap()
-                .child((page.title)())
+                .child(h_flex()
+                    .gap(SPACE_2)
+                    .child(div().flex_none().size(crate::aurora_ui::tokens::ICON_INLINE).child(symbols::icon(
+                        Some(page.symbol),
+                        if self.settings.selected_page == Some(page_ix) { cx.theme().primary } else { cx.theme().muted_foreground },
+                    )))
+                    .child((page.title)()))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     root.settings.selected_page = Some(page_ix);
                     root.settings.selected_group = None;
@@ -270,7 +295,8 @@ impl SettingsRoot {
                 })
             }
 
-            if page.groups.len() > 1 {
+            let page_open = self.settings.selected_page == Some(page_ix) || page.searched_groups.is_some();
+            if page.groups.len() > 1 && page_open {
                 let (groups, mut group_elements) = if let Some(searched) = &page.searched_groups {
                     (itertools::Either::Left(searched.iter().copied()), Vec::with_capacity(searched.len()))
                 } else {
@@ -291,6 +317,7 @@ impl SettingsRoot {
                         .w_full()
                         .rounded(cx.theme().radius)
                         .text_sm()
+                        .text_color(cx.theme().muted_foreground)
                         .overflow_x_hidden()
                         .whitespace_nowrap()
                         .hover(|this| {
@@ -311,7 +338,7 @@ impl SettingsRoot {
                         }));
 
                     if self.settings.selected_page == Some(page_ix) && self.settings.selected_group == Some(group_ix) {
-                        group_element = group_element.underline();
+                        group_element = group_element.text_color(cx.theme().foreground);
                     }
 
                     group_elements.push(group_element.into_any());
@@ -356,7 +383,9 @@ impl SettingsRoot {
         let selected_group = self.settings.selected_group;
 
         let entity = cx.entity();
-        list(self.group_list_state.clone(), move |mut group_ix, window, cx| {
+        list(self.group_list_state.clone(), move |list_ix, window, cx| {
+            let is_last_group = list_ix + 1 == group_count;
+            let mut group_ix = list_ix;
             cx.update_entity(&entity, |root, cx| {
                 if let Some(searched) = &page.searched_groups {
                     group_ix = searched[group_ix];
@@ -464,49 +493,81 @@ impl SettingsRoot {
                         },
                     };
 
+                    let inactive = item
+                        .active_when
+                        .zip(root.backend_config())
+                        .is_some_and(|(active, backend)| !active(backend));
+                    let indent_level = if item.indent > 0 {
+                        item.indent
+                    } else if item.active_when.is_some() {
+                        1
+                    } else {
+                        0
+                    };
                     let item_element = h_flex()
                         .justify_between()
-                        .items_center()
+                        .when_else(item.align_top, |row| row.items_start(), |row| row.items_center())
+                        .gap(SPACE_4)
                         .w_full()
+                        .py(SPACE_2)
+                        .pr(SPACE_2)
+                        .when(inactive, |row| row.opacity(0.78))
+                        // Settings that depend on a switch sit indented under it (two steps for nested dependencies).
+                        .when(indent_level > 0, |row| row.pl(crate::aurora_ui::tokens::SPACE_6 * indent_level as f32))
                         .child(v_flex()
-                            .text_sm()
                             .flex_1()
                             .max_w_3_5()
-                            .child((item.title)())
-                            .child(div().text_color(cx.theme().muted_foreground).child((item.description)())))
+                            .child(div().font_weight(FontWeight::MEDIUM).child((item.title)()))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child((item.description)())))
                         .child(h_flex().max_w_2_5().min_w_0().overflow_x_hidden().justify_end().child(widget));
 
                     item_elements.push(item_element);
                 }
 
+                // Rows separated by grooves, with their own vertical padding.
+                let mut rows = Vec::with_capacity(item_elements.len() * 2);
+                for (index, element) in item_elements.into_iter().enumerate() {
+                    if index > 0 {
+                        rows.push(components::groove());
+                    }
+                    rows.push(element);
+                }
                 let items = components::card(cx)
                     .flex()
                     .flex_col()
                     .w_full()
-                    .gap(SPACE_3)
-                    .line_height(rems(1.0))
+                    .py(SPACE_1)
                     .when(has_backend_missing, |this| {
-                        this.child(h_flex().gap_1().child(t::settings::loading()).child(Spinner::new()))
+                        this.child(h_flex().gap_1().py(SPACE_3).child(t::settings::loading()).child(Spinner::new()))
                     })
-                    .children(item_elements);
+                    .children(rows);
 
+                let bottom_pad = if is_last_group { crate::aurora_ui::tokens::SPACE_6 } else { SPACE_2 };
                 if let Some(title) = group.title {
                     v_flex()
-                        .size_full()
-                        .px_3()
-                        .py_1p5()
+                        .w_full()
+                        .max_w(rems(58.0))
+                        .pl_3()
+                        .pr(crate::aurora_ui::tokens::SPACE_6)
+                        .pt(SPACE_3)
+                        .pb(bottom_pad)
                         .gap(SPACE_2)
+                        // Headings lead their card: brighter and heavier than the rows inside it.
                         .child(div()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .when(selected_group == Some(group_ix), Styled::underline)
                             .child((title)()))
                         .child(items)
                         .into_any_element()
                 } else {
                     v_flex()
-                        .size_full()
-                        .p_3()
-                        .pb_1p5()
+                        .w_full()
+                        .max_w(rems(58.0))
+                        .pl_3()
+                        .pr(crate::aurora_ui::tokens::SPACE_6)
+                        .pt_3()
+                        .pb(bottom_pad)
                         .child(items)
                         .into_any_element()
                 }
@@ -543,6 +604,12 @@ struct SettingItem {
     widget: SettingItemWidget,
     /// Shown only while the Customization page's Advanced section is expanded, or when a search matches it.
     advanced: bool,
+    /// The switch this setting depends on; while it is off, the whole row is dimmed so it reads as not in use.
+    active_when: Option<fn(&BackendConfig) -> bool>,
+    /// Explicit nesting depth for dependent rows (0 derives 1 when `active_when` is set).
+    indent: u8,
+    /// Align label and control to the top of the row (for tall controls like the HSV picker).
+    align_top: bool,
     casefolded_title: Option<String>,
     casefolded_description: Option<String>,
 }
@@ -554,6 +621,9 @@ impl Clone for SettingItem {
             description: self.description.clone(),
             widget: self.widget.clone(),
             advanced: self.advanced,
+            active_when: self.active_when,
+            indent: self.indent,
+            align_top: self.align_top,
             casefolded_title: None,
             casefolded_description: None
         }
@@ -567,6 +637,9 @@ impl Default for SettingItem {
             description: || "",
             widget: SettingItemWidget::default(),
             advanced: false,
+            active_when: None,
+            indent: 0,
+            align_top: false,
             casefolded_title: None,
             casefolded_description: None
         }
@@ -636,6 +709,8 @@ impl SettingGroup {
 #[derive(Clone)]
 struct SettingPage {
     title: fn() -> &'static str,
+    /// The Material Symbol shown beside the title in the sidebar.
+    symbol: &'static str,
     groups: Rc<[SettingGroup]>,
     searched_groups: Option<Rc<[usize]>>,
 }
@@ -764,6 +839,11 @@ impl Settings {
 }
 
 pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut App) {
+    open_settings_window_at(main_window, data, None, cx);
+}
+
+/// Opens the Settings window, on `page` (an index into the sidebar's pages) when given.
+pub fn open_settings_window_at(main_window: &Window, data: &DataEntities, page: Option<usize>, cx: &mut App) {
     let existing = cx.windows().into_iter().find_map(|w| {
         let root = w.downcast::<Root>()?;
         if !root.read(cx).ok()?.view().clone().downcast::<SettingsRoot>().is_ok() {
@@ -804,7 +884,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
     };
     _ = cx.open_window(options, |window, cx| {
         let settings_root = cx.new(|cx| {
-            let sidebar_state = ResizePanelState::new(px(200.0), px(150.0), px(260.0));
+            let sidebar_state = ResizePanelState::new(px(240.0), px(180.0), px(300.0));
 
             let search_state = cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t::common::search())
@@ -812,8 +892,12 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
 
             cx.subscribe(&search_state, SettingsRoot::on_search).detach();
 
+            let mut settings = create_settings(data, window, cx);
+            if let Some(page) = page.filter(|page| *page < settings.pages.len()) {
+                settings.selected_page = Some(page);
+            }
             let mut root = SettingsRoot {
-                settings: create_settings(data, window, cx),
+                settings,
                 search_state,
                 use_custom_titlebar,
                 sidebar_state,

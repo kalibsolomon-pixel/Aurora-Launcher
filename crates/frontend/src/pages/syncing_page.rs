@@ -80,7 +80,7 @@ const KNOWN: &[Known] = &[
         path: "schematics",
         is_file: false,
         label: t::aurora::sync_schematics,
-        icon: PandoraIcon::Grid2x2,
+        icon: PandoraIcon::Frame,
     },
     Known {
         path: "flashback",
@@ -104,7 +104,7 @@ const KNOWN: &[Known] = &[
         path: "Distant_Horizons_server_data",
         is_file: false,
         label: t::aurora::sync_dh,
-        icon: PandoraIcon::Mountain,
+        icon: PandoraIcon::TreePine,
     },
     Known {
         path: ".voxy",
@@ -157,6 +157,8 @@ pub struct SyncingPage {
     rename_input: Entity<InputState>,
     new_group_input: Entity<InputState>,
     custom_inputs: FxHashMap<Arc<str>, Entity<InputState>>,
+    /// Groups the user opened or closed; others are open when they have members.
+    expanded: FxHashMap<Arc<str>, bool>,
     _get_sync_state_task: Task<()>,
 }
 
@@ -172,6 +174,7 @@ impl SyncingPage {
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             new_group_input: cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::sync_new_group_name())),
             custom_inputs: FxHashMap::default(),
+            expanded: FxHashMap::default(),
             _get_sync_state_task: Task::ready(()),
         };
         page.update_sync_state(cx);
@@ -226,7 +229,7 @@ impl SyncingPage {
             .flex_col()
             .gap(SPACE_2)
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t::aurora::sync_title()))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::sync_intro()))
+            .child(div().max_w(rems(48.0)).text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::sync_intro()))
             .child(
                 h_flex()
                     .pt(SPACE_2)
@@ -282,9 +285,6 @@ impl SyncingPage {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(group.name.to_string())),
                 )
-                .when(group.join_new, |this| {
-                    this.child(components::chip(t::aurora::sync_new_join_chip(), true, cx))
-                })
                 .when(busy, |this| this.child(Spinner::new().small()))
                 .into_any_element()
         };
@@ -294,7 +294,7 @@ impl SyncingPage {
         let rename = Button::new(("rename", group_index(&group.id)))
             .ghost()
             .small()
-            .icon(PandoraIcon::Type)
+            .icon(PandoraIcon::Pencil)
             .tooltip(t::aurora::sync_rename())
             .on_click(cx.listener(move |page, _, window, cx| {
                 page.renaming = Some(rename_id.clone());
@@ -327,13 +327,54 @@ impl SyncingPage {
                 })),
         );
 
+        let expanded = self.expanded.get(&group.id).copied().unwrap_or(!group.members.is_empty());
+        let toggle_id = group_id.clone();
+        let toggle = Button::new(("expand", group_index(&group.id)))
+            .ghost()
+            .small()
+            .icon(if expanded { PandoraIcon::ChevronDown } else { PandoraIcon::ChevronRight })
+            .tooltip(if expanded { t::aurora::sync_collapse() } else { t::aurora::sync_expand() })
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.expanded.insert(toggle_id.clone(), !expanded);
+                cx.notify();
+            }));
+
         let header = h_flex()
             .gap(SPACE_2)
+            .child(toggle)
             .child(title)
             .child(div().flex_1())
             .child(join_new)
             .child(rename)
-            .child(delete);
+            .child(div().ml(SPACE_2).child(delete));
+
+        if !expanded {
+            // Closed: who is in the group and what it shares, in one line.
+            let mut shared: Vec<String> = group
+                .targets
+                .iter()
+                .filter(|(_, state)| state.enabled)
+                .map(|(path, _)| match KNOWN.iter().find(|known| known.path == &**path) {
+                    Some(known) => (known.label)().to_owned(),
+                    None => path.to_string(),
+                })
+                .collect();
+            shared.sort();
+            let shares = if shared.is_empty() {
+                t::aurora::sync_shares_nothing().to_string()
+            } else {
+                t::aurora::sync_shares(&shared.join(", ")).to_string()
+            };
+            let summary = format!(
+                "{} \u{b7} {shares}",
+                t::aurora::sync_member_count(&group.members.len().to_string())
+            );
+            return v_flex()
+                .gap(SPACE_2)
+                .child(header)
+                .child(div().pl(SPACE_6).text_sm().text_color(muted).truncate().child(summary))
+                .into_any_element();
+        }
 
         v_flex()
             .gap(SPACE_3)
@@ -398,6 +439,7 @@ impl SyncingPage {
                 h_flex()
                     .gap(SPACE_3)
                     .py(SPACE_1)
+                    .pr(SPACE_3)
                     .child(self.instance_icon(id, cx))
                     .child(
                         v_flex()
@@ -450,8 +492,34 @@ impl SyncingPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let mut tiles: Vec<AnyElement> = KNOWN
+        let minecraft_paths = [
+            "saves",
+            "options.txt",
+            "servers.dat",
+            "resourcepacks",
+            "shaderpacks",
+            "screenshots",
+            "downloads",
+            "hotbar.nbt",
+            "command_history.txt",
+        ];
+        let mut minecraft_tiles: Vec<AnyElement> = minecraft_paths
             .iter()
+            .filter_map(|path| KNOWN.iter().find(|k| k.path == *path))
+            .map(|known| {
+                self.target_tile(
+                    group,
+                    known.path.into(),
+                    known.is_file,
+                    (known.label)().into(),
+                    known.icon.clone(),
+                    cx,
+                )
+            })
+            .collect();
+        let mut mod_tiles: Vec<AnyElement> = KNOWN
+            .iter()
+            .filter(|known| !minecraft_paths.contains(&known.path))
             .map(|known| {
                 self.target_tile(
                     group,
@@ -470,9 +538,10 @@ impl SyncingPage {
                 } else {
                     PandoraIcon::Folder
                 };
-                tiles.push(self.target_tile(group, path.clone(), state.is_file, path.to_string().into(), icon, cx));
+                mod_tiles.push(self.target_tile(group, path.clone(), state.is_file, path.to_string().into(), icon, cx));
             }
         }
+        let _ = &mut minecraft_tiles;
 
         let input = self
             .custom_inputs
@@ -506,6 +575,16 @@ impl SyncingPage {
                 }))
         };
 
+        // Instances that could not link yet, once for the whole group.
+        let mut waiting: Vec<Arc<str>> = Vec::new();
+        for state in group.targets.values().filter(|state| state.enabled) {
+            for name in &state.cannot_sync_instances {
+                if !waiting.contains(name) {
+                    waiting.push(name.clone());
+                }
+            }
+        }
+
         v_flex()
             .gap(SPACE_2)
             .child(
@@ -514,7 +593,26 @@ impl SyncingPage {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::sync_shared()))
                     .child(div().text_sm().text_color(muted).child(t::aurora::sync_shared_help())),
             )
-            .child(div().grid().grid_cols(3).gap(SPACE_2).children(tiles))
+            .when(!waiting.is_empty() && !group.members.is_empty(), |this| {
+                this.child(components::warning_callout(
+                    PandoraIcon::Clock,
+                    t::aurora::sync_waiting_banner(&waiting.join(", ")),
+                    cx,
+                ))
+            })
+            .child(
+                v_flex()
+                    .gap(SPACE_2)
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground.opacity(0.85)).child(t::aurora::sync_section_minecraft()))
+                    .child(div().grid().grid_cols(3).gap(SPACE_2).children(minecraft_tiles)),
+            )
+            .child(
+                v_flex()
+                    .pt(SPACE_2)
+                    .gap(SPACE_2)
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground.opacity(0.85)).child(t::aurora::sync_section_mods()))
+                    .child(div().grid().grid_cols(3).gap(SPACE_2).children(mod_tiles)),
+            )
             .child(
                 h_flex()
                     .pt(SPACE_1)
@@ -536,17 +634,17 @@ impl SyncingPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let muted = theme.muted_foreground;
         let state = group.targets.get(&path).filter(|state| state.is_file == is_file);
         let enabled = state.is_some_and(|state| state.enabled);
         let busy_key = format!("{}/{path}", group.id);
         let busy = self.busy.contains(&busy_key);
 
-        let status: Option<(SharedString, bool)> = state.filter(|_| enabled).map(|state| {
+        // A group without members has nothing to report yet.
+        let status: Option<(SharedString, bool)> = state.filter(|_| enabled && !group.members.is_empty()).map(|state| {
             let total = group.members.len();
             if state.cannot_sync_count > 0 {
-                let names = state.cannot_sync_instances.join(", ");
-                (t::aurora::sync_waiting(&state.cannot_sync_count.to_string(), &names).into(), true)
+                (t::aurora::sync_waiting_short(&state.cannot_sync_count.to_string()).into(), true)
             } else if is_file {
                 (t::aurora::sync_file_status(&total.to_string()).into(), false)
             } else {
@@ -571,40 +669,36 @@ impl SyncingPage {
                     page.send(message, format!("{group_id}/{target}"), cx);
                 }));
 
-        let face = if enabled {
-            components::raised_face(cx)
-        } else {
-            components::well(cx)
-        };
-        face.relative()
+        components::well(cx)
+            .relative()
             .flex()
             .items_center()
             .gap(SPACE_2)
-            .p(SPACE_2)
+            .py(SPACE_2)
+            .pl(SPACE_2)
+            .pr(SPACE_3)
             .child(div().flex_none().text_color(if enabled { theme.primary } else { muted }).child(icon))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_sm().child(label))
-                    .child(div().truncate().text_xs().text_color(muted).child(SharedString::from(path.to_string())))
-                    .when_some(status, |this, (status, is_warning)| {
-                        this.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if is_warning { warning } else { muted })
-                                .child(status),
-                        )
-                    }),
+                    .child(
+                        h_flex()
+                            .gap(SPACE_1)
+                            .child(div().truncate().text_sm().child(label))
+
+                    )
+                    .child(div().truncate().text_xs().text_color(muted).font_family(cx.theme().mono_font_family.clone()).child(
+                        match status.filter(|(_, is_warning)| !is_warning) {
+                            Some((status, _)) => SharedString::from(format!("{path} \u{b7} {status}")),
+                            None => SharedString::from(path.to_string()),
+                        },
+                    )),
             )
             .child(if busy {
                 Spinner::new().small().into_any_element()
             } else {
                 switch.into_any_element()
-            })
-            .when(enabled, |this| {
-                this.child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, BEVEL_SM))
             })
             .into_any_element()
     }
@@ -674,6 +768,8 @@ impl Render for SyncingPage {
         let content = v_flex()
             .w_full()
             .p(SPACE_3)
+            .pr(SPACE_6)
+            .pb(SPACE_6)
             .gap(SPACE_3)
             .child(header)
             .children(cards)

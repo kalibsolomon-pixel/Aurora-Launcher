@@ -26,14 +26,13 @@ use crate::{
         components,
         tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
     },
-    component::responsive_grid::ResponsiveGrid,
     entity::instance::InstanceEntry,
     icon::PandoraIcon,
 };
 
 const MAX_SCREENSHOTS: usize = 200;
-const TILE_WIDTH: Rems = rems(13.75);
-const TILE_HEIGHT: Rems = rems(7.75);
+/// Tiles share the card's width in this many columns.
+const GALLERY_COLUMNS: u16 = 4;
 const PREVIEW_WIDTH: Rems = rems(47.5);
 const PREVIEW_HEIGHT: Rems = rems(30.0);
 const THUMBNAIL_PIXELS: u32 = 440;
@@ -254,10 +253,18 @@ impl Render for InstanceScreenshotsSubpage {
         let muted = cx.theme().muted_foreground;
         let screenshots_dir = self.screenshots_dir.clone();
 
+        let count = self.entries.len();
         let header = h_flex()
             .gap(SPACE_2)
             .items_center()
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t::aurora::screenshots()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::screenshots()))
+                    .when(count > 0, |row| row.child(div().text_xs().text_color(muted).child(count.to_string()))),
+            )
             .child(
                 Button::new("screenshots_refresh")
                     .compact()
@@ -300,8 +307,9 @@ impl Render for InstanceScreenshotsSubpage {
                     let entry_for_keyboard = entry.clone();
                     let focus_color = cx.theme().ring;
                     let thumbnail = entry.thumbnail.clone();
-                    let subtitle =
-                        format!("{} \u{b7} {}", format_timestamp(entry.modified_ms), format_size(entry.size_bytes));
+                    // A readable date over the size; the file name (which repeats the date) is in the tooltip.
+                    let caption = format_caption(entry.modified_ms);
+                    let subtitle = format_size(entry.size_bytes);
                     div()
                         .id(("screenshot-tile", idx))
                         .tab_index(0)
@@ -319,7 +327,8 @@ impl Render for InstanceScreenshotsSubpage {
                         .relative()
                         .flex()
                         .flex_col()
-                        .w(TILE_WIDTH)
+                        .w_full()
+                        .min_w_0()
                         .bg(cx.theme().sidebar)
                         .p(SPACE_2)
                         .gap(SPACE_1)
@@ -334,7 +343,7 @@ impl Render for InstanceScreenshotsSubpage {
                                 .items_center()
                                 .justify_center()
                                 .w_full()
-                                .h(TILE_HEIGHT)
+                                .aspect_ratio(16.0 / 9.0)
                                 .overflow_hidden()
                                 .when_some(thumbnail, |tile, image| {
                                     tile.child(gpui::img(image).size_full().object_fit(ObjectFit::Cover))
@@ -344,18 +353,21 @@ impl Render for InstanceScreenshotsSubpage {
                                 }),
                         )
                         .child(
-                            div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(entry.file_name.clone()),
+                            v_flex()
+                                .pt(SPACE_1)
+                                .px(SPACE_1)
+                                .gap(px(2.0))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(caption))
+                                .child(div().text_xs().text_color(muted.opacity(0.75)).truncate().child(subtitle)),
                         )
-                        .child(div().text_xs().text_color(muted).truncate().child(subtitle))
                         .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
                 });
-                let cell = Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent);
                 div()
                     .id("screenshots-scroll")
                     .tab_group()
                     .size_full()
                     .overflow_y_scrollbar()
-                    .child(ResponsiveGrid::new(cell).size_full().gap(SPACE_3).children(cards))
+                    .child(div().grid().grid_cols(GALLERY_COLUMNS).w_full().gap(SPACE_3).children(cards))
                     .into_any_element()
             },
         };
@@ -480,6 +492,13 @@ fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
 fn screenshot_warning(message: String, window: &mut Window, cx: &mut App) {
     let note: Notification = (NotificationType::Warning, SharedString::from(message)).into();
     window.push_notification(note.autohide(true), cx);
+}
+
+/// "Nov 10, 2026, 06:07" in local time.
+fn format_caption(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%b %-d, %Y, %H:%M").to_string())
+        .unwrap_or_else(|| "Unknown".to_owned())
 }
 
 fn format_timestamp(ms: i64) -> String {

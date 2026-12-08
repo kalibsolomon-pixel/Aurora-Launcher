@@ -1,14 +1,14 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::{ActiveTheme, AxisExt, StyledExt, ThemeStyled as _};
+use crate::{ActiveTheme, AxisExt, StyledExt, ThemeStyled as _, h_flex};
 pub use gpui_base::slider::{SliderEvent, SliderScale, SliderState, SliderValue};
 use gpui_base::{Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Spring, spring};
 
 use gpui::{
     App, Axis, Background, Corners, DefiniteLength, ElementId, Entity, EntityId, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder as _, px, relative,
 };
 
 /// Width of the translucent ring that grows outside a hovered thumb.
@@ -96,6 +96,7 @@ pub struct Slider {
     style: StyleRefinement,
     disabled: bool,
     reverse: bool,
+    track: Option<Vec<(Hsla, Hsla)>>,
 }
 
 impl Slider {
@@ -107,7 +108,15 @@ impl Slider {
             style: StyleRefinement::default(),
             disabled: false,
             reverse: false,
+            track: None,
         }
+    }
+
+    /// Paint the track as consecutive gradient segments (each from its first color to its second) instead of a
+    /// filled bar, for sliders that pick a color: a hue spectrum, a saturation or brightness ramp.
+    pub fn track_gradient(mut self, segments: Vec<(Hsla, Hsla)>) -> Self {
+        self.track = Some(segments);
+        self
     }
 
     /// As a horizontal slider.
@@ -203,6 +212,7 @@ impl RenderOnce for Slider {
         let start_ring = is_range.then(|| ThumbRing::new(entity_id, true, ring_color, window, cx));
         let end_ring = ThumbRing::new(entity_id, false, ring_color, window, cx);
 
+        let is_gradient = self.track.is_some();
         let thumb = |position: DefiniteLength, start: bool, ring: ThumbRing| {
             SliderThumb::new(&self.state)
                 .axis(axis)
@@ -211,18 +221,28 @@ impl RenderOnce for Slider {
                 .when(!self.disabled, |this| {
                     this.absolute()
                         .when(axis.is_horizontal(), |this| {
-                            this.top(px(-5.)).left(position).ml(-px(8.))
+                            if is_gradient {
+                                // Gradient tracks are borderless 12px containers (border lives on the inner fill),
+                                // so a 20px vertical rectangle at top(-4px) extends 4px equally past top and bottom
+                                // (5px/5px at 125%, 6px/6px at 150%, 8px/8px at 200%).
+                                this.top(px(-4.)).left(position).ml(-px(4.)).w(px(8.)).h(px(20.))
+                            } else {
+                                this.top(px(-5.)).left(position).ml(-px(8.)).size_4()
+                            }
                         })
                         .when(axis.is_vertical(), |this| {
-                            this.bottom(position).left(px(-5.)).mb(-px(8.))
+                            this.bottom(position).left(px(-5.)).mb(-px(8.)).size_4()
                         })
                         .flex()
                         .items_center()
                         .justify_center()
                         .flex_shrink_0()
                         .rounded_full_style(cx)
-                        .bg(bar_color.opacity(0.5))
-                        .size_4()
+                        .bg(if is_gradient {
+                            gpui::hsla(0., 0., 0., 0.55).into()
+                        } else {
+                            bar_color.opacity(0.5)
+                        })
                         .p(px(1.))
                         .on_hover({
                             let interaction = ring.interaction.clone();
@@ -292,12 +312,31 @@ impl RenderOnce for Slider {
                     .child(
                         SliderIndicator::new(&self.state)
                             .relative()
-                            .when(axis.is_horizontal(), |this| this.w_full().h_1p5())
+                            .when(axis.is_horizontal(), |this| {
+                                this.w_full().when_else(self.track.is_some(), |this| this.h(px(12.)), |this| this.h_1p5())
+                            })
                             .when(axis.is_vertical(), |this| this.h_full().w_1p5())
-                            .bg(bar_color.opacity(0.2))
-                            .active(|this| this.bg(bar_color.opacity(0.4)))
+                            .when(self.track.is_none(), |this| {
+                                this.bg(bar_color.opacity(0.2)).active(|this| this.bg(bar_color.opacity(0.4)))
+                            })
                             .corner_radii(radius)
-                            .child(
+                            .when_some(self.track.clone(), |this, segments| {
+                                this.child(
+                                    h_flex()
+                                        .absolute()
+                                        .size_full()
+                                        .border_1()
+                                        .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.16))
+                                        .children(segments.into_iter().map(|(from, to)| {
+                                            div().flex_1().h_full().bg(linear_gradient(
+                                                90.,
+                                                linear_color_stop(from, 0.),
+                                                linear_color_stop(to, 1.),
+                                            ))
+                                        })),
+                                )
+                            })
+                            .when(self.track.is_none(), |this| this.child(
                                 div()
                                     .absolute()
                                     .when(axis.is_horizontal(), |this| {
@@ -308,7 +347,7 @@ impl RenderOnce for Slider {
                                     })
                                     .bg(bar_color)
                                     .rounded_full_style(cx),
-                            )
+                            ))
                             .when_some(start_ring, |this, ring| {
                                 this.child(thumb(relative(percentage.start), true, ring))
                             })

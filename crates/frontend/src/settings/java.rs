@@ -16,6 +16,7 @@ use crate::{
 pub(super) fn create_page() -> SettingPage {
     SettingPage {
         title: t::settings::java,
+        symbol: "coffee",
         groups: vec![
             SettingGroup {
                 title: Some(t::settings::java::defaults),
@@ -48,12 +49,14 @@ pub(super) fn create_page() -> SettingPage {
                         title: t::settings::java::defaults::memory_min,
                         description: t::settings::java::defaults::memory_min_desc,
                         widget: create_memory_min_widget(),
+                        active_when: Some(|backend| backend.memory.as_ref().is_some_and(|memory| memory.enabled)),
                         ..Default::default()
                     },
                     SettingItem {
                         title: t::settings::java::defaults::memory_max,
                         description: t::settings::java::defaults::memory_max_desc,
                         widget: create_memory_max_widget(),
+                        active_when: Some(|backend| backend.memory.as_ref().is_some_and(|memory| memory.enabled)),
                         ..Default::default()
                     },
                     SettingItem {
@@ -84,6 +87,7 @@ pub(super) fn create_page() -> SettingPage {
                         title: t::settings::java::defaults::jvm_flags,
                         description: t::settings::java::defaults::jvm_flags_desc,
                         widget: create_jvm_flags_widget(),
+                        active_when: Some(|backend| backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled)),
                         ..Default::default()
                     },
                     SettingItem {
@@ -114,6 +118,7 @@ pub(super) fn create_page() -> SettingPage {
                         title: t::settings::java::defaults::jvm_binary,
                         description: t::settings::java::defaults::jvm_binary_desc,
                         widget: create_jvm_binary_widget(),
+                        active_when: Some(|backend| backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled)),
                         ..Default::default()
                     },
                 ].into(),
@@ -168,7 +173,7 @@ fn create_memory_min_widget() -> SettingItemWidget {
                 });
             }
         }
-        NumberInput::new(&state).w(px(200.0)).disabled(!memory.enabled).into_any_element()
+        NumberInput::new(&state).w(px(200.0)).suffix(t::common::size::mib()).disabled(!memory.enabled).into_any_element()
     }))
 }
 
@@ -216,7 +221,7 @@ fn create_memory_max_widget() -> SettingItemWidget {
                 });
             }
         }
-        NumberInput::new(&state).w(px(200.0)).disabled(!memory.enabled).into_any_element()
+        NumberInput::new(&state).w(px(200.0)).suffix(t::common::size::mib()).disabled(!memory.enabled).into_any_element()
     }))
 }
 
@@ -245,7 +250,7 @@ fn create_jvm_flags_widget() -> SettingItemWidget {
         let mut created = false;
         let state = window.use_keyed_state("default-jvm-flags", cx, |window, cx| {
             created = true;
-            let mut state = InputState::new(window, cx);
+            let mut state = InputState::new(window, cx).placeholder("-XX:+UseZGC -XX:+ZGenerational");
             state.set_value(jvm_flags.flags.to_string(), window, cx);
             state
         });

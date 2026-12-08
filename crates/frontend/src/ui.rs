@@ -62,7 +62,7 @@ pub enum PageType {
 }
 
 impl PageType {
-    pub fn title(&self, data: &DataEntities, cx: &App) -> SharedString {
+    pub fn title(&self, _data: &DataEntities, _cx: &App) -> SharedString {
         match self {
             PageType::Home => t::aurora::home().into(),
             PageType::Instances => t::instance::title().into(),
@@ -84,10 +84,8 @@ impl PageType {
             PageType::Import => t::import::label().into(),
             PageType::Syncing => t::instance::sync::label().into(),
             PageType::ModrinthProject { project_title, .. } => project_title.clone(),
-            PageType::InstancePage { name } => {
-                InstanceEntries::find_title_by_name(&data.instances, name, cx)
-                    .unwrap_or_else(|| name.clone())
-            },
+            // The instance's header shows its version and loader, so the title is just its name.
+            PageType::InstancePage { name } => name.clone(),
         }
     }
 }
@@ -276,6 +274,13 @@ impl LauncherUI {
         let mut pending_page = None;
 
         Self::offer_aurora2_import(&data.backend_handle, window, cx);
+        // For capturing screenshots: open Settings on a page at startup.
+        if let Some(page) = std::env::var("AURORA_OPEN_SETTINGS_PAGE").ok().and_then(|page| page.parse::<usize>().ok()) {
+            let data = data.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                crate::settings::open_settings_window_at(window, &data, Some(page), cx);
+            });
+        }
         cx.observe_window_appearance(window, |_, _, cx| {
             if InterfaceConfig::get(cx).theme_mode == crate::interface_config::AuroraThemeMode::Auto {
                 InterfaceConfig::apply_theme(cx, false);
@@ -534,8 +539,7 @@ impl Render for LauncherUI {
             let mut pages = v_flex().gap(SPACE_1);
             for (_, group_entries) in page_groups {
                 for (show, title, _, page) in *group_entries {
-                    // Instances live in their own section below.
-                    if !*show || *page == PageType::Instances {
+                    if !*show {
                         continue;
                     }
                     let page = page.clone();
@@ -561,14 +565,14 @@ impl Render for LauncherUI {
                 .pt(SPACE_4)
                 .pb(SPACE_2)
                 .gap(SPACE_2)
-                .text_xs()
+                .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
                 .child(div()
                     .id("instances-section")
                     .flex_1()
                     .cursor_pointer()
-                    .child(t::instance::title().to_uppercase())
+                    .child(t::aurora::sidebar_your_instances())
                     .on_click(cx.listener(|launcher, _, window, cx| {
                         launcher.switch_page(PageType::Instances, &[], window, cx);
                     })))
@@ -605,8 +609,8 @@ impl Render for LauncherUI {
                     .child(instance_icon(&instance, ICON_SIDEBAR, cx))
                     .child(v_flex()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
-                        .child(div().text_sm().text_color(muted).truncate().child(details)))
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
+                        .child(div().text_xs().text_color(muted).truncate().child(details)))
                     .on_click(cx.listener(move |launcher, _, window, cx| {
                         // The instance last opened is the one Home plays.
                         InterfaceConfig::get_mut(cx).home_instance = Some(name.clone());
@@ -749,7 +753,14 @@ impl Render for LauncherUI {
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
             .child(crate::aurora_ui::components::icon_frame(account_head.size_full(), crate::aurora_ui::tokens::ICON_SIDEBAR, cx))
-            .when(!iconized_sidebar, |this| this.child(div().min_w_0().flex_1().truncate().child(account_name)))
+            .when(!iconized_sidebar, |this| {
+                this.child(div().min_w_0().flex_1().truncate().child(account_name)).child(
+                    div()
+                        .flex_none()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(PandoraIcon::ChevronsUpDown),
+                )
+            })
             .on_click({
                 let data = self.data.clone();
                 move |_, window, cx| {
@@ -790,7 +801,7 @@ impl Render for LauncherUI {
                 this.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
-            .child(footer_symbol("bug_report", cx))
+            .child(footer_symbol("feedback", cx))
             .tooltip(move |window, cx| {
                 Tooltip::new(t::system::report_bug()).build(window, cx)
             })
@@ -865,6 +876,7 @@ impl Render for LauncherUI {
             .child(aurora_mark(cx))
             .when(!iconized_sidebar, |this| this.child(t::common::app_name()));
         let footer_buttons = h_flex()
+            .gap(crate::aurora_ui::tokens::SPACE_1)
             .when(iconized_sidebar, |this| this.flex_col())
             .child(settings_button)
             .child(bug_report_button)
@@ -967,7 +979,7 @@ fn nav_symbol(page: &PageType) -> &'static str {
         PageType::Curseforge { .. } => "construction",
         PageType::Skins => "checkroom",
         PageType::Import => "download",
-        PageType::Syncing => "sync",
+        PageType::Syncing => "autorenew",
     }
 }
 
@@ -992,15 +1004,16 @@ fn nav_icon(symbol: &'static str, selected: bool, cx: &App) -> AnyElement {
 }
 
 /// A Material Symbol for a footer button.
+/// A utility button's symbol beside the logo: small and muted, so the logo and the pages lead.
 fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
     div()
-        .size(crate::aurora_ui::tokens::NAV_ICON)
-        .child(symbols::icon(Some(symbol), cx.theme().sidebar_foreground))
+        .size(crate::aurora_ui::tokens::ICON_INLINE)
+        .child(symbols::icon(Some(symbol), cx.theme().muted_foreground))
         .into_any_element()
 }
 
 /// Aurora's teal-and-violet ribbon on a bevelled square tile.
-fn aurora_mark(cx: &App) -> AnyElement {
+pub(crate) fn aurora_mark(cx: &App) -> AnyElement {
     use crate::aurora_ui::{components, tokens::{ICON_SIDEBAR, SPACE_1}};
     let tile = components::raised_face(cx)
         .flex()

@@ -10,7 +10,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Colorize, Disableable, Selectable, Sizable,
+    ActiveTheme as _, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -135,11 +135,12 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
         .child(
             h_flex()
                 .gap(SPACE_2)
-                .items_center()
+                .items_baseline()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
-                .when_some(scope, |this, scope| this.child(div().text_sm().text_color(muted).child(scope)))
-                .child(div().flex_1())
-                .child(range_tabs),
+                .when_some(scope, |this, scope| {
+                    this.child(div().text_sm().text_color(muted).child("\u{b7}"))
+                        .child(div().text_sm().text_color(muted).child(scope))
+                }),
         )
         .child(
             div()
@@ -150,14 +151,37 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
         )
         .child(div().text_sm().text_color(muted).truncate().child(summary))
         .child(
+            // The range switch sits on the row it controls: the chart and its total, not the all-time figure above.
             h_flex()
                 .pt(SPACE_2)
                 .gap(SPACE_2)
+                .items_center()
                 .text_sm()
-                .child(div().flex_1().text_color(muted).child(range_label))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs))),
+                .child(div().text_color(muted).child(range_label))
+                .when(range_secs > 0, |row| {
+                    row.child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs)))
+                })
+                .child(div().flex_1())
+                .child(range_tabs),
         )
-        .child(chart)
+        // A range without play says so over the empty chart.
+        .child(div().relative().flex().flex_col().flex_1().child(chart).when(range_secs == 0, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(if range == PlaytimeRange::AllTime {
+                        SharedString::from(t::aurora::never_played())
+                    } else {
+                        t::aurora::no_play_in(&range_label.to_lowercase()).into()
+                    }),
+            )
+        }))
 }
 
 /// Several instances' playtime as one: totals and buckets are summed, the latest play wins.
@@ -191,13 +215,15 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
     let today = chrono::Utc::now().date_naive();
     let last = days.len() - 1;
 
+    // An empty chart has no scale to show, so its guide lines go too.
+    let has_play = days.iter().any(|secs| *secs > 0);
     let guide =
         |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = days.iter().enumerate().map(|(index, secs)| {
         let secs = *secs;
         let is_today = index == last;
         let date = today - chrono::Duration::days((last - index) as i64);
-        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(secs)).into();
+        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%b %-d"), format_playtime(secs)).into();
         let column = div()
             .id(("playtime-day", index))
             .flex_1()
@@ -234,7 +260,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .justify_center()
             .text_xs()
             .whitespace_nowrap()
-            .text_color(if is_today { foreground } else { muted })
+            .text_color(if is_today { foreground } else { foreground.opacity(0.85) })
             .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
             .child(short_duration(secs));
         column.child(
@@ -261,8 +287,8 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .text_xs()
             .text_center()
             .whitespace_nowrap()
-            .text_color(if is_today { foreground } else { muted })
-            .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
+            .text_color(if !has_play { muted.opacity(0.45) } else if is_today { foreground } else { muted })
+            .when(has_play && is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
             .child(name)
     });
 
@@ -280,8 +306,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
                 div()
                     .relative()
                     .size_full()
-                    .child(guide(relative(0.0)))
-                    .child(guide(relative(0.5)))
+                    .when(has_play, |chart| chart.child(guide(relative(0.0))).child(guide(relative(0.5))))
                     .child(h_flex().size_full().items_end().gap(SPACE_3).children(bars)),
             ),
         )
@@ -296,13 +321,15 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
     let today = chrono::Utc::now().date_naive();
     let last = days.len() - 1;
 
+    // An empty chart has no scale to show, so its guide lines go too.
+    let has_play = days.iter().any(|secs| *secs > 0);
     let guide =
         |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = days.iter().enumerate().map(|(index, secs)| {
         let secs = *secs;
         let is_today = index == last;
         let date = today - chrono::Duration::days((last - index) as i64);
-        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%Y-%m-%d"), format_playtime(secs)).into();
+        let tooltip: SharedString = format!("{} \u{b7} {}", date.format("%b %-d"), format_playtime(secs)).into();
         let column = div()
             .id(("playtime-30d", index))
             .flex_1()
@@ -370,8 +397,7 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
                 div()
                     .relative()
                     .size_full()
-                    .child(guide(relative(0.0)))
-                    .child(guide(relative(0.5)))
+                    .when(has_play, |chart| chart.child(guide(relative(0.0))).child(guide(relative(0.5))))
                     .child(h_flex().size_full().items_end().gap(px(3.0)).children(bars)),
             ),
         )
@@ -396,6 +422,8 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
         (year, month)
     };
 
+    // An empty chart has no scale to show, so its guide lines go too.
+    let has_play = months.iter().any(|secs| *secs > 0);
     let guide =
         |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
     let bars = months.iter().enumerate().map(|(index, secs)| {
@@ -467,8 +495,7 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
                 div()
                     .relative()
                     .size_full()
-                    .child(guide(relative(0.0)))
-                    .child(guide(relative(0.5)))
+                    .when(has_play, |chart| chart.child(guide(relative(0.0))).child(guide(relative(0.5))))
                     .child(h_flex().size_full().items_end().gap(SPACE_1).children(bars)),
             ),
         )
@@ -568,11 +595,6 @@ pub fn world_row(
         Some(png_icon) => png_render_cache::render(png_icon.clone(), cx),
         None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_world.png".into()))),
     };
-    let detail: SharedString = if show_instance {
-        format!("{} \u{b7} {}", target.name, format_last_played(world.last_played)).into()
-    } else {
-        world.subtitle.to_string().into()
-    };
     let (id, name, data) = (target.id, target.name.clone(), data.clone());
     let level = world.level_path.file_name().map(|name| name.to_owned()).unwrap_or_default();
     let mut actions: Vec<AnyElement> = Vec::new();
@@ -584,10 +606,10 @@ pub fn world_row(
         let backend_handle = data.backend_handle.clone();
         actions.push(
             Button::new(("world-backups", key))
-                .ghost()
                 .compact()
                 .small()
                 .icon(PandoraIcon::Archive)
+                .label(t::aurora::world_backups_short())
                 .tooltip(t::aurora::world_backups_button())
                 .on_click(move |_, window, cx| {
                     crate::modals::world_backups::open_world_backups_modal(
@@ -606,11 +628,27 @@ pub fn world_row(
         root::start_instance(id, name.clone(), Some(QuickPlayLaunch::Singleplayer(level.clone())), &data, window, cx);
     });
     actions.push(play.into_any_element());
-    let detail = div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(detail);
+    let detail = if show_instance {
+        h_flex()
+            .min_w_0()
+            .gap(SPACE_1)
+            .text_sm()
+            .child(div().truncate().text_color(cx.theme().foreground.opacity(0.85)).child(target.name.clone()))
+            .child(div().flex_none().text_color(cx.theme().muted_foreground).child("\u{b7}"))
+            .child(div().flex_none().text_color(cx.theme().muted_foreground).child(format_last_played(world.last_played)))
+            .into_any_element()
+    } else {
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .truncate()
+            .child(t::aurora::world_played(&format_last_played(world.last_played)))
+            .into_any_element()
+    };
     quick_row(
         icon,
         world.title.to_string().into(),
-        detail.into_any_element(),
+        detail,
         actions,
         cx,
     )
@@ -645,7 +683,8 @@ pub fn server_row(
     if show_instance {
         facts.push(div().truncate().child(target.name.clone()).into_any_element());
     }
-    if !InterfaceConfig::get(cx).hide_server_addresses {
+    let generic_name = server.name.trim().eq_ignore_ascii_case("Minecraft Server");
+    if !InterfaceConfig::get(cx).hide_server_addresses && !generic_name && *server.name != *server.ip {
         facts.push(div().truncate().child(SharedString::from(server.ip.to_string())).into_any_element());
     }
     if let Some(players) = server.status.as_ref().and_then(|status| status.players.as_ref()) {
@@ -653,19 +692,17 @@ pub fn server_row(
             h_flex()
                 .flex_none()
                 .gap(SPACE_1)
-                .child(div().size(SPACE_2).bg(theme.success))
+                .child(div().size(SPACE_2).bg(if players.online > 0 { theme.success } else { theme.muted_foreground }))
                 .child(t::aurora::online(&players.online.to_string()))
                 .into_any_element(),
         );
     }
     if let Some(ping) = server.ping.as_ref() {
         let millis = ping.as_millis();
-        let color = if millis < 25 {
+        let color = if millis < 80 {
             theme.success
-        } else if millis < 175 {
-            theme.warning.mix_oklab(theme.success, (millis - 25) as f32 / 150.0)
-        } else if millis < 575 {
-            theme.danger.mix_oklab(theme.warning, (millis - 175) as f32 / 400.0)
+        } else if millis < 160 {
+            theme.warning
         } else {
             theme.danger
         };
@@ -713,8 +750,14 @@ pub fn server_row(
         };
         let up = reorder.index.checked_sub(1);
         let down = (reorder.index + 1 < reorder.count).then_some(reorder.index + 1);
-        actions.push(arrow(Button::new(("server-up", key)).icon(PandoraIcon::ArrowUp), up).into_any_element());
-        actions.push(arrow(Button::new(("server-down", key)).icon(PandoraIcon::ArrowDown), down).into_any_element());
+        actions.push(
+            h_flex()
+                .gap(SPACE_HALF)
+                .mr(SPACE_1)
+                .child(arrow(Button::new(("server-up", key)).icon(PandoraIcon::ArrowUp), up))
+                .child(arrow(Button::new(("server-down", key)).icon(PandoraIcon::ArrowDown), down))
+                .into_any_element(),
+        );
     }
 
     let is_favourite = InterfaceConfig::get(cx).is_favourite_server(&server.ip);
@@ -752,7 +795,13 @@ pub fn server_row(
             .into_any_element(),
     );
 
-    quick_row(icon, server.name.to_string().into(), detail.into_any_element(), actions, cx).into_any_element()
+    let hide_address = InterfaceConfig::get(cx).hide_server_addresses;
+    let title: SharedString = if server.name.trim().eq_ignore_ascii_case("Minecraft Server") && !hide_address {
+        server.ip.to_string().into()
+    } else {
+        server.name.to_string().into()
+    };
+    quick_row(icon, title, detail.into_any_element(), actions, cx).into_any_element()
 }
 
 /// One Quick play row: a raised tile, darker than its card like the mockup's rows, with the icon, the name over a
@@ -780,14 +829,16 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
 }
 
 /// The theme-color Play or Join button of a Quick play row.
+/// A row's Play or Join: neutral, so the page's one solid accent stays the main Play button.
 fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
-    action_button(id, ActionKind::Primary, CONTROL_SM, cx)
+    action_button(id, ActionKind::Neutral, CONTROL_SM, cx)
         .text_sm()
         .child(PandoraIcon::PlayFilled)
         .child(label)
 }
 
-/// "Today", "Yesterday", "3 days ago" or the date, from a Unix time in milliseconds.
+/// "Today", "Yesterday", "3 days ago" or the date ("Nov 5", with the year when not this one),
+/// from a Unix time in milliseconds.
 pub fn format_last_played(unix_ms: i64) -> SharedString {
     let Some(played) = chrono::DateTime::from_timestamp_millis(unix_ms) else {
         return t::aurora::never_played().into();
@@ -797,7 +848,22 @@ pub fn format_last_played(unix_ms: i64) -> SharedString {
         ..=0 => t::aurora::today().into(),
         1 => t::aurora::yesterday().into(),
         2..=30 => t::aurora::days_ago(&days.to_string()).into(),
-        _ => played.format("%Y-%m-%d").to_string().into(),
+        _ => {
+            use chrono::Datelike;
+            let played = played.with_timezone(&chrono::Local);
+            let format = if played.year() == chrono::Local::now().year() { "%b %-d" } else { "%b %-d, %Y" };
+            played.format(format).to_string().into()
+        }
+    }
+}
+
+/// "20h 59m" or "40m": a total without seconds, for summaries.
+pub fn format_hours_minutes(total_secs: u64) -> SharedString {
+    let (hours, minutes) = (total_secs / 3600, (total_secs % 3600) / 60);
+    if hours > 0 {
+        format!("{hours}{} {minutes}{}", t::time::h(), t::time::m()).into()
+    } else {
+        format!("{}{}", minutes.max(1), t::time::m()).into()
     }
 }
 

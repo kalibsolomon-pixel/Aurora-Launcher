@@ -26,6 +26,7 @@ use crate::{
 
 pub struct InstanceLogsSubpage {
     instance: InstanceID,
+    logs_dir: Arc<Path>,
     crash_reports_dir: Arc<Path>,
     data: DataEntities,
     backend_handle: BackendHandle,
@@ -53,10 +54,12 @@ impl InstanceLogsSubpage {
     ) -> Self {
         let instance = instance.read(cx);
         let instance_id = instance.id;
+        let logs_dir: Arc<Path> = instance.dot_minecraft_folder.join("logs").into();
         let crash_reports_dir: Arc<Path> = instance.dot_minecraft_folder.join("crash-reports").into();
 
         let mut this = Self {
             instance: instance_id,
+            logs_dir,
             crash_reports_dir,
             data: data.clone(),
             backend_handle,
@@ -327,12 +330,24 @@ impl Render for InstanceLogsSubpage {
         let mut header = h_flex()
             .flex_wrap()
             .gap(SPACE_2)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::title()));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::title()))
+            // Actions sit on the right, as on the other tabs.
+            .child(div().flex_1());
 
         let mut content = components::well(cx).size_full().overflow_hidden();
 
         if self.no_available_logs {
-            content = content.child(h_flex().justify_center().size_full().text_lg().child(t::instance::logs::none()));
+            // An empty state that says when logs appear.
+            content = content.child(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(crate::aurora_ui::tokens::SPACE_2)
+                    .child(div().size(crate::aurora_ui::tokens::ICON_HERO).child(symbols::icon(Some("description"), cx.theme().muted_foreground)))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::instance::logs::none()))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::logs_empty_hint())),
+            );
         } else {
             if let Some(available_logs) = self.available_logs.as_ref() {
                 header = header.child(Select::new(available_logs).small().placeholder(t::instance::logs::select_file()));
@@ -352,15 +367,28 @@ impl Render for InstanceLogsSubpage {
         }
 
         header = header
+            .when(!self.no_available_logs, |header| {
+                header.child(
+                    Button::new("diagnose_crash")
+                        .label(t::aurora::crash_diagnose_button())
+                        .compact()
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let selected = this.last_selected_path.clone();
+                            this.diagnose_log(selected, true, window, cx);
+                        })),
+                )
+            })
             .child(
-                Button::new("diagnose_crash")
-                    .label(t::aurora::crash_diagnose_button())
+                Button::new("open_logs_folder")
+                    .icon(PandoraIcon::FolderOpen)
+                    .label(t::aurora::logs_open_logs_folder())
                     .compact()
                     .small()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let selected = this.last_selected_path.clone();
-                        this.diagnose_log(selected, true, window, cx);
-                    })),
+                    .on_click({
+                        let dir = self.logs_dir.clone();
+                        move |_, window, cx| crate::open_folder(&dir, window, cx)
+                    }),
             )
             .child(
                 Button::new("open_crash_folder")
@@ -375,7 +403,7 @@ impl Render for InstanceLogsSubpage {
             );
 
         if let Some(clean_old_logs_text) = self.clean_old_logs_text.clone() {
-            header = header.child(Button::new("cleanold").label(clean_old_logs_text).primary().compact().small().on_click({
+            header = header.child(Button::new("cleanold").label(clean_old_logs_text).compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
                 let instance = self.instance.clone();
                 cx.listener(move |this, _, window, cx| {

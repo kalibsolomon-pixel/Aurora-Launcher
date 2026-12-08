@@ -39,6 +39,8 @@ pub const SLIDER_FIELD_WIDTH: Rems = rems(16.25);
 pub const SKIN_TILE: Rems = rems(9.0);
 pub const SKIN_TEXTURE: Rems = rems(8.0);
 
+/// Icons inline with text, such as the Settings sidebar symbols.
+pub const ICON_INLINE: Rems = rems(1.25);
 /// Instance icon in the sidebar and world or server icon in a Quick play row.
 pub const ICON_ROW: Rems = rems(2.0);
 /// Content icon beside two lines of text (mods, resource packs, shaders).
@@ -53,7 +55,7 @@ pub const ICON_SIDEBAR: Rems = rems(2.25);
 /// A page's icon tile in the sidebar.
 pub const NAV_ICON: Rems = rems(1.75);
 /// The widest a page's content gets; wider windows centre it.
-pub const CONTENT_MAX: Rems = rems(72.0);
+pub const CONTENT_MAX: Rems = rems(84.0);
 
 /// Instance icon in a page header.
 pub const ICON_HERO: Rems = rems(3.5);

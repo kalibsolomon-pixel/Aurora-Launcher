@@ -1277,7 +1277,7 @@ sv = "${from: &str}-${to: &str}"
 ru = "${from: &str}-${to: &str}"
 fr = "${from: &str}-${to: &str}"
 [common.unset]
-en = "<unset>"
+en = "Not set"
 tr = "<ayarlanmamış>"
 pl = "<nieustawione>"
 de = "<ungesetzt>"
@@ -1334,7 +1334,7 @@ ru = "Свой значок"
 fr = "Icône personnalisée"
 it = "Icona personalizzata"
 [common.apply_changes]
-en = "Apply Changes"
+en = "Apply changes"
 tr = "Değişiklikleri Uygula"
 pl = "Zastosuj zmiany"
 de = "Änderungen übernehmen"
@@ -1462,7 +1462,7 @@ ru = "Неверный тип метаданных! Ошибка в коде л�
 fr = "Type de métadonnées incorrect ! Bug d'Aurora !"
 it = "Tipo di metadati errato! Bug di Aurora!"
 [system.game_output]
-en = "Minecraft Game Output"
+en = "Minecraft game output"
 tr = "Minecraft Oyun Çıktısı"
 pl = "Logi gry Minecraft"
 de = "Minecraft-Spielausgabe"
@@ -1488,7 +1488,7 @@ ru = "Присоединиться к серверу Discord"
 fr = "Rejoins le serveur Discord"
 it = "Entra nel server Discord"
 [system.update.available]
-en = "Update Available"
+en = "Update available"
 tr = "Güncelleme Mevcut"
 pl = "Dostępna aktualizacja"
 hu = "Elérhető egy frissítés"
@@ -1597,7 +1597,7 @@ ru = "Учётные записи"
 fr = "Comptes"
 it = "Accounts"
 [account.override_account]
-en = "Override Account"
+en = "Override account"
 tr = "Hesabı Geçersiz Kıl"
 pl = "Nadpisz konto"
 de = "Konto Überschreiben"
@@ -1607,7 +1607,7 @@ ru = "Учётная запись"
 fr = "Compte de remplacement"
 it = "Account di sostituzione"
 [account.none]
-en = "No Account"
+en = "No account"
 tr = "Hesap Yok"
 pl = "Brak konta"
 de = "Kein Konto"
@@ -1677,7 +1677,7 @@ ru = "Добавить"
 fr = "Ajouter"
 it = "Aggiungi"
 [account.add.offline]
-en = "Add Offline Account"
+en = "Add offline account"
 tr = "Çevrimdışı Hesap Ekle"
 pl = "Dodaj konto offline"
 de = "Offline-Konto hinzufügen"
@@ -1723,7 +1723,7 @@ ru = "Экземпляр"
 fr = "Instance"
 it = "Istanza"
 [instance.recent]
-en = "Recent Instances"
+en = "Recent instances"
 tr = "Son Profiller"
 pl = "Ostatnie instancje"
 de = "Letzte Instanzen"
@@ -1743,7 +1743,7 @@ ru = "Выберите экземпляр"
 fr = "Sélectionnez une instance"
 it = "Seleziona un'istanza"
 [instance.unnamed]
-en = "Unnamed Instance"
+en = "Unnamed instance"
 tr = "Adsız Profil"
 pl = "Instancja bez nazwy"
 de = "Unbekannte Instanz"
@@ -1763,7 +1763,7 @@ ru = "(несовместимых экземпляров: ${num: usize})"
 fr = "(${num: usize} instances étaient incompatibles)"
 it = "(${num: usize} istanze erano incompatibili)"
 [instance.new]
-en = "New Instance"
+en = "New instance"
 tr = "Yeni Profil"
 pl = "Nowa instancja"
 de = "Neue Instanz"
@@ -1821,13 +1821,13 @@ ru = "Серверы"
 fr = "Serveurs"
 it = "Server"
 [instance.live_game_output]
-en = "Live Game Output"
+en = "Live game output"
 hu = "Élő játék kimenet"
 tr = "Canlı Oyun Çıktısı"
 ru = "Логи в реальном времени"
 it = "Output del gioco in tempo reale"
 [instance.total_playtime]
-en = "Total Playtime"
+en = "Total playtime"
 tr = "Toplam Oynama Süresi"
 pl = "Całkowity czas gry"
 de = "Insgesamte Spielzeit"
@@ -1837,7 +1837,7 @@ ru = "Общее время игры"
 fr = "Temps de jeu total"
 it = "Tempo totale di gioco"
 [instance.current_session]
-en = "Current Session"
+en = "Current session"
 tr = "Mevcut Oturum"
 pl = "Bieżąca sesja"
 de = "Aktuelle Sitzung"
@@ -1966,7 +1966,7 @@ ru = "Остановить"
 fr = "Forcer l'arrêt"
 it = "Forza l'arresto"
 [instance.kill_instance]
-en = "Kill Instance"
+en = "Kill instance"
 tr = "Profili Sonlandır"
 pl = "Zakończ działanie instancji"
 de = "Instanz beenden"
@@ -1996,7 +1996,7 @@ ru = "Создать ярлык"
 fr = "Créer un raccourci"
 it = "Crea collegamento"
 [instance.folder]
-en = "Instance Folder (click to relocate)"
+en = "Instance folder (click to move it)"
 tr = "Profil Klasörü (değiştirmek için tıklayın)"
 pl = "Folder instancji (kliknij, aby przenieść)"
 de = "Instanz-Verzeichnis (klicke zum Verschieben)"
@@ -2015,7 +2015,7 @@ ru = "Открыть папку .minecraft"
 fr = "Ouvrir le dossier .minecraft"
 it = "Apri la cartella .minecraft"
 [instance.create]
-en = "Create Instance"
+en = "Create instance"
 tr = "Profil Oluştur"
 pl = "Utwórz instancję"
 de = "Instanz erstellen"
@@ -2065,7 +2065,7 @@ ru = "Загрузчик"
 fr = "Chargeur"
 it = "Loader"
 [instance.loader_version]
-en = "${loader: &str} Version"
+en = "${loader: &str} version"
 tr = "${loader: &str} Sürümü"
 pl = "Wersja ${loader: &str}"
 de = "${loader: &str} Version"
@@ -2075,7 +2075,7 @@ ru = "Версия ${loader: &str}"
 fr = "Version de ${loader: &str}"
 it = "Versione ${loader: &str}"
 [instance.game_version]
-en = "Game Version"
+en = "Game version"
 tr = "Oyun Sürümü"
 pl = "Wersja gry"
 de = "Spielversion"
@@ -2085,7 +2085,7 @@ ru = "Версия игры"
 fr = "Version du jeu"
 it = "Versione del gioco"
 [instance.mc_version]
-en = "Minecraft Version"
+en = "Minecraft version"
 tr = "Minecraft Sürümü"
 pl = "Wersja Minecraft"
 de = "Minecraft-Version"
@@ -2095,7 +2095,7 @@ ru = "Версия Minecraft"
 fr = "Version de Minecraft"
 it = "Versione di Minecraft"
 [instance.show_snapshots]
-en = "Show Snapshots"
+en = "Show snapshots"
 tr = "Snapshot'ları Göster"
 pl = "Pokaż snapshoty"
 de = "Vorabversionen anzeigen"
@@ -2105,7 +2105,7 @@ ru = "Показывать снапшоты"
 fr = "Afficher les snapshots"
 it = "Mostra snapshot"
 [instance.modloader]
-en = "Modloader"
+en = "Mod loader"
 tr = "Mod Yükleyici"
 pl = "Modloader"
 de = "Modloader"
@@ -2115,7 +2115,7 @@ ru = "Загрузчик модов"
 fr = "Chargeur de mods"
 it = "Modloader"
 [instance.select_icon]
-en = "Select Icon"
+en = "Select icon"
 tr = "Simge Seç"
 pl = "Wybierz ikonę"
 de = "Bild auswählen"
@@ -2162,7 +2162,7 @@ hu = "Duplikálás"
 ru = "Дублировать"
 it = "Duplica"
 [instance.duplicate.title]
-en = "Duplicate Instance"
+en = "Duplicate instance"
 tr = "Profili Çoğalt"
 de = "Instanz duplizieren"
 hu = "Példány duplikálása"
@@ -2200,7 +2200,7 @@ ru = "Экспортировать"
 fr = "Exporter"
 it = "Esporta"
 [instance.export.title]
-en = "Export Instance"
+en = "Export instance"
 tr = "Profili Dışa Aktar"
 pl = "Eksportuj instancję"
 de = "Instanz exportieren"
@@ -2240,7 +2240,7 @@ ru = "Формат"
 fr = "Format"
 it = "Format"
 [instance.export.format.zip]
-en = "Instance Zip"
+en = "Instance ZIP"
 tr = "Profil Zip'i"
 pl = "Archiwum Zip instancji"
 de = "Instanz-Zip"
@@ -2250,7 +2250,7 @@ ru = "ZIP-архив экземпляра"
 fr = "Archive ZIP de l'instance"
 it = "Archivio ZIP dell'istanza"
 [instance.export.format.modrinth]
-en = "Modrinth Pack (.mrpack)"
+en = "Modrinth pack (.mrpack)"
 tr = "Modrinth Paketi (.mrpack)"
 pl = "Paczka Modrinth (.mrpack)"
 de = "Modrinth Pack (.mrpack)"
@@ -2270,7 +2270,7 @@ ru = "Сборка CurseForge (.zip)"
 fr = "Pack CurseForge (.zip)"
 it = "Paccchetto CurseForge (.zip)"
 [instance.export.options]
-en = "Export Options"
+en = "Export options"
 tr = "Dışa Aktarma Seçenekleri"
 pl = "Opcje eksportu"
 de = "Exportoptionen"
@@ -2280,7 +2280,7 @@ ru = "Параметры экспорта"
 fr = "Options d'exportation"
 it = "Opzioni di esportazione"
 [instance.export.modrinth_options]
-en = "Modrinth Options"
+en = "Modrinth options"
 tr = "Modrinth Seçenekleri"
 pl = "Opcje Modrinth"
 de = "Modrinth-Optionen"
@@ -2447,7 +2447,7 @@ ru = "Рекомендуемая память"
 fr = "RAM recommandée"
 it = "RAM consigliata"
 [instance.versions_loading.game_versions]
-en = "Loading Minecraft Versions..."
+en = "Loading Minecraft versions..."
 tr = "Minecraft Sürümleri Yükleniyor..."
 pl = "Wczytywanie wersji Minecraft..."
 de = "Lade Minecraft-Versionen..."
@@ -2457,7 +2457,7 @@ ru = "Загрузка версий Minecraft..."
 fr = "Chargement des versions de Minecraft..."
 it = "Caricamento delle versioni di Minecraft..."
 [instance.versions_loading.reload]
-en = "Reload Versions"
+en = "Reload versions"
 tr = "Sürümleri Yeniden Yükle"
 pl = "Przeładuj wersje"
 de = "Versionen neu laden"
@@ -2487,7 +2487,7 @@ ru = "Ошибка загрузки версий Minecraft"
 fr = "Erreur lors du chargement des versions de Minecraft"
 it = "Errore durante il caricamento delle versioni di Minecraft"
 [instance.memory]
-en = "Set Memory"
+en = "Set memory"
 tr = "Belleği Ayarla"
 pl = "Ustaw pamięć"
 de = "Arbeitsspeicher einstellen"
@@ -2497,7 +2497,7 @@ ru = "Настроить память"
 fr = "Mémoire allouée"
 it = "Imposta la memoria"
 [instance.wrapper_command]
-en = "Add Wrapper Command"
+en = "Add wrapper command"
 tr = "Komut Ekle"
 pl = "Dodaj polecenie wrapper"
 de = "Füge Wrapper-Befehl hinzu"
@@ -2507,7 +2507,7 @@ ru = "Добавить команду-обёртку"
 fr = "Ajouter une commande de lancement"
 it = "Aggiungi comando wrapper"
 [instance.jvm_flags]
-en = "Add JVM Flags"
+en = "Add JVM flags"
 tr = "JVM Bayrakları Ekle"
 pl = "Dodaj flagi JVM"
 de = "JVM-Argumente hinzufügen"
@@ -2517,7 +2517,7 @@ ru = "Добавить флаги JVM"
 fr = "Ajouter des options JVM"
 it = "Aggiungi flag JVM"
 [instance.jvm_binary]
-en = "Override JVM Binary"
+en = "Use a custom Java executable"
 tr = "JVM Çalıştırılabilir Dosyasını Geçersiz Kıl"
 pl = "Nadpisz plik wykonywalny JVM"
 de = "JVM Binary überschreiben"
@@ -2527,7 +2527,7 @@ ru = "Переопределить исполняемый файл JVM"
 fr = "Remplacer le fichier binaire de la JVM"
 it = "Sovrascrivi il binario JVM"
 [instance.select_jvm_binary]
-en = "Select JVM Binary"
+en = "Select Java executable"
 tr = "JVM Çalıştırılabilir Dosyasını Seç"
 pl = "Wybierz plik wykonywalny JVM"
 de = "JVM Binary auswählen"
@@ -2537,7 +2537,7 @@ ru = "Выбрать исполняемый файл JVM"
 fr = "Sélectionner le fichier binaire JVM"
 it = "Seleziona il binario JVM"
 [instance.glfw_lib]
-en = "Use System GLFW"
+en = "Use system GLFW"
 tr = "Sistem GLFW'sini Kullan"
 pl = "Użyj systemowego GLFW"
 de = "System GLFW verwenden"
@@ -2547,7 +2547,7 @@ ru = "Использовать системный GLFW"
 fr = "Utiliser la bibliothèque GLFW du système"
 it = "Utilizza la libreria GLFW di sistema"
 [instance.select_glfw_lib]
-en = "Select GLFW Library"
+en = "Select GLFW library"
 tr = "GLFW Kitaplığı Seç"
 pl = "Wybierz bibliotekę GLFW"
 de = "GLFW Bibiliothek auswählen"
@@ -2557,7 +2557,7 @@ ru = "Выбрать библиотеку GLFW"
 fr = "Sélectionner la bibliothèque GLFW"
 it = "Seleziona la libreria GLFW"
 [instance.openal_lib]
-en = "Use System OpenAL"
+en = "Use system OpenAL"
 tr = "Sistem OpenAL'ını Kullan"
 pl = "Użyj systemowego OpenAL"
 de = "System OpenAL verwenden"
@@ -2567,7 +2567,7 @@ ru = "Использовать системный OpenAL"
 fr = "Utiliser la bibliothèque OpenAL du système"
 it = "Utilizza la libreria OpenAL di sistema"
 [instance.select_openal_lib]
-en = "Select OpenAL Library"
+en = "Select OpenAL library"
 tr = "OpenAL Kitaplığı Seç"
 pl = "Wybierz bibliotekę OpenAL"
 de = "OpenAL Bibiliothek auswählen"
@@ -2598,7 +2598,7 @@ ru = "Песочница"
 fr = "Isolation (Sandbox)"
 it = "Isolazione (Sandbox)"
 [instance.security.sandbox.tooltip]
-en = "Sandbox the instance, preventing access to files and systems it shouldn't have access to"
+en = "Restrict game access to files and systems outside this instance"
 tr = "Profili korumalı alanda çalıştırarak erişmemesi gereken dosya ve sistemlere erişmesini engelle"
 pl = "Uruchom instancję w piaskownicy, zapobiegając dostępowi do plików i systemów, do których nie powinna mieć dostępu"
 de = "Sandboxe die Instanz, um den unbefugten Zugriff auf irrelevante Dateien und Systeme zu verhindern"
@@ -2617,7 +2617,7 @@ fr = "Impossible de lancer le mode sandbox : les commandes bwrap et xdg-dbus-pro
 it = "Impossibile isolare: mancano i comandi bwrap e xdg-dbus-proxy"
 
 [instance.update_channel.label]
-en = "Update Channel"
+en = "Update channel"
 hu = "Frissítési csatorna"
 ru = "Канал обновления"
 tr = "Güncelleme Kanalı"
@@ -2638,7 +2638,7 @@ ru = "Альфа"
 tr = "Alfa"
 
 [instance.linux.label]
-en = "Linux Performance"
+en = "Linux performance"
 tr = "Linux Performansı"
 pl = "Wydajność w systemie Linux"
 de = "Linux Performance"
@@ -2668,7 +2668,7 @@ ru = "Использовать GameMode"
 fr = "Utiliser GameMode"
 it = "Utilizza GameMode"
 [instance.linux.use_discrete_gpu]
-en = "Use Discrete GPU"
+en = "Use discrete GPU"
 tr = "Ayrık GPU Kullan"
 pl = "Użyj dedykowanej karty graficznej"
 de = "Diskrete GPU verwenden"
@@ -2689,7 +2689,7 @@ fr = "Désactiver les optimisations GL par threads"
 it = "Disabilita le ottimizzazioni GL multi-thread"
 
 [instance.delete_dialog.title]
-en = "Delete Instance: ${name: &str}"
+en = "Delete instance: ${name: &str}"
 tr = "Profili Sil: ${name: &str}"
 pl = "Usuń instancję: ${name: &str}"
 de = "Lösche Instanz: ${name: &str}"
@@ -2750,7 +2750,7 @@ ru = "Логи"
 fr = "Journaux"
 it = "Logs"
 [instance.logs.none]
-en = "No available logs"
+en = "No logs yet"
 tr = "Kullanılabilir günlük yok"
 pl = "Brak dostępnych logów"
 de = "Keine verfügbaren Logdateien"
@@ -2881,7 +2881,7 @@ ru = "Сборки модов"
 fr = "Modpacks"
 it = "Modpacks"
 [instance.content.resourcepacks]
-en = "Resourcepacks"
+en = "Resource packs"
 tr = "Kaynak Paketleri"
 pl = "Paczki zasobów"
 de = "Ressourcenpakete"
@@ -2911,7 +2911,7 @@ ru = "Имя файла: "
 fr = "Nom du fichier : "
 it = "Nome del file : "
 [instance.content.version.mod]
-en = "Mod Version"
+en = "Mod version"
 tr = "Mod Sürümü"
 pl = "Wersja moda"
 de = "Mod-Version"
@@ -2921,7 +2921,7 @@ ru = "Версия мода"
 fr = "Version du mod"
 it = "Versione della mod"
 [instance.content.version.modpack]
-en = "Modpack Version"
+en = "Modpack version"
 tr = "Mod Paketi Sürümü"
 pl = "Wersja paczki modów"
 de = "Modpaket-Version"
@@ -2930,7 +2930,7 @@ sv = "Modpacks-Version"
 ru = "Версия сборки"
 fr = "Version du modpack"
 [instance.content.version.resourcepack]
-en = "Pack Version"
+en = "Pack version"
 tr = "Paket Sürümü"
 pl = "Wersja paczki"
 de = "Paketversion"
@@ -2940,7 +2940,7 @@ ru = "Версия ресурспака"
 fr = "Version du pack"
 it = "Versione del pacchetto"
 [instance.content.version.shader]
-en = "Shader Version"
+en = "Shader version"
 tr = "Shader Sürümü"
 pl = "Wersja shaderów"
 de = "Shaderversion"
@@ -2950,7 +2950,7 @@ ru = "Версия шейдеров"
 fr = "Version du shader"
 it = "Versione della shader"
 [instance.content.version.file]
-en = "File Version"
+en = "File version"
 tr = "Dosya Sürümü"
 pl = "Wersja pliku"
 de = "Dateiversion"
@@ -3019,7 +3019,7 @@ ru = "Без имени"
 fr = "Sans titre"
 it = "Senza nome"
 [instance.content.open_page]
-en = "Open Page"
+en = "Open page"
 tr = "Sayfayı Aç"
 pl = "Otwórz stronę"
 de = "Öffne Seite"
@@ -3039,7 +3039,7 @@ ru = "от ${name: &str}"
 fr = "par ${name: &str}"
 it = "di ${name: &str}"
 [instance.content.no_description]
-en = "No Description"
+en = "No description"
 tr = "Açıklama Yok"
 pl = "Brak opisu"
 de = "Keine Beschreibung"
@@ -3140,7 +3140,7 @@ fr = "Trier par"
 it = "Ordina per"
 [instance.content.downloads.b]
 # Billion
-en = "${num: f64}B Downloads"
+en = "${num: f64}B downloads"
 tr = "${num: f64} Mr İndirme"
 pl = "${num: f64} mld pobrań"
 de = "${num: f64}Mrd. Downloads"
@@ -3151,7 +3151,7 @@ fr = "${num: f64} Md téléchargements"
 it = "${num: f64}Mld Download"
 [instance.content.downloads.m]
 # Million
-en = "${num: f64}M Downloads"
+en = "${num: f64}M downloads"
 tr = "${num: f64} Mn İndirme"
 pl = "${num: f64} mln pobrań"
 de = "${num: f64}Mil. Downloads"
@@ -3162,7 +3162,7 @@ fr = "${num: f64} millions de téléchargements"
 it = "${num: f64}M Download"
 [instance.content.downloads.k]
 # Thousand
-en = "${num: f64}K Downloads"
+en = "${num: f64}K downloads"
 tr = "${num: f64} B İndirme"
 pl = "${num: f64} tyś. pobrań"
 de = "${num: f64}Tsd. Downloads"
@@ -3172,7 +3172,7 @@ ru = "${num: f64} тыс. загрузок"
 fr = "${num: f64} k téléchargements"
 it = "${num: f64}K Download"
 [instance.content.downloads.n]
-en = "${num: u64} Downloads"
+en = "${num: u64} downloads"
 tr = "${num: u64} İndirme"
 pl = "${num: u64} pobrań"
 de = "${num: u64} Downloads"
@@ -3272,7 +3272,7 @@ ru = "Переустановить"
 fr = "Réinstaller"
 it = "Reinstalla"
 [instance.content.install.latest]
-en = "Install Latest"
+en = "Install latest"
 tr = "En Son Sürümü Yükle"
 pl = "Zainstaluj najnowszą"
 de = "Installiere neueste Version"
@@ -3715,7 +3715,7 @@ tr = "Uyumlu sürüm bulunamadı"
 hu = "Nem található kompatibilis verzió"
 ru = "Совместимые версии не найдены"
 [instance.content.change_version.installed_manually]
-en = "Installed manually - cannot automatically update"
+en = "Added from a file, so there are no other versions to switch to"
 tr = "Elle yüklendi - otomatik güncellenemez"
 pl = "Zainstalowano ręcznie - brak możliwości automatycznej aktualizacji"
 de = "Manuell installiert – kann nicht automatisch aktualisiert werden"
@@ -3774,7 +3774,7 @@ tr = "${version: &str} sürümüne geri dön"
 hu = "Verzió váltása erre: ${version: &str}"
 ru = "Откатить до ${version: &str}"
 [instance.content.unzip.tooltip]
-en = "Unzip Modpack"
+en = "Unzip modpack"
 hu = "Modcsomag kicsomagolása"
 tr = "Mod Paketini Ayıkla"
 ru = "Распаковать сборку"
@@ -3814,7 +3814,7 @@ ru = "Название"
 fr = "Nom"
 it = "Nome"
 [instance.content.sort_key.mod_id]
-en = "Mod Id"
+en = "Mod ID"
 tr = "Mod Kimliği"
 pl = "ID moda"
 de = "Mod-ID"
@@ -3832,7 +3832,7 @@ ru = "Имя файла"
 fr = "Nom de fichier"
 it = "Nome del file"
 [instance.content.sort_key.modified_time]
-en = "Modified Time"
+en = "Modified time"
 tr = "Değiştirilme Zamanı"
 pl = "Czas modyfikacji"
 de = "Änderungszeitpunkt"
@@ -4119,7 +4119,7 @@ ru = "Синхронизировать папку"
 fr = "Synchroniser le dossier"
 it = "Sincronizza la cartella"
 [instance.sync.disable_syncing]
-en = "Disable Instance File Syncing"
+en = "Don't sync this instance's files"
 tr = "Profil Dosyası Eşitlemesini Devre Dışı Bırak"
 pl = "Wyłącz synchronizację plików instancji"
 de = "Deaktiviere Instanzdatensynchronisierung"
@@ -4373,14 +4373,14 @@ tr = "Oyunun canlı günlük çıktısının nerede gösterileceği"
 ru = "Где показывать логи игры в реальном времени"
 hu = "Hol jelenjen meg a játék élő kimenete"
 [settings.general.general.live_game_output_display.tab_on_instance_page]
-en = "Tab on Instance Page"
+en = "Tab on instance page"
 tr = "Profil Sayfasında Sekme"
 de = "Tab auf der Instanzseite"
 hu = "Fül a példány oldalon"
 ru = "На вкладке экземпляра"
 it = "Scheda sulla pagina dell'istanza"
 [settings.general.general.live_game_output_display.separate_window]
-en = "Separate Window"
+en = "Separate window"
 tr = "Ayrı Pencere"
 de = "Separates Fenster"
 hu = "Külön ablak"
@@ -4415,7 +4415,7 @@ ru = "Скрывать имена пользователей"
 fr = "Masquer les noms d'utilisateur"
 it = "Nascondi i nomi utente"
 [settings.general.privacy.hide_usernames_desc]
-en = "Hide usernames in the launcher"
+en = "Show a placeholder instead of account names, for streams and screenshots"
 tr = "Başlatıcıdaki kullanıcı adlarını gizle"
 ru = "Скрывать имена пользователей в лаунчере"
 hu = "Felhasználónevek elrejtése az indítóban"
@@ -4430,7 +4430,7 @@ ru = "Скрывать скины"
 fr = "Masquer les skins"
 it = "Nascondi le skin"
 [settings.general.privacy.hide_skins_desc]
-en = "Hide skins in the launcher"
+en = "Hide account skins and the Skins page"
 tr = "Başlatıcıdaki dış görünüşleri gizle"
 ru = "Скрывать скины в лаунчере"
 hu = "Kinézetek elrejtése az indítóban"
@@ -4445,7 +4445,7 @@ ru = "Скрывать адреса серверов"
 fr = "Masquer les adresses des serveurs"
 it = "Nascondi gli indirizzi dei server"
 [settings.general.privacy.hide_server_addresses_desc]
-en = "Hide server addresses in the launcher"
+en = "Show server names only, never their addresses"
 tr = "Başlatıcıdaki sunucu adreslerini gizle"
 ru = "Скрывать адреса серверов в лаунчере"
 hu = "Szerver IP-címek elrejtése az indítóban"
@@ -4569,37 +4569,37 @@ en = "Show the quickplay page in the sidebar"
 [settings.java]
 en = "Java"
 [settings.java.defaults]
-en = "Launch Defaults"
+en = "Launch defaults"
 [settings.java.defaults.enable_memory]
-en = "Default Memory"
+en = "Default memory"
 [settings.java.defaults.enable_memory_desc]
 en = "Default memory limits for instances"
 [settings.java.defaults.memory_min]
-en = "Minimum Memory"
+en = "Minimum memory"
 [settings.java.defaults.memory_min_desc]
 en = "Default minimum memory in MiB"
 [settings.java.defaults.memory_max]
-en = "Maximum Memory"
+en = "Maximum memory"
 [settings.java.defaults.memory_max_desc]
 en = "Default maximum memory in MiB"
 [settings.java.defaults.enable_jvm_flags]
-en = "Default JVM Flags"
+en = "Default JVM flags"
 [settings.java.defaults.enable_jvm_flags_desc]
 en = "Apply default JVM flags to instances"
 [settings.java.defaults.jvm_flags]
-en = "JVM Flags"
+en = "JVM flags"
 [settings.java.defaults.jvm_flags_desc]
 en = "Default JVM flags to apply to every instance"
 [settings.java.defaults.enable_jvm_binary]
-en = "Default JVM Binary"
+en = "Default Java executable"
 [settings.java.defaults.enable_jvm_binary_desc]
 en = "Default JVM binary for instances"
 [settings.java.defaults.jvm_binary]
-en = "JVM Binary"
+en = "Java executable"
 [settings.java.defaults.jvm_binary_desc]
 en = "Path to the default Java executable"
 [settings.java.defaults.select_jvm_binary]
-en = "Select JVM Binary"
+en = "Select Java executable"
 
 [settings.network]
 en = "Network"
@@ -4612,12 +4612,12 @@ ru = "Сеть"
 fr = "Réseau"
 it = "Rete"
 [settings.network.launcher_proxy]
-en = "Launcher Proxy"
+en = "Launcher proxy"
 tr = "Başlatıcı Vekil Sunucusu"
 ru = "Прокси для лаунчера"
 hu = "Indító proxy"
 [settings.network.launcher_proxy.enable_proxy]
-en = "Enable Proxy"
+en = "Enable proxy"
 tr = "Vekil Sunucuyu Etkinleştir"
 pl = "Włącz proxy"
 de = "Aktiviere Proxy"
@@ -4627,7 +4627,7 @@ ru = "Включить прокси"
 fr = "Activer le proxy"
 it = "Attiva il proxy"
 [settings.network.launcher_proxy.enable_proxy_desc]
-en = "Whether to enable proxying (note: only applies to the launcher's network requests, not the game)"
+en = "Routes the launcher's own downloads through a proxy. The game isn't affected."
 tr = "Vekil sunucu kullanımını etkinleştir (yalnızca başlatıcının ağ istekleri için geçerlidir, oyunu etkilemez)"
 ru = "Включить использование прокси (примечание: применяется только к лаунчеру, а не к самой игре)"
 hu = "Használjon e proxyt (megjegyzés: csak az indító hálózati kéréseire hat, nem a játékra)"
@@ -4657,7 +4657,7 @@ ru = "Адрес"
 fr = "Hôte"
 it = "Host"
 [settings.network.launcher_proxy.host_desc]
-en = "Proxy host (e.g. proxy.exaple.com)"
+en = "Proxy host, for example proxy.example.com"
 tr = "Vekil sunucu adresi (ör. proxy.example.com)"
 ru = "Адрес прокси (например, proxy.example.com)"
 hu = "Proxy kiszolgáló (pl.: proxy.példa.com)"
@@ -4672,12 +4672,12 @@ ru = "Порт"
 fr = "Port"
 it = "Port"
 [settings.network.launcher_proxy.port_desc]
-en = "Proxy port (e.g. 8080)"
+en = "Proxy port, for example 8080"
 tr = "Vekil sunucu bağlantı noktası (ör. 8080)"
 ru = "Порт прокси (например, 8080)"
 hu = "Proxy port (pl.: 8080)"
 [settings.network.launcher_proxy.use_auth]
-en = "Use Authentication"
+en = "Use authentication"
 tr = "Kimlik Doğrulama Kullan"
 pl = "Używaj uwierzytelniania"
 de = "Nutze Authentifizierung"
@@ -4687,7 +4687,7 @@ ru = "Использовать аутентификацию"
 fr = "Utiliser l'authentification"
 it = "Usa l'autentificazione"
 [settings.network.launcher_proxy.use_auth_desc]
-en = "Whether to use username/password authentication for the proxy"
+en = "Sign in to the proxy with a username and password"
 tr = "Vekil sunucu için kullanıcı adı ve parola ile kimlik doğrulamayı kullan"
 ru = "Аутентификация по имени пользователя и паролю для прокси"
 hu = "Használjon e felhasználónév/jelszó hitelesítést a proxyhoz"
@@ -4702,7 +4702,7 @@ ru = "Имя пользователя"
 fr = "Nom d'utilisateur"
 it = "Nome utente"
 [settings.network.launcher_proxy.username_desc]
-en = "Proxy username (when authentication enabled)"
+en = "Used when authentication is on"
 tr = "Vekil sunucu kullanıcı adı (kimlik doğrulama etkin olduğunda)"
 ru = "Имя пользователя прокси (при включённой аутентификации)"
 hu = "Proxy felhasználónév (ha bevan kapcsolva a hitelesítés)"
@@ -4717,12 +4717,12 @@ ru = "Пароль"
 fr = "Mot de passe"
 it = "Password"
 [settings.network.launcher_proxy.password_desc]
-en = "Proxy password (when authentication enabled)"
+en = "Used when authentication is on"
 tr = "Vekil sunucu parolası (kimlik doğrulama etkin olduğunda)"
 ru = "Пароль прокси (при включённой аутентификации)"
 hu = "Proxy jelszó (ha bevan kapcsolva a hitelesítés)"
 [settings.network.launcher_proxy.password_hidden]
-en = "(hidden)"
+en = "Type a new password"
 ru = "(скрыт)"
 
 [skins.title]
@@ -4852,7 +4852,7 @@ ru = "Добавить из файла"
 fr = "Ajouter à partir d'un fichier"
 it = "Aggiungi da file"
 [skins.select_skin]
-en = "Select Skin"
+en = "Select skin"
 tr = "Dış Görünüş Seç"
 pl = "Wybierz skin"
 de = "Wähle einen Skin aus"
@@ -4882,7 +4882,7 @@ ru = "Скопировать скин"
 fr = "Copier"
 it = "Copia"
 [skins.add_from_url]
-en = "Add from url"
+en = "Add from URL"
 tr = "URL'den ekle"
 pl = "Dodaj z adresu URL"
 de = "Von URL hinzufügen"
@@ -4987,7 +4987,7 @@ ru = "Импорт из ${launcher: &str}"
 fr = "Importer depuis ${launcher: &str}"
 it = "Importa da ${launcher: &str}"
 [import.from.modrinth]
-en = "Import Modrinth Pack (.mrpack)"
+en = "Import Modrinth pack (.mrpack)"
 tr = "Modrinth Paketini İçe Aktar (.mrpack)"
 pl = "Importuj paczkę Modrinth (.mrpack)"
 de = "Modrinth Pack (.mrpack) importieren"
@@ -4996,7 +4996,7 @@ ru = "Импорт сборки Modrinth (.mrpack)"
 fr = "Importer un pack Modrinth (.mrpack)"
 it = "Importa pacchetto Modrinth (.mrpack)"
 [import.from.modrinth.select]
-en = "Select Modrinth Pack"
+en = "Select Modrinth pack"
 tr = "Modrinth Paketi Seç"
 pl = "Wybierz paczkę Modrinth"
 de = "Wähle Modrinth-Pack aus"
@@ -5005,7 +5005,7 @@ ru = "Выбрать сборку Modrinth"
 fr = "Sélectionner le pack Modrinth"
 it = "Seleziona pacchetto Modrinth"
 [import.from.label]
-en = "Import From ${launcher: &str}"
+en = "Import from ${launcher: &str}"
 tr = "${launcher: &str} Uygulamasından İçe Aktar"
 pl = "Importuj z ${launcher: &str}"
 de = "Aus ${launcher: &str} importieren"
@@ -5023,7 +5023,7 @@ ru = "Выберите папку лаунчера"
 fr = "Sélectionner le dossier du lanceur"
 it = "Seleziona la cartella del launcher"
 [import.select_folder.label]
-en = "Select Folder"
+en = "Select folder"
 tr = "Klasör Seç"
 de = "Verzeichnis auswählen"
 pl = "Wybierz folder"
@@ -5059,7 +5059,7 @@ ru = "Загрузка данных лаунчера..."
 fr = "Chargement des données du lanceur..."
 it = "Caricamento dei dati del launcher..."
 [import.import_accounts]
-en = "Import Accounts"
+en = "Import accounts"
 tr = "Hesapları İçe Aktar"
 pl = "Importuj konta"
 de = "Accounts importieren"
@@ -5068,7 +5068,7 @@ ru = "Импортировать учётные записи"
 fr = "Importer des comptes"
 it = "Importa account"
 [import.import_instances]
-en = "Import Instances"
+en = "Import instances"
 tr = "Profilleri İçe Aktar"
 pl = "Importuj instancje"
 de = "Instanzen importieren"
@@ -5164,7 +5164,7 @@ en = "Aurora Launcher 2.x was found. Choose what to import; your 2.x data is lef
 [aurora.overview]
 en = "Overview"
 [aurora.play]
-en = "PLAY"
+en = "Play"
 [aurora.playtime]
 en = "Playtime"
 [aurora.last_played]
@@ -5200,7 +5200,7 @@ en = "Auto"
 [aurora.advanced]
 en = "Advanced"
 [aurora.advanced_desc]
-en = "Base theme, fonts, sidebar and window behaviour"
+en = "Base theme, fonts, sidebar and window behavior"
 [aurora.show_advanced]
 en = "Show"
 [aurora.hide_advanced]
@@ -5310,7 +5310,7 @@ en = "New group"
 [aurora.sync_title]
 en = "Sync groups"
 [aurora.sync_intro]
-en = "Instances in a group share the folders and files you switch on. Shared folders stay in one place, so a world or a screenshot shows up in every instance of the group; shared files are copied from whichever instance changed them last when an instance starts. Turning a folder on merges what each instance already had, keeping both copies when names clash, and an instance that stops sharing keeps its own copy."
+en = "Instances in a group share the folders and files you switch on: a world or a screenshot shows up in every instance of the group. Switching a folder on merges what each instance had; an instance that leaves keeps its own copy."
 [aurora.sync_new_join_chip]
 en = "New instances join"
 [aurora.sync_rename]
@@ -5318,7 +5318,7 @@ en = "Rename group"
 [aurora.sync_delete]
 en = "Delete group (members keep a copy of what it shared)"
 [aurora.sync_new_join]
-en = "New instances join"
+en = "Add new instances automatically"
 [aurora.sync_done]
 en = "Done"
 [aurora.sync_edit_members]
@@ -5342,7 +5342,7 @@ en = "Switch on what this group shares."
 [aurora.sync_waiting]
 en = "${count: &str} waiting: ${names: &str} (linked when next closed or started)"
 [aurora.sync_file_status]
-en = "Kept in step across ${total: &str}"
+en = "Shared by ${total: &str}"
 [aurora.sync_folder_status]
 en = "Shared by ${count: &str} of ${total: &str}"
 [aurora.sync_outside]
@@ -5462,9 +5462,9 @@ en = "Open config folder"
 [aurora.crash_open_logs]
 en = "View logs"
 [aurora.bisect_title]
-en = "Mod Bisect"
+en = "Mod bisect"
 [aurora.bisect_start]
-en = "Mod Bisect"
+en = "Mod bisect"
 [aurora.bisect_step]
 en = "Step ${step: &str} of ~${total: &str}"
 [aurora.bisect_remaining]
@@ -5590,7 +5590,7 @@ en = "Favourite server"
 [aurora.server_favourite_remove]
 en = "Remove from favourites"
 [aurora.servers_favourites_only]
-en = "Favourites"
+en = "Favorites"
 [aurora.instances_search_placeholder]
 en = "Search instances or tags..."
 [aurora.instances_filter_all]
@@ -5638,7 +5638,7 @@ en = "Warn+"
 [aurora.logs_severity_error]
 en = "Error+"
 [aurora.skins_favourites_only]
-en = "Favourites"
+en = "Favorites"
 [aurora.skins_favourite_add]
 en = "Favourite skin"
 [aurora.skins_favourite_remove]
@@ -5652,7 +5652,7 @@ en = "Front"
 [aurora.skins_view_back]
 en = "Back"
 [aurora.skins_view_reset]
-en = "Reset"
+en = "Reset view"
 [aurora.skins_view_spin]
 en = "Spin"
 [aurora.skins_view_walk]
@@ -5666,7 +5666,7 @@ en = "Brightness"
 [aurora.launcher_updates]
 en = "Launcher updates"
 [aurora.launcher_updates_desc]
-en = "Check GitHub for a newer Aurora Launcher release."
+en = "Check GitHub for a newer Aurora Launcher release"
 [aurora.check_for_updates]
 en = "Check for updates"
 [aurora.checking_for_updates]
@@ -5676,7 +5676,7 @@ en = "Aurora Launcher is up to date."
 [aurora.launcher_shortcuts]
 en = "Launcher shortcuts"
 [aurora.launcher_shortcuts_desc]
-en = "Create a desktop or Start Menu shortcut to Aurora Launcher."
+en = "Create a desktop or Start Menu shortcut to Aurora Launcher"
 [aurora.shortcut_desktop]
 en = "Desktop shortcut"
 [aurora.shortcut_start_menu]
@@ -5704,11 +5704,11 @@ en = "Aurora JAR cache"
 [aurora.storage_temp]
 en = "Temporary files"
 [aurora.storage_clean_temp]
-en = "Clean temp"
+en = "Clear"
 [aurora.storage_clear_metadata]
-en = "Clear metadata"
+en = "Clear"
 [aurora.storage_prune_aurora]
-en = "Prune Aurora cache"
+en = "Clear unused"
 [aurora.storage_remove_runtime]
 en = "Remove"
 [aurora.storage_no_runtimes]
@@ -5804,3 +5804,165 @@ en = "Zoom out"
 
 [aurora.account_remove]
 en = "Remove account"
+[aurora.import_heading]
+en = "Bring in your instances"
+[aurora.import_help]
+en = "Choose where they live now. Aurora copies them and never changes the other launcher's files."
+[aurora.import_detail_aurora2]
+en = "Instances, icons and playtime"
+[aurora.import_detail_prism]
+en = "Instances, worlds and mods"
+[aurora.import_detail_multimc]
+en = "Instances, worlds and mods"
+[aurora.import_detail_app]
+en = "Profiles from its app folder"
+[aurora.import_modpack]
+en = "Modpack file"
+[aurora.import_modpack_detail]
+en = "A Modrinth .mrpack becomes a new instance"
+[aurora.world_played]
+en = "Played ${when: &str}"
+[modrinth.filters.loader]
+en = "Loader"
+[modrinth.filters.refine]
+en = "Refine"
+[aurora.settings_column_instance]
+en = "Instance"
+[aurora.settings_column_game]
+en = "Game"
+[aurora.settings_column_manage]
+en = "Manage"
+[aurora.delete_file]
+en = "Delete"
+[aurora.instances_heading]
+en = "Recently played"
+[aurora.instance_count]
+en = "${count: &str} in total"
+[aurora.show_all_instances]
+en = "Show all"
+[aurora.instance_played]
+en = "${time: &str} played"
+[aurora.no_play_in]
+en = "No play in the ${range: &str}"
+[aurora.logs_empty_hint]
+en = "No recent log files found. Logs and crash reports appear here after a session."
+[aurora.colors]
+en = "Colors"
+[aurora.advanced_options]
+en = "Show advanced options"
+[aurora.sync_this_instance]
+en = "Sync this instance's files"
+[aurora.settings_launcher_group]
+en = "Launcher"
+[aurora.worlds_and_servers]
+en = "Worlds & servers"
+[aurora.sync_collapse]
+en = "Collapse"
+[aurora.sync_expand]
+en = "Expand"
+[aurora.sync_shares]
+en = "Shares ${items: &str}"
+[aurora.sync_shares_nothing]
+en = "Shares nothing yet"
+[aurora.sync_member_count]
+en = "${count: &str} members"
+[aurora.skins_discard]
+en = "Discard"
+[aurora.bisect_tooltip]
+en = "Find the mod causing a crash by turning mods off in halves"
+[aurora.settings_dev_build]
+en = "Development build"
+[aurora.memory_minimum]
+en = "Minimum"
+[aurora.memory_maximum]
+en = "Maximum"
+[aurora.sync_waiting_short]
+en = "Waiting to link (${count: &str})"
+[aurora.sync_waiting_banner]
+en = "Waiting to link: ${names: &str}. Folders link when each instance is next closed or started."
+[aurora.skins_view_tilt]
+en = "Tilt"
+[aurora.not_played_yet]
+en = "Not played yet"
+[aurora.content_heading]
+en = "Content"
+[aurora.content_enabled_count]
+en = "${count: &str} on"
+[aurora.diagnose_unavailable]
+en = "Available once the instance has a log"
+[aurora.storage_by_instance]
+en = "By instance"
+[aurora.count_mod]
+en = "Mod"
+[aurora.count_resource_pack]
+en = "Resource pack"
+[aurora.count_shader]
+en = "Shader"
+[aurora.count_world]
+en = "World"
+[aurora.count_server]
+en = "Server"
+[aurora.sidebar_your_instances]
+en = "Your instances"
+[aurora.world_backups_short]
+en = "Backups"
+[aurora.change_icon]
+en = "Change icon"
+[aurora.settings_window_title]
+en = "Aurora"
+[aurora.proxy_host_placeholder]
+en = "proxy.example.com"
+[aurora.proxy_username_placeholder]
+en = "Username"
+[aurora.file_kind]
+en = "${kind: &str} file"
+[aurora.folder_kind]
+en = "Folder"
+[aurora.more_tags]
+en = "+${count: &str} more"
+[aurora.file_added]
+en = "Added ${date: &str}"
+[aurora.skins_animation_pct]
+en = "Animation: ${pct: i32}%"
+[aurora.skins_stop]
+en = "Stop"
+[aurora.skins_drop_hint]
+en = "Drop a .png skin file here or click Add from file"
+[aurora.skins_drop_tile]
+en = "Drop .png or click to add"
+[aurora.skins_sort_label]
+en = "Sort"
+[aurora.skins_view_2d]
+en = "Flat view"
+[aurora.skins_view_3d]
+en = "3D view"
+[aurora.skins_folder_short]
+en = "Folder"
+[aurora.logs_open_logs_folder]
+en = "Logs folder"
+[aurora.sync_section_minecraft]
+en = "Minecraft"
+[aurora.sync_section_mods]
+en = "Mods & tools"
+[aurora.home_continue_playing]
+en = "Continue playing"
+[aurora.settings_subtitle]
+en = "Settings"
+[aurora.aurora_not_installed]
+en = "Not installed"
+[aurora.storage_other]
+en = "Other"
+[aurora.storage_legend_caches]
+en = "Caches"
+[aurora.discover_choose_instance]
+en = "Install…"
+[aurora.search_mods]
+en = "Search mods…"
+[aurora.search_resource_packs]
+en = "Search resource packs…"
+[aurora.search_shaders]
+en = "Search shaders…"
+[aurora.search_worlds]
+en = "Search worlds…"
+[aurora.search_servers]
+en = "Search servers…"

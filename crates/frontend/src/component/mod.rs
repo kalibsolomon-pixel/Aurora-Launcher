@@ -21,20 +21,15 @@ pub mod responsive_grid;
 pub mod search_helper;
 pub mod shrinking_text;
 
-pub fn create_styled_text(text: &schema::text_component::FlatTextComponent, grayscale: bool) -> gpui::StyledText {
+pub fn create_styled_text(text: &schema::text_component::FlatTextComponent) -> gpui::StyledText {
     gpui::StyledText::new(&text.content)
         .with_highlights(text.runs.iter().map(|run| {
             (
                 run.range.clone(),
                 gpui::HighlightStyle {
-                    color: run.style.colour.map(|rgb| {
-                        let hsla: gpui::Hsla = gpui::rgb(rgb).into();
-                        if grayscale {
-                            hsla.grayscale()
-                        } else {
-                            hsla
-                        }
-                    }),
+                    // Descriptions sit in the row's secondary text color; Minecraft color codes would make one pack's
+                    // line look like a state the others lack. Bold and italic still carry over.
+                    color: None,
                     font_weight: run.style.bold.map(|bold| {
                         if bold {
                             gpui::FontWeight::BOLD

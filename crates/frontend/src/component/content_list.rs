@@ -15,7 +15,7 @@ use schema::{content::ContentSource, loader::Loader, text_component::FlatTextCom
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{aurora_ui::{components, tokens::{ICON_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_6}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
+use crate::{aurora_ui::{components, tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_6}}, component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
 
 #[derive(Clone)]
 struct ContentEntryChild {
@@ -134,7 +134,7 @@ impl ContentListDelegate {
         let (desc1, desc2) = create_descriptions(summary.content_summary.name.clone(),
             summary.content_summary.version_str.clone(), summary.content_summary.authors.clone(),
             summary.content_summary.rich_description.clone(),
-            !summary.enabled, summary.filename.clone(), cx.theme().muted_foreground,
+            summary.filename.clone(), Some(summary.modified_unix_ms), cx.theme().muted_foreground,
             managed.then(|| components::chip(t::aurora::managed_badge(), true, cx)));
 
         let id = self.id;
@@ -161,7 +161,7 @@ impl ContentListDelegate {
         } else {
             let confirming_delete = self.confirming_delete.clone();
             let backend_handle = self.backend_handle.clone();
-            Button::new(("delete", element_id)).danger().icon(PandoraIcon::Trash2).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+            Button::new(("delete", element_id)).ghost().text_color(cx.theme().muted_foreground).icon(PandoraIcon::Trash2).tooltip(t::aurora::delete_file()).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 let delegate = this.delegate();
 
@@ -216,10 +216,7 @@ impl ContentListDelegate {
                             .tooltip(t::aurora::managed())
                     )
                 } else if summary.content_source == ContentSource::Manual {
-                    Some(
-                        Button::new(("update", element_id)).ghost().icon(PandoraIcon::FileQuestionMark)
-                            .tooltip(t::instance::content::change_version::installed_manually())
-                    )
+                    None
                 } else {
                     Some(
                         Button::new(("update", element_id)).icon(PandoraIcon::ArrowLeftRight)
@@ -388,10 +385,10 @@ impl ContentListDelegate {
         let mut item_content = h_flex()
             .relative()
             .gap(SPACE_3)
-            .py(SPACE_3)
+            .py(SPACE_2)
             .pl(SPACE_3)
             .when_some(expander, |this, expander| this.child(expander))
-            .child(components::icon_frame(icon.size_full().grayscale(!summary.enabled), ICON_LIST, cx))
+            .child(components::icon_frame(icon.size_full().grayscale(!summary.enabled), ROW_ICON, cx))
             .when(!summary.enabled, |this| this.line_through())
             .line_height(rems(1.2))
             .child(desc1)
@@ -408,9 +405,20 @@ impl ContentListDelegate {
             right_buttons.push(update_button.into_any_element());
         }
         right_buttons.push(delete_button.into_any_element());
+        // A clear gap between delete and the toggle, so the common action is never one slip from the destructive one.
+        right_buttons.push(div().w(crate::aurora_ui::tokens::SPACE_4).into_any_element());
         right_buttons.push(toggle_control.into_any_element());
         // In the row's flow, so long names and descriptions end in an ellipsis before the actions instead of under them.
-        item_content = item_content.child(h_flex().flex_none().ml_auto().pr(SPACE_3).gap(SPACE_2).items_center().children(right_buttons));
+        // Leave generous space past the scrollbar gutter so toggles never crowd the scrollbar or right edge.
+        item_content = item_content.child(
+            h_flex()
+                .flex_none()
+                .ml_auto()
+                .pr(crate::aurora_ui::tokens::SPACE_6 + crate::aurora_ui::tokens::SPACE_2)
+                .gap(SPACE_2)
+                .items_center()
+                .children(right_buttons),
+        );
 
         // No padding of its own, so the hover and selection highlight cover exactly the row between its grooves.
         ListItem::new(("item", element_id)).p_0().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
@@ -513,7 +521,7 @@ impl ContentListDelegate {
 
         let (desc1, desc2) = create_descriptions(summary.name.clone(),
             summary.version_str.clone(), summary.authors.clone(), summary.rich_description.clone(),
-            !visually_enabled, child.path.clone(), cx.theme().muted_foreground, None);
+            child.path.clone(), None, cx.theme().muted_foreground, None);
 
         let mut item_content = h_flex()
             .relative()
@@ -552,7 +560,7 @@ impl ContentListDelegate {
                     })
                     .px(SPACE_2)
             )
-            .child(components::icon_frame(icon.size_full().grayscale(!visually_enabled), ICON_LIST, cx))
+            .child(components::icon_frame(icon.size_full().grayscale(!visually_enabled), ROW_ICON, cx))
             .line_height(rems(1.2))
             .child(desc1.when(!visually_enabled, |this| this.line_through()))
             .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
@@ -907,15 +915,18 @@ impl ListDelegate for ContentListDelegate {
     }
 }
 
+/// Content icons: big enough to recognize, small enough that a list shows a dozen rows.
+const ROW_ICON: Rems = rems(2.5);
+
 /// The height of a row's second line.
 const DETAIL_LINE: Rems = rems(1.25);
 
 /// The text beside a content icon: the name (with an optional badge) over "version, authors". Content without a
 /// name shows its file name, and resource packs without authors show their rich description instead.
-fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, grayscale: bool, filename: Arc<str>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
+fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, filename: Arc<str>, modified_ms: Option<u64>, secondary: Hsla, badge: Option<AnyElement>) -> (Div, Option<Div>) {
     if name.is_none() && authors.is_empty() {
         if let Some(rich_description) = rich_description {
-            let styled_text = super::create_styled_text(&*rich_description, grayscale);
+            let styled_text = super::create_styled_text(&*rich_description);
 
             let description1 = v_flex()
                 .min_w_0()
@@ -923,20 +934,34 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
                 .gap(SPACE_1)
                 .whitespace_nowrap()
                 .overflow_x_hidden()
-                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
+                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(readable_title(&filename)))
                 // Exactly one line, even when the description has line breaks: the list gives every row the first
                 // row's height, so a taller row would run into the next one.
-                .child(div().text_sm().line_height(DETAIL_LINE).h(DETAIL_LINE).overflow_hidden().child(styled_text));
+                .child(div().text_sm().text_color(secondary).line_height(DETAIL_LINE).h(DETAIL_LINE).overflow_hidden().child(styled_text));
             return (description1, None);
         }
 
+        // Nothing but a file: a readable name over the file name (or its version, when known).
+        let detail = if !version.is_empty() {
+            SharedString::from(version)
+        } else if let Some(added) = modified_ms.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64)) {
+            let added = added.with_timezone(&chrono::Local).format("%b %-d, %Y").to_string();
+            t::aurora::file_added(&added).into()
+        } else {
+            match filename.rsplit_once('.') {
+                Some((_, extension)) if !extension.is_empty() && extension.len() <= 5 => {
+                    t::aurora::file_kind(&extension.to_uppercase()).into()
+                },
+                _ => t::aurora::folder_kind().into(),
+            }
+        };
         let description1 = v_flex()
             .min_w_0()
             .flex_1()
             .whitespace_nowrap()
             .overflow_x_hidden()
-            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(plain_title(&filename)))
-            .child(div().text_sm().text_color(secondary).child(SharedString::from(version)));
+            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(readable_title(&filename)))
+            .child(div().text_sm().text_color(secondary).line_height(DETAIL_LINE).h(DETAIL_LINE).truncate().child(detail));
         return (description1, None);
     }
 
@@ -955,6 +980,18 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         .child(div().text_sm().text_color(secondary).text_ellipsis().child(detail));
 
     (description1, None)
+}
+
+/// A content file's name as a title: without its extension (and `.disabled`), underscores as spaces.
+fn readable_title(filename: &str) -> SharedString {
+    let mut stem = filename.strip_suffix(".disabled").unwrap_or(filename);
+    for extension in [".zip", ".jar"] {
+        if let Some(without) = stem.strip_suffix(extension) {
+            stem = without;
+        }
+    }
+    let stem = stem.replace('_', " ");
+    plain_title(&stem)
 }
 
 /// A file name for display: Minecraft formatting codes (`\u{a7}` and the character after it), which resource pack

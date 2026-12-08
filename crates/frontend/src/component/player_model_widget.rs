@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Selectable, Sizable, button::{Button, ButtonVariants}, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
+use gpui_component::{Sizable, button::Button, h_flex, slider::{Slider, SliderEvent, SliderState}, v_flex};
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{aurora_ui::tokens::{SPACE_1, SPACE_2, SPACE_4}, component::player_model::{self, PlayerModel, PlayerModelState}, icon::PandoraIcon, interface_config::InterfaceConfig};
@@ -178,17 +178,21 @@ impl Render for RotatingModel {
 
 impl Render for PlayerModelWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (yaw, pitch) = {
+        let (yaw, pitch, animation) = {
             let model_state = self.player_model_state.read(cx);
-            (model_state.yaw, model_state.pitch)
+            (model_state.yaw, model_state.pitch, model_state.animation)
         };
+        let anim_pct = (animation * 100.0).round() as i32;
 
         self.update_animations(window, cx);
 
         v_flex()
             .h_full()
+            // The model takes the room the controls leave, so they always stay in view.
             .child(v_flex()
-                .size_full()
+                .w_full()
+                .flex_1()
+                .min_h_0()
                 .items_center()
                 .id("player_model_widget")
                 .child(PlayerModel::new(&self.player_model_state))
@@ -244,35 +248,32 @@ impl Render for PlayerModelWidget {
                 }))
             )
             .child(v_flex().p(SPACE_4).w_full()
-                .child(h_flex()
+                .child(crate::aurora_ui::components::tab_strip(cx)
                     .w_full()
-                    .gap(SPACE_2)
-                    .pb(SPACE_2)
-                    .child(Button::new("classic")
-                        .label(t::skins::player_model::classic())
+                    .mb(SPACE_2)
+                    .child(crate::aurora_ui::components::tab("classic", t::skins::player_model::classic(), self.variant == SkinVariant::Classic, cx)
                         .flex_1()
-                        .selected(self.variant == SkinVariant::Classic)
+                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.variant = SkinVariant::Classic;
                             this.player_model_state.update(cx, |state, _| {
                                 state.variant = SkinVariant::Classic;
                             });
                         })))
-                    .child(Button::new("slim")
-                        .label(t::skins::player_model::slim())
+                    .child(crate::aurora_ui::components::tab("slim", t::skins::player_model::slim(), self.variant == SkinVariant::Slim, cx)
                         .flex_1()
-                        .selected(self.variant == SkinVariant::Slim)
+                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.variant = SkinVariant::Slim;
                             this.player_model_state.update(cx, |state, _| {
                                 state.variant = SkinVariant::Slim;
                             });
                         }))))
+                // View presets, zoom, and reset, in clusters.
                 .child(h_flex()
                     .w_full()
                     .gap(SPACE_1)
                     .pb(SPACE_2)
-                    .flex_wrap()
                     .child(Button::new("view-front")
                         .small()
                         .compact()
@@ -303,36 +304,7 @@ impl Render for PlayerModelWidget {
                             this.yaw_slider_state.update(cx, |s, cx| s.set_value(180.0, window, cx));
                             this.pitch_slider_state.update(cx, |s, cx| s.set_value(0.0, window, cx));
                         })))
-                    .child({
-                        let mut btn = Button::new("view-spin")
-                            .small()
-                            .compact()
-                            .label(t::aurora::skins_view_spin())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.animating_yaw = !this.animating_yaw;
-                                this.last_render = Instant::now();
-                                cx.notify();
-                            }));
-                        if self.animating_yaw {
-                            btn = btn.primary();
-                        }
-                        btn
-                    })
-                    .child({
-                        let mut btn = Button::new("view-walk")
-                            .small()
-                            .compact()
-                            .label(t::aurora::skins_view_walk())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.animating_animation = !this.animating_animation;
-                                this.last_render = Instant::now();
-                                cx.notify();
-                            }));
-                        if self.animating_animation {
-                            btn = btn.primary();
-                        }
-                        btn
-                    })
+                    .child(div().w(crate::aurora_ui::tokens::SPACE_3))
                     .child(Button::new("view-zoom-out")
                         .small()
                         .compact()
@@ -353,6 +325,7 @@ impl Render for PlayerModelWidget {
                             config.player_model_zoom = (config.player_model_zoom + 20).clamp(50, 400);
                             App::notify(cx, this.player_model_state.entity_id());
                         })))
+                    .child(div().flex_1())
                     .child(Button::new("view-reset")
                         .small()
                         .compact()
@@ -373,10 +346,12 @@ impl Render for PlayerModelWidget {
                             this.animation_slider_state.update(cx, |s, cx| s.set_value(player_model::DEFAULT_ANIMATION as f32, window, cx));
                         }))))
                 .child(v_flex()
-                    .child(h_flex().w_full().justify_between().text_sm()
+                    .gap(SPACE_1)
+                    .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::skins::player_model::yaw(yaw as i32))
                         .child(Button::new("play-yaw").compact().small()
-                            .icon(PandoraIcon::pause_play(self.animating_yaw))
+                            .icon(if self.animating_yaw { PandoraIcon::Pause } else { PandoraIcon::PlayFilled })
+                            .label(if self.animating_yaw { t::aurora::skins_stop() } else { t::aurora::skins_view_spin() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_yaw = !widget.animating_yaw;
                                 widget.last_render = Instant::now();
@@ -384,10 +359,12 @@ impl Render for PlayerModelWidget {
                             }))))
                     .child(Slider::new(&self.yaw_slider_state)))
                 .child(v_flex()
-                    .child(h_flex().w_full().justify_between().text_sm()
+                    .gap(SPACE_1)
+                    .child(h_flex().w_full().justify_between().items_center().text_sm()
                         .child(t::skins::player_model::pitch(pitch as i32))
                         .child(Button::new("play-pitch").compact().small()
-                            .icon(PandoraIcon::pause_play(self.animating_pitch))
+                            .icon(if self.animating_pitch { PandoraIcon::Pause } else { PandoraIcon::PlayFilled })
+                            .label(if self.animating_pitch { t::aurora::skins_stop() } else { t::aurora::skins_view_tilt() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_pitch = !widget.animating_pitch;
                                 widget.last_render = Instant::now();
@@ -395,10 +372,12 @@ impl Render for PlayerModelWidget {
                             }))))
                     .child(Slider::new(&self.pitch_slider_state)))
                 .child(v_flex()
-                    .child(h_flex().w_full().justify_between().text_sm()
-                        .child(t::skins::player_model::animation())
+                    .gap(SPACE_1)
+                    .child(h_flex().w_full().justify_between().items_center().text_sm()
+                        .child(t::aurora::skins_animation_pct(anim_pct))
                         .child(Button::new("play-anim").compact().small()
-                            .icon(PandoraIcon::pause_play(self.animating_animation))
+                            .icon(if self.animating_animation { PandoraIcon::Pause } else { PandoraIcon::PlayFilled })
+                            .label(if self.animating_animation { t::aurora::skins_stop() } else { t::aurora::skins_view_walk() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_animation = !widget.animating_animation;
                                 widget.last_render = Instant::now();

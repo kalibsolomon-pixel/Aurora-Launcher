@@ -8,7 +8,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch
+    ActiveTheme as _, Disableable, IndexPath, Selectable, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::SelectAll, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -709,7 +709,16 @@ impl Render for InstanceContentSubpage {
         let header = h_flex()
             .flex_wrap()
             .gap(SPACE_2)
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_2)
+                    .items_baseline()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.content_type.title()))
+                    .when_some(self.content.read(cx).as_ref().map(|items| items.len()), |row, count| {
+                        row.child(div().text_sm().text_color(cx.theme().muted_foreground).child(count.to_string()))
+                    }),
+            )
             .when(!self.needs_update_check && self.update_count > 0, |this| {
                 this.child(Button::new("update_all")
                     .label(match self.content_type {
@@ -750,7 +759,9 @@ impl Render for InstanceContentSubpage {
             .when(matches!(self.content_type, ContentType::Mods) && self.bisect_state.is_none(), |this| {
                 this.child(
                     Button::new("mod_bisect_start")
+                        .icon(PandoraIcon::GitBranch)
                         .label(t::aurora::bisect_start())
+                        .tooltip(t::aurora::bisect_tooltip())
                         .compact()
                         .small()
                         .disabled(self.bisect_loading || self.bisect_busy || !self.instance_stopped(cx))
@@ -773,9 +784,9 @@ impl Render for InstanceContentSubpage {
                     crate::root::start_update_check(instance_id, &backend_handle, window, cx);
                 }
             }))
+            // Neutral: the instance's Play stays the one solid accent on the page.
             .child(DropdownButton::new("addcontent")
                 .disabled(mods_locked)
-                .primary()
                 .small()
                 .button(match source {
                     PreferredAddContentSource::Modrinth => {
@@ -856,16 +867,21 @@ impl Render for InstanceContentSubpage {
         let filter_bar_controls = h_flex()
             .cursor_default()
             .block_mouse_except_scroll()
-            .gap_3()
+            .gap(SPACE_2)
             .items_center()
             .child(div().child(Select::new(&self.sort_dropdown).small().title_prefix(t::instance::content::sort_prefix())))
-            .child(h_flex().gap_1()
-                .child(div().text_sm().child(t::instance::content::enabled_first()))
-                .child(Switch::new("enabled_first")
-                    .checked(sort_enabled_first)
-                    .on_click(cx.listener(|this, checked, _, cx| {
+            // A sort option, so a clear toggle button beside the sort menu rather than a switch that reads as
+            // "turn everything on".
+            .child({
+                let mut btn = Button::new("enabled_first")
+                    .small()
+                    .compact()
+                    .selected(sort_enabled_first)
+                    .icon(if sort_enabled_first { PandoraIcon::Check } else { PandoraIcon::ArrowUp })
+                    .label(t::instance::content::enabled_first())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let config = InterfaceConfig::get_mut(cx);
-                        let enabled_first = *checked;
+                        let enabled_first = !sort_enabled_first;
 
                         if this.content_type.sort_enabled_first(config) == enabled_first {
                             return;
@@ -884,12 +900,15 @@ impl Render for InstanceContentSubpage {
                             cx.notify();
                         });
                         cx.notify();
-                    }))
-                )
-            )
+                    }));
+                if sort_enabled_first {
+                    btn = btn.primary();
+                }
+                btn
+            })
             .absolute()
             .top(SPACE_1)
-            .right(SPACE_3);
+            .right(SPACE_6 + SPACE_2);
 
         let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
             crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, mods_locked, cx)
@@ -928,7 +947,11 @@ impl Render for InstanceContentSubpage {
                 .min_h_0()
                 .w_full()
                 .bg(cx.theme().tab_bar)
-                .child(List::new(&self.content_list).search_placeholder(t::common::search()))
+                .child(List::new(&self.content_list).search_placeholder(match self.content_type {
+                    ContentType::Mods => t::aurora::search_mods(),
+                    ContentType::ResourcePacks => t::aurora::search_resource_packs(),
+                    ContentType::Shaders => t::aurora::search_shaders(),
+                }).boxed_search())
                 .child(filter_bar_controls)
                 .child(bevel::overlay(bevel::Bevel::Inset, BEVEL_SM))
                 .on_click({

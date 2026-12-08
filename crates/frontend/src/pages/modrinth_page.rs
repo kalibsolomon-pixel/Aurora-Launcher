@@ -4,7 +4,7 @@ use bridge::{install::{ContentDownload, ContentInstall, ContentInstallFile, Inst
 use enumset::EnumSet;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Selectable, WindowExt, button::{Button, ButtonGroup, ButtonVariant, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState}, notification::NotificationType, scroll::{ScrollableElement, Scrollbar}, skeleton::Skeleton, v_flex
+    ActiveTheme, Icon, Selectable, Sizable, WindowExt, button::{Button, ButtonGroup, ButtonVariant, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState}, notification::NotificationType, scroll::{ScrollableElement, Scrollbar}, skeleton::Skeleton, v_flex
 };
 use rustc_hash::FxHashMap;
 use schema::{content::{ContentInstallReason, ContentSource}, loader::Loader, modrinth::{
@@ -527,20 +527,32 @@ impl ModrinthSearchPage {
 
                 let environment = h_flex().gap_1().child(env_icon).child(env_name);
 
-                let categories = hit.display_categories.iter().flat_map(|categories| {
+                let mut categories: Vec<_> = hit.display_categories.iter().flat_map(|categories| {
                     categories.iter().filter_map(|category| {
                         if category == "minecraft" {
                             return None;
                         }
 
-                        let icon = icon_for(category).unwrap_or("icons/diamond.svg");
-                        let icon = Icon::empty().path(icon);
                         let translated_category = t::modrinth::category::get(category, false)
                             .unwrap_or("missing_translation");
-                        Some(h_flex().gap_1().child(icon).child(translated_category))
+                        Some(
+                            h_flex()
+                                .px(SPACE_1)
+                                .py(px(1.0))
+                                .bg(theme.tab_bar)
+                                .text_xs()
+                                .child(translated_category),
+                        )
                     })
-                });
+                }).collect();
+                const SHOWN_TAGS: usize = 3;
+                if categories.len() > SHOWN_TAGS {
+                    let more = categories.len() - SHOWN_TAGS;
+                    categories.truncate(SHOWN_TAGS);
+                    categories.push(h_flex().text_xs().child(t::aurora::more_tags(&more.to_string())));
+                }
 
+                // The download count closes the meta line, so the right column holds only the action.
                 let downloads = h_flex()
                     .gap_1()
                     .child(PandoraIcon::Download)
@@ -634,27 +646,32 @@ impl ModrinthSearchPage {
                                     .items_end()
                                     .line_clamp(1)
                                     .text_lg()
-                                    .child(name)
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                                     .child(author_line),
                             )
                             .child(
                                 div()
                                     .text_decoration_0()
                                     .flex_auto()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
                                     .line_height(rems(1.25))
                                     .line_clamp(2)
                                     .child(description),
                             )
                             .child(
                                 h_flex()
+                                    .pt(SPACE_1)
                                     .text_decoration_0()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .gap(SPACE_2)
-                                    .children(std::iter::once(environment).chain(categories)),
+                                    .gap(SPACE_3)
+                                    .children(std::iter::once(environment).chain(categories))
+                                    .child(div().flex_1())
+                                    .child(downloads),
                             ),
                     )
-                    .child(v_flex().items_end().child(downloads).child(install_button));
+                    .child(install_button);
 
                 list_row().child(item)
             })
@@ -711,9 +728,10 @@ impl PrimaryAction {
 
     pub fn button_variant(&self) -> ButtonVariant {
         match self {
-            PrimaryAction::Install => ButtonVariant::Primary,
-            PrimaryAction::Reinstall => ButtonVariant::Primary,
-            PrimaryAction::InstallLatest => ButtonVariant::Primary,
+            // Every result has one: neutral, so the list isn't a column of accent buttons.
+            PrimaryAction::Install => ButtonVariant::Secondary,
+            PrimaryAction::Reinstall => ButtonVariant::Secondary,
+            PrimaryAction::InstallLatest => ButtonVariant::Secondary,
             PrimaryAction::CheckForUpdates => ButtonVariant::Warning,
             PrimaryAction::ErrorCheckingForUpdates => ButtonVariant::Danger,
             PrimaryAction::UpToDate => ButtonVariant::Secondary,
@@ -851,10 +869,25 @@ impl Render for ModrinthSearchPage {
                 div().w(SCROLLBAR_GUTTER).flex_none().h_full().child(Scrollbar::vertical(&scroll_handle).viewport_from_layout()),
             );
 
+        let current_type = InterfaceConfig::get(cx).modrinth_page_project_type;
+        let mut type_tabs = components::tab_strip(cx);
+        for (id, label, project_type) in [
+            ("type-mods", t::instance::content::mods(), ModrinthProjectType::Mod),
+            ("type-modpacks", t::instance::content::modpacks(), ModrinthProjectType::Modpack),
+            ("type-resourcepacks", t::instance::content::resourcepacks(), ModrinthProjectType::Resourcepack),
+            ("type-shaders", t::instance::content::shaders(), ModrinthProjectType::Shader),
+        ] {
+            type_tabs = type_tabs.child(
+                components::tab(id, label, current_type == project_type, cx)
+                    .on_click(cx.listener(move |page, _, window, cx| page.set_project_type(project_type, window, cx))),
+            );
+        }
+
         let mut top_bar = h_flex()
             .w_full()
             .gap(SPACE_3)
-            .child(Input::new(&self.search_state));
+            .child(type_tabs)
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search_state).prefix(PandoraIcon::Search)));
 
 
         if self.can_install_latest {
@@ -873,9 +906,8 @@ impl Render for ModrinthSearchPage {
 
         let content = v_flex()
             .size_full()
+            .min_w_0()
             .gap(SPACE_3)
-            .p(SPACE_3)
-            .pl_0()
             .child(top_bar)
             .child(components::well(cx).size_full().child(list));
 
@@ -887,45 +919,36 @@ impl Render for ModrinthSearchPage {
         let config = InterfaceConfig::get(cx);
         let filter_project_type = config.modrinth_page_project_type;
 
-        let type_button_group = ButtonGroup::new("type")
-            .layout(Axis::Vertical)
-            .outline()
-            .child(selection_button("mods", filter_project_type == ModrinthProjectType::Mod)
-                .label(t::instance::content::mods())
-            )
-            .child(selection_button("modpacks", filter_project_type == ModrinthProjectType::Modpack)
-                .label(t::instance::content::modpacks())
-            )
-            .child(selection_button("resourcepacks", filter_project_type == ModrinthProjectType::Resourcepack)
-                .label(t::instance::content::resourcepacks())
-            )
-            .child(selection_button("shaders", filter_project_type == ModrinthProjectType::Shader)
-                .label(t::instance::content::shaders())
-            )
-            .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| match clicked[0] {
-                0 => page.set_project_type(ModrinthProjectType::Mod, window, cx),
-                1 => page.set_project_type(ModrinthProjectType::Modpack, window, cx),
-                2 => page.set_project_type(ModrinthProjectType::Resourcepack, window, cx),
-                3 => page.set_project_type(ModrinthProjectType::Shader, window, cx),
-                _ => {},
-            }));
-
+        // Loader filters render as tactile bevelled toggle buttons so selected vs unselected state is unmistakable.
         let loader_button_group = if filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack {
-            Some(ButtonGroup::new("loader_group")
-                .layout(Axis::Vertical)
-                .outline()
-                .multiple(true)
-                .child(selection_button("fabric", self.filter_loaders.contains(Loader::Fabric)).label(t::modrinth::category::fabric()))
-                .child(selection_button("forge", self.filter_loaders.contains(Loader::Forge)).label(t::modrinth::category::forge()))
-                .child(selection_button("neoforge", self.filter_loaders.contains(Loader::NeoForge)).label(t::modrinth::category::neoforge()))
-                .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| {
-                    page.set_filter_loaders(clicked.iter().filter_map(|index| match index {
-                        0 => Some(Loader::Fabric),
-                        1 => Some(Loader::Forge),
-                        2 => Some(Loader::NeoForge),
-                        _ => None
-                    }).collect(), window, cx);
-                })))
+            let mut loaders = h_flex().w_full().flex_wrap().gap(SPACE_1);
+            for (id, label, loader) in [
+                ("loader-fabric", t::modrinth::category::fabric(), Loader::Fabric),
+                ("loader-forge", t::modrinth::category::forge(), Loader::Forge),
+                ("loader-neoforge", t::modrinth::category::neoforge(), Loader::NeoForge),
+            ] {
+                let selected = self.filter_loaders.contains(loader);
+                let mut button = Button::new(id)
+                    .small()
+                    .compact()
+                    .selected(selected)
+                    .when(selected, |this| this.icon(PandoraIcon::Check))
+                    .label(label)
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        let mut loaders = page.filter_loaders;
+                        if loaders.contains(loader) {
+                            loaders.remove(loader);
+                        } else {
+                            loaders.insert(loader);
+                        }
+                        page.set_filter_loaders(loaders, window, cx);
+                    }));
+                if selected {
+                    button = button.primary();
+                }
+                loaders = loaders.child(button);
+            }
+            Some(loaders)
         } else {
             None
         };
@@ -938,23 +961,35 @@ impl Render for ModrinthSearchPage {
             ModrinthProjectType::Other => &[],
         };
 
+        let hover = cx.theme().secondary;
+        let disclosure = |id: &'static str, label: &'static str, open: bool| {
+            h_flex()
+                .id(id)
+                .w_full()
+                .gap(SPACE_2)
+                .px(SPACE_1)
+                .py(SPACE_1)
+                .text_sm()
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(Icon::new(if open { PandoraIcon::ChevronDown } else { PandoraIcon::ChevronRight }).size_4())
+                .child(label)
+        };
+
         let is_category_shown = self.show_categories.load(std::sync::atomic::Ordering::Relaxed);
         let show_categories = self.show_categories.clone();
 
         let category = v_flex()
             .gap_1()
             .child(
-                Button::new("toggle-categories")
-                    .label(t::instance::content::categories())
-                    .icon(if is_category_shown { PandoraIcon::ChevronDown } else { PandoraIcon::ChevronRight })
-                    .when(!is_category_shown, |this| this.outline())
+                disclosure("toggle-categories", t::instance::content::categories(), is_category_shown)
                     .on_click(move |_, _, _| {
                         show_categories.store(!is_category_shown, std::sync::atomic::Ordering::Relaxed);
                     })
             )
             .when(is_category_shown, |this| this.child(ButtonGroup::new("category_group")
                 .layout(Axis::Vertical)
-                .outline()
+                .ghost()
                 .multiple(true)
                 .children(categories.iter().map(|id| {
                     selection_button(*id, self.filter_categories.contains(id))
@@ -978,17 +1013,14 @@ impl Render for ModrinthSearchPage {
         let sort = v_flex()
             .gap_1()
             .child(
-                Button::new("toggle-sort")
-                    .label(t::instance::content::sort())
-                    .icon(if is_sort_shown { PandoraIcon::ChevronDown } else { PandoraIcon::ChevronRight })
-                    .when(!is_sort_shown, |this| this.outline())
+                disclosure("toggle-sort", t::instance::content::sort(), is_sort_shown)
                     .on_click(move |_, _, _| {
                         show_sort_options.store(!is_sort_shown, std::sync::atomic::Ordering::Relaxed);
                     })
             )
             .when(is_sort_shown, |this| this.child(ButtonGroup::new("sort_group")
                 .layout(Axis::Vertical)
-                .outline()
+                .ghost()
                 .children(ModrinthSearchIndex::iter().map(|search_index| {
                     selection_button(search_index.as_str(), search_index == self.sort_option)
                         .child(h_flex().w_full().justify_start().gap_2()
@@ -1016,20 +1048,36 @@ impl Render for ModrinthSearchPage {
             None
         };
 
-        let parameters = v_flex()
+        // Filters on a raised card, each group under a heading.
+        let heading = |label: &'static str| components::section_title(label, cx).px_0();
+        let parameters = components::card(cx)
             .h_full()
-            .overflow_y_scrollbar()
-            .w_auto()
-            .min_w(rems(12.5))
+            .flex_none()
+            .w(rems(13.0))
+            .child(
+                v_flex()
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .gap(SPACE_2)
+                    .when(loader_button_group.is_some() || filter_version_toggle.is_some(), |this| {
+                        this.child(heading(t::modrinth::filters::loader()))
+                    })
+                    .when_some(loader_button_group, |this, group| this.child(group))
+                    .when_some(filter_version_toggle, |this, button| this.child(button))
+                    .child(heading(t::modrinth::filters::refine()))
+                    .child(category)
+                    .child(sort),
+            );
+
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .items_start()
             .p(SPACE_3)
             .gap(SPACE_3)
-            .child(type_button_group)
-            .when_some(loader_button_group, |this, group| this.child(group))
-            .when_some(filter_version_toggle, |this, button| this.child(button))
-            .child(category)
-            .child(sort);
-
-        h_flex().flex_1().min_h_0().size_full().child(parameters).child(content)
+            .child(parameters)
+            .child(content)
     }
 }
 
