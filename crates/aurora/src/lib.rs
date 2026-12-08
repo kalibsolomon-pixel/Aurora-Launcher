@@ -74,6 +74,33 @@ pub(crate) fn invalid(reason: impl Into<String>) -> Error {
     Error::Invalid(reason.into())
 }
 
+/// A short, user-facing reason a request failed, so a timeout, a refused connection and a TLS failure read differently.
+pub(crate) fn request_failure_cause(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "the connection timed out";
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let text = cause.to_string().to_ascii_lowercase();
+        if ["certificate", "tls", "ssl", "handshake"].iter().any(|needle| text.contains(needle)) {
+            return "a secure connection could not be established";
+        }
+        if cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut) {
+            return "the connection timed out";
+        }
+        source = cause.source();
+    }
+    if error.is_connect() {
+        "the server could not be reached"
+    } else if error.is_body() || error.is_decode() {
+        "the connection was interrupted"
+    } else if error.is_redirect() {
+        "the server redirected too many times"
+    } else {
+        "a network error occurred"
+    }
+}
+
 fn is_link(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {

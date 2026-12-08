@@ -1641,11 +1641,11 @@ impl BackendState {
     pub fn create_instance_sanitized(&self, name: &str, version: &str, loader: Loader, icon: Option<EmbeddedOrRaw>) -> Option<PathBuf> {
         let mut name = sanitize_filename::sanitize_with_options(name, sanitize_filename::Options { windows: true, ..Default::default() });
 
-        if self.instance_state.read().instances.iter().any(|i| i.name == name) {
+        if self.instance_name_used(&name, None) {
             let original_name = name.clone();
             for i in 1..32 {
                 let new_name = format!("{original_name} ({i})");
-                if !self.instance_state.read().instances.iter().any(|i| i.name == new_name) {
+                if !self.instance_name_used(&new_name, None) {
                     name = new_name;
                     break;
                 }
@@ -1665,7 +1665,7 @@ impl BackendState {
             self.send.send_warning(format!("Unable to create instance, name is invalid: {}", name));
             return None;
         }
-        if self.instance_state.read().instances.iter().any(|i| i.name == name) {
+        if self.instance_name_used(name, None) {
             self.send.send_warning("Unable to create instance, name is already used".to_string());
             return None;
         }
@@ -1674,7 +1674,21 @@ impl BackendState {
 
         let instance_dir = self.directories.instances_dir.join(name);
 
-        _ = std::fs::create_dir_all(&instance_dir);
+        _ = std::fs::create_dir_all(&self.directories.instances_dir);
+        // create_dir (not create_dir_all) so an existing folder, including one that
+        // differs only by case, is never reused and overwritten
+        match std::fs::create_dir(&instance_dir) {
+            Ok(()) => {},
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.send.send_warning(format!("Unable to create instance, a folder named {name} already exists"));
+                return None;
+            },
+            Err(err) => {
+                log::error!("Unable to create instance folder {:?}: {}", instance_dir, err);
+                self.send.send_error(format!("Unable to create instance folder: {err}"));
+                return None;
+            },
+        }
 
         let mut instance_info = InstanceConfiguration::new(version.into(), loader);
 
@@ -1686,7 +1700,10 @@ impl BackendState {
                 if let Ok(format) = image::guess_format(&*image_bytes) {
                     if format == ImageFormat::Png {
                         let icon_path = instance_dir.join("icon.png");
-                        crate::fs::write_safe(&icon_path, &*image_bytes).unwrap();
+                        if let Err(err) = crate::fs::write_safe(&icon_path, &*image_bytes) {
+                            log::error!("Unable to write instance icon {:?}: {}", icon_path, err);
+                            self.send.send_error(format!("Unable to apply icon: {err}"));
+                        }
                     } else {
                         self.send.send_error("Unable to apply icon: only pngs are supported");
                     }
@@ -1698,9 +1715,20 @@ impl BackendState {
         }
 
         let info_path = instance_dir.join("info_v1.json");
-        crate::fs::write_safe(&info_path, serde_json::to_string(&instance_info).unwrap().as_bytes()).unwrap();
+        if let Err(err) = crate::fs::write_safe(&info_path, serde_json::to_string(&instance_info).unwrap().as_bytes()) {
+            log::error!("Unable to write instance configuration {:?}: {}", info_path, err);
+            self.send.send_error(format!("Unable to create instance: {err}"));
+            // The folder was created above by this call, so it holds nothing else
+            _ = std::fs::remove_dir_all(&instance_dir);
+            return None;
+        }
 
         Some(instance_dir.clone())
+    }
+
+    fn instance_name_used(&self, name: &str, except: Option<InstanceID>) -> bool {
+        self.instance_state.read().instances.iter()
+            .any(|i| Some(i.id) != except && crate::fs::file_names_equal(i.name.as_str(), name))
     }
 
     pub async fn rename_instance(self: &Arc<Self>, id: InstanceID, name: &str) {
@@ -1712,7 +1740,8 @@ impl BackendState {
             self.send.send_warning(format!("Unable to rename instance, name is invalid: {}", name));
             return;
         }
-        if self.instance_state.read().instances.iter().any(|i| i.name == name) {
+        // The instance itself is excluded so a case-only rename stays possible
+        if self.instance_name_used(name, Some(id)) {
             self.send.send_warning("Unable to rename instance, name is already used".to_string());
             return;
         }

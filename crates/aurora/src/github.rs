@@ -10,7 +10,7 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{Error, Product, invalid};
+use crate::{Error, Product, invalid, request_failure_cause};
 
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const MAX_RELEASES: usize = 30;
@@ -117,7 +117,10 @@ fn release_cache() -> &'static Mutex<HashMap<String, CachedReleases>> {
 /// redundant network round-trips and preserve GitHub API rate limits.
 pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result<Vec<Release>, Error> {
     let name = source.product.display_name();
-    let unavailable = |what: &str| Error::Unavailable(format!("{what} {name} releases from GitHub"));
+    let unavailable = |what: &str, error: reqwest::Error| {
+        log::warn!("{what} {name} releases from GitHub: {error}");
+        Error::Unavailable(format!("{what} {name} releases from GitHub: {}", request_failure_cause(&error)))
+    };
 
     // The releases are taken together with their ETag, so a 304 always has the body it validates even if the
     // shared entry is evicted or replaced while the request is in flight.
@@ -142,7 +145,7 @@ pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result
     let mut response = request
         .send()
         .await
-        .map_err(|_| unavailable("Could not reach"))?;
+        .map_err(|error| unavailable("Could not reach", error))?;
 
     if response.status() == reqwest::StatusCode::NOT_MODIFIED
         && let Some((etag, releases)) = cached
@@ -185,7 +188,7 @@ pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result
         .map(|len| (len as usize).min(MAX_METADATA_BYTES))
         .unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable("Could not read"))? {
+    while let Some(chunk) = response.chunk().await.map_err(|error| unavailable("Could not read", error))? {
         if bytes.len() + chunk.len() > MAX_METADATA_BYTES {
             return Err(invalid(format!("{name} release metadata exceeds the size limit")));
         }

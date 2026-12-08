@@ -860,7 +860,7 @@ fn paint_lines<const REVERSE: bool>(
             if let Some(last_shaped_time) = &cache.last_time && cache.last_time_millis == timestamp {
                 item.time = TimeShapedLine::Shaped(Arc::clone(last_shaped_time));
             } else {
-                let date_time = chrono::DateTime::from_timestamp_millis(timestamp).unwrap().with_timezone(&chrono::Local);
+                let date_time = chrono::DateTime::from_timestamp_millis(timestamp).unwrap_or_default().with_timezone(&chrono::Local);
                 let time = format!("{}", date_time.time().format("%H:%M:%S%.3f"));
                 let time_run = TextRun {
                     len: time.len(),

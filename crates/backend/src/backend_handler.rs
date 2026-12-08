@@ -175,16 +175,55 @@ impl BackendState {
                 tokio::task::spawn_blocking(move || this.set_mods_enabled(id, &changes));
             },
             MessageToBackend::DeleteInstance { id } => {
-                let Ok(_maintenance) = self.maintenance.try_acquire() else {
-                    self.send.send_warning("Another maintenance operation is active.");
-                    return;
-                };
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let result = std::fs::remove_dir_all(&instance.root_path);
-                    if let Err(err) = result {
-                        self.send.send_error(format!("Unable to delete instance folder: {}", err));
+                let this = self.clone();
+                tokio::task::spawn(async move {
+                    let Ok(_maintenance) = this.maintenance.try_acquire() else {
+                        this.send.send_warning("Another maintenance operation is active.");
+                        return;
+                    };
+                    let root_path = {
+                        let instance_state = this.instance_state.read();
+                        let Some(instance) = instance_state.instances.get(id) else {
+                            return;
+                        };
+                        if instance.is_running_or_launching() {
+                            this.send.send_warning("Cannot delete an instance while it is running");
+                            return;
+                        }
+                        instance.root_path.clone()
+                    };
+
+                    // Only ever delete inside the instances directory. A linked instance (stored
+                    // elsewhere) loses only its link; the recursive delete never follows a link.
+                    let contained = root_path.parent() == Some(this.directories.instances_dir.as_ref());
+                    let link = match std::fs::symlink_metadata(&root_path) {
+                        Ok(meta) if crate::storage::is_reparse_or_symlink(&meta) => true,
+                        Ok(meta) if meta.is_dir() => false,
+                        _ => {
+                            this.send.send_error("Unable to delete instance folder: it is not a folder");
+                            return;
+                        },
+                    };
+                    if !contained {
+                        log::error!("Refused to delete instance folder {root_path:?}: outside the instances directory");
+                        this.send.send_error("Refused to delete instance folder: it is outside the instances folder");
+                        return;
                     }
-                }
+
+                    // The instance lock is not held across the (potentially slow) delete
+                    let result = tokio::task::spawn_blocking(move || {
+                        if link {
+                            std::fs::remove_dir(&root_path).or_else(|_| std::fs::remove_file(&root_path))
+                        } else {
+                            std::fs::remove_dir_all(&root_path)
+                        }
+                    }).await;
+                    match result {
+                        Ok(Ok(())) => {},
+                        Ok(Err(err)) => this.send.send_error(format!("Unable to delete instance folder: {}", err)),
+                        Err(err) => this.send.send_error(format!("Unable to delete instance folder: {}", err)),
+                    }
+                });
             },
             MessageToBackend::DuplicateInstance { id, name, modal_action } => {
                 let backend = self.clone();
@@ -510,7 +549,8 @@ impl BackendState {
                                 };
                                 match crate::aurora_mods::set_mod_enabled_in_dir(&mods_dir, file_name, enabled) {
                                     Ok(true) if enabled => {
-                                        newly_enabled_mods.push(file_name.trim_end_matches(".disabled").to_owned());
+                                        let enabled_name = crate::aurora_mods::strip_disabled_suffix(file_name);
+                                        newly_enabled_mods.push(enabled_name.unwrap_or(file_name).to_owned());
                                     },
                                     Ok(_) => {},
                                     Err(err) => self.send.send_warning(err),
@@ -518,15 +558,8 @@ impl BackendState {
                                 continue;
                             }
 
-                            let mut new_path = instance_mod.path.to_path_buf();
-                            if instance_mod.enabled {
-                                new_path.add_extension("disabled");
-                            } else {
-                                new_path.set_extension("");
-                            };
-
-                            if let Err(err) = std::fs::rename(&instance_mod.path, &new_path) {
-                                self.send.send_warning(format!("Could not change content status: {err}"));
+                            if let Err(err) = crate::aurora_mods::set_content_enabled_at(&instance_mod.path, enabled) {
+                                self.send.send_warning(err);
                             }
                         }
                     }

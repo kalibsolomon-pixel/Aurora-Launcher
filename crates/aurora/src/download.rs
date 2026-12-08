@@ -4,19 +4,36 @@
 //! verified download. Remote names never choose local paths.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::{Duration, SystemTime},
 };
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use crate::{Error, checked_directory, checked_metadata, github::ReleaseAsset, invalid, is_link, mutation_id};
+use crate::{
+    Error, checked_directory, checked_metadata, github::ReleaseAsset, invalid, is_link, mutation_id,
+    request_failure_cause,
+};
 
 static CACHE_OPERATIONS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// One async lock per digest, so concurrent acquisitions of the same JAR download it once.
+static DIGEST_LOCKS: LazyLock<Mutex<HashMap<[u8; 32], Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+
+fn digest_lock(digest: [u8; 32]) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = DIGEST_LOCKS.lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&digest).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(digest, Arc::downgrade(&lock));
+    lock
+}
 
 #[derive(Debug)]
 struct ActiveDownload {
@@ -104,7 +121,6 @@ impl JarCache {
         max_age: Duration,
     ) -> PruneReport {
         let mut report = PruneReport::default();
-        let active = CACHE_OPERATIONS.lock().unwrap();
         if !self.dir.ends_with(Path::new("aurora").join("jars")) || !matches!(checked_directory(&self.dir), Ok(true)) {
             return report;
         }
@@ -120,7 +136,7 @@ impl JarCache {
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            if !meta.is_file() || is_link(&meta) || active.contains(&path) {
+            if !meta.is_file() || is_link(&meta) {
                 continue;
             }
             let file_name = entry.file_name();
@@ -132,7 +148,7 @@ impl JarCache {
             let len = meta.len();
 
             if let Some(digest) = partial_digest(name) {
-                if age >= stale_part_age && !keep_hashes.contains(&digest) && std::fs::remove_file(&path).is_ok() {
+                if age >= stale_part_age && !keep_hashes.contains(&digest) && remove_inactive(&path) {
                     report.removed_files += 1;
                     report.freed_bytes += len;
                 }
@@ -153,7 +169,7 @@ impl JarCache {
         for (index, (path, modified, len)) in unreferenced.into_iter().enumerate() {
             let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
             if index >= max_unreferenced_jars || age >= max_age {
-                if std::fs::remove_file(&path).is_ok() {
+                if remove_inactive(&path) {
                     report.removed_files += 1;
                     report.freed_bytes += len;
                 }
@@ -165,6 +181,9 @@ impl JarCache {
 
     /// Returns the verified JAR for `asset`, downloading it when the cache has no intact copy.
     pub async fn acquire(&self, client: &reqwest::Client, asset: &ReleaseAsset) -> Result<VerifiedJar, Error> {
+        // A concurrent acquisition of the same JAR finishes first; this one then reuses its verified copy.
+        let digest_lock = digest_lock(asset.sha256);
+        let _same_digest = digest_lock.lock().await;
         if !checked_directory(&self.dir)? {
             std::fs::create_dir_all(&self.dir)?;
             checked_directory(&self.dir)?;
@@ -193,6 +212,13 @@ impl JarCache {
             _active: active,
         })
     }
+}
+
+/// Removes a cache file unless an acquisition is using it. The operations lock is held only for this one
+/// check and removal, never across the directory scan.
+fn remove_inactive(path: &Path) -> bool {
+    let active = CACHE_OPERATIONS.lock().unwrap();
+    !active.iter().any(|current| current == path) && std::fs::remove_file(path).is_ok()
 }
 
 /// Hashes an existing cache object. Missing or damaged objects require a verified replacement.
@@ -243,7 +269,7 @@ async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path
         .timeout(std::time::Duration::from_secs(300))
         .send()
         .await
-        .map_err(|_| Error::Unavailable(format!("Could not download {}", asset.file_name)))?;
+        .map_err(|error| download_error(asset, &error))?;
     check_url(response.url().as_str())?;
     if !response.status().is_success() {
         return Err(Error::Unavailable(format!(
@@ -285,8 +311,8 @@ async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path
                     break;
                 }
             },
-            Err(_) => {
-                download_err = Some(Error::Unavailable(format!("Could not download {}", asset.file_name)));
+            Err(error) => {
+                download_err = Some(download_error(asset, &error));
                 break;
             },
         }
@@ -304,6 +330,11 @@ async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path
         let _ = std::fs::remove_file(partial);
     }
     result
+}
+
+fn download_error(asset: &ReleaseAsset, error: &reqwest::Error) -> Error {
+    log::warn!("Could not download {}: {error}", asset.file_name);
+    Error::Unavailable(format!("Could not download {}: {}", asset.file_name, request_failure_cause(error)))
 }
 
 /// Production downloads are HTTPS; cleartext HTTP is accepted only for loopback test servers.
@@ -435,6 +466,30 @@ pub(crate) mod tests {
         asset.size = 3;
         assert!(cache.acquire(&client, &asset).await.is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_acquisitions_share_one_download_and_failures_name_their_cause() {
+        let bytes = b"shared jar bytes".to_vec();
+        let base = serve(vec![("/a.jar".into(), bytes.clone())]);
+        let dir = temp_dir("concurrent");
+        let cache = JarCache::new(&dir);
+        let asset = asset_for(format!("{base}/a.jar"), &bytes);
+        let client = reqwest::Client::new();
+        let (first, second) = tokio::join!(cache.acquire(&client, &asset), cache.acquire(&client, &asset));
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(first, second);
+        assert_eq!(std::fs::read(&first.path).unwrap(), bytes);
+        drop((first, second));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A closed loopback port reports that the server could not be reached.
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let unreachable = asset_for(format!("http://127.0.0.1:{closed_port}/b.jar"), b"other");
+        let error = cache.acquire(&client, &unreachable).await.unwrap_err().to_string();
+        assert!(error.contains("could not be reached"), "{error}");
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

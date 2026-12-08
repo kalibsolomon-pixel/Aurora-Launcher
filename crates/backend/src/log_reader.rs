@@ -982,10 +982,7 @@ impl LogReader {
                         // Ignore
                     },
                     NamedAttributeKey::Timestamp => {
-                        let Ok(value) = str::from_utf8(&value) else {
-                            return;
-                        };
-                        if let Ok(parsed) = value.parse() {
+                        if let Some(parsed) = parse_log4j_timestamp(value) {
                             *timestamp = Some(parsed);
                         }
                     },
@@ -1092,6 +1089,13 @@ impl LogReader {
     }
 }
 
+/// Parses a log4j `timestamp` attribute, rejecting values chrono cannot represent
+/// so a malformed log line can never panic the output view.
+fn parse_log4j_timestamp(value: &[u8]) -> Option<i64> {
+    let parsed: i64 = str::from_utf8(value).ok()?.parse().ok()?;
+    chrono::DateTime::from_timestamp_millis(parsed).is_some().then_some(parsed)
+}
+
 fn is_xml_whitespace(byte: u8) -> bool {
     matches!(byte, b'\r' | b'\n' | b'\t' | b' ')
 }
@@ -1100,7 +1104,17 @@ fn is_xml_whitespace(byte: u8) -> bool {
 mod tests {
     use std::borrow::Cow;
 
-    use super::{REPLACEMENTS, replace};
+    use super::{REPLACEMENTS, parse_log4j_timestamp, replace};
+
+    #[test]
+    fn log4j_timestamp_rejects_out_of_range_values() {
+        assert_eq!(parse_log4j_timestamp(b"1700000000123"), Some(1_700_000_000_123));
+        assert_eq!(parse_log4j_timestamp(b"9223372036854775807"), None);
+        assert_eq!(parse_log4j_timestamp(b"-9223372036854775808"), None);
+        assert_eq!(parse_log4j_timestamp(b"99999999999999999999"), None);
+        assert_eq!(parse_log4j_timestamp(b"not-a-number"), None);
+        assert_eq!(parse_log4j_timestamp(&[0xff, 0xfe]), None);
+    }
 
     #[test]
     fn redacts_all_sensitive_patterns_and_borrows_normal_lines() {

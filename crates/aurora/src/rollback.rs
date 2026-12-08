@@ -321,12 +321,77 @@ pub fn try_referenced_sha256s(instance_root: &Path) -> Result<Vec<[u8; 32]>, Rol
         .collect())
 }
 
+/// A rollback backup that has been written and recorded, while the previous backup it replaces
+/// is still on disk. [`PreparedBackup::commit`] retires the previous backup once the rest of the
+/// update has succeeded; [`PreparedBackup::abort`] restores the previous manifest instead.
+#[derive(Debug)]
+#[must_use = "a prepared backup must be committed or aborted"]
+pub struct PreparedBackup {
+    entry: RollbackEntry,
+    previous_manifest: Option<RollbackManifest>,
+    retired: Option<RollbackEntry>,
+    backup_created: bool,
+}
+
+impl PreparedBackup {
+    pub fn entry(&self) -> &RollbackEntry {
+        &self.entry
+    }
+
+    /// Deletes the backup JAR of the rollback entry this backup replaced.
+    pub fn commit(self, instance_root: &Path) -> RollbackEntry {
+        let _guard = ROLLBACK_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(retired) = &self.retired
+            && retired.backup_file_name != self.entry.backup_file_name
+        {
+            remove_retired_backup(instance_root, retired);
+        }
+        self.entry
+    }
+
+    /// Restores the rollback manifest as it was before [`prepare_backup`] and removes the backup
+    /// JAR it created, keeping the previous rollback backup usable.
+    pub fn abort(self, instance_root: &Path) -> Result<(), RollbackError> {
+        let _guard = ROLLBACK_LOCK.lock().map_err(io_error)?;
+        match &self.previous_manifest {
+            Some(manifest) => save_manifest(instance_root, manifest)?,
+            None => match fs::remove_file(manifest_path(instance_root)) {
+                Ok(()) => {},
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(io_error(error)),
+            },
+        }
+        let still_referenced = self
+            .previous_manifest
+            .iter()
+            .flat_map(|manifest| &manifest.entries)
+            .any(|entry| entry.backup_file_name == self.entry.backup_file_name);
+        if self.backup_created && !still_referenced {
+            remove_retired_backup(instance_root, &self.entry);
+        }
+        if self.previous_manifest.is_none() {
+            let _ = fs::remove_dir(rollback_dir(instance_root));
+        }
+        Ok(())
+    }
+}
+
 /// Saves a verified copy of `existing_jar` in `<instance_root>/.aurora-rollback/` before an update replaces it.
 pub fn save_backup(
     instance_root: &Path,
     existing_jar: &Path,
     params: SaveRollbackParams,
 ) -> Result<RollbackEntry, RollbackError> {
+    Ok(prepare_backup(instance_root, existing_jar, params)?.commit(instance_root))
+}
+
+/// Saves a verified copy of `existing_jar` and records it in the manifest, keeping the backup it
+/// replaces until the returned [`PreparedBackup`] is committed.
+pub fn prepare_backup(
+    instance_root: &Path,
+    existing_jar: &Path,
+    params: SaveRollbackParams,
+) -> Result<PreparedBackup, RollbackError> {
     let _guard = ROLLBACK_LOCK.lock().map_err(io_error)?;
     validate_mod_file_name(&params.previous_file_name)?;
     validate_mod_file_name(&params.updated_file_name)?;
@@ -340,7 +405,8 @@ pub fn save_backup(
             "The installed JAR does not match the product and version being updated.".into(),
         ));
     }
-    let mut manifest = load_manifest(instance_root)?.unwrap_or(RollbackManifest {
+    let previous_manifest = load_manifest(instance_root)?;
+    let mut manifest = previous_manifest.clone().unwrap_or(RollbackManifest {
         schema_version: ROLLBACK_SCHEMA_VERSION,
         entries: Vec::new(),
     });
@@ -363,6 +429,7 @@ pub fn save_backup(
     }
     let backup_path = dir.join(&backup_file_name);
     let backup_exists = regular_file(&backup_path)?;
+    let backup_created = !backup_exists;
     if !backup_exists || sha256_file(&backup_path)? != digest {
         copy_and_verify(existing_jar, &backup_path, digest, backup_exists)?;
     }
@@ -385,14 +452,14 @@ pub fn save_backup(
     let retired = manifest.entries.iter().find(|entry| entry.product == product).cloned();
     manifest.entries.retain(|existing| existing.product != product);
     manifest.entries.push(entry.clone());
-    save_manifest(instance_root, &manifest)?;
-    if let Some(retired) = retired
-        && retired.backup_file_name != entry.backup_file_name
-    {
-        remove_retired_backup(instance_root, &retired);
+    if let Err(error) = save_manifest(instance_root, &manifest) {
+        if backup_created {
+            remove_retired_backup(instance_root, &entry);
+        }
+        return Err(error);
     }
 
-    Ok(entry)
+    Ok(PreparedBackup { entry, previous_manifest, retired, backup_created })
 }
 
 /// Verifies and restores the saved previous JAR for `product` into `mods_dir`, removing the updated version's JAR(s).
@@ -651,6 +718,83 @@ mod tests {
         assert!(old_path.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn aborting_a_prepared_update_keeps_the_previous_rollback_backup_and_manifest() {
+        let root = temp_dir("rollback-abort");
+        let mods = root.join(".minecraft").join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        let params = |previous: &str, updated: &str| SaveRollbackParams {
+            product: Product::Client,
+            previous_version: previous.into(),
+            updated_to_version: updated.into(),
+            previous_file_name: format!("aurora-{previous}.jar"),
+            previous_enabled: true,
+            updated_file_name: format!("aurora-{updated}.jar"),
+            previous_pinned_loader: None,
+            loader_was_changed: false,
+        };
+
+        // A completed 3.8.0 -> 3.9.0 update left a rollback backup of 3.8.0.
+        let first_jar = mods.join("aurora-3.8.0.jar");
+        fs::write(&first_jar, client_jar("3.8.0", "1.21.4")).unwrap();
+        let first = save_backup(&root, &first_jar, params("3.8.0", "3.9.0")).unwrap();
+        fs::remove_file(&first_jar).unwrap();
+        let manifest_before = fs::read(manifest_path(&root)).unwrap();
+        let first_backup = rollback_dir(&root).join(&first.backup_file_name);
+        assert!(first_backup.is_file());
+
+        // A 3.9.0 -> 3.10.0 update prepares its backup, then fails before completing.
+        let second_jar = mods.join("aurora-3.9.0.jar");
+        fs::write(&second_jar, client_jar("3.9.0", "1.21.4")).unwrap();
+        let prepared = prepare_backup(&root, &second_jar, params("3.9.0", "3.10.0")).unwrap();
+        let second_backup = rollback_dir(&root).join(&prepared.entry().backup_file_name);
+        assert!(first_backup.is_file(), "the previous backup must survive until commit");
+        assert!(second_backup.is_file());
+        prepared.abort(&root).unwrap();
+
+        assert_eq!(fs::read(manifest_path(&root)).unwrap(), manifest_before);
+        assert_eq!(load(&root).unwrap(), vec![first.clone()]);
+        assert!(first_backup.is_file());
+        assert!(!second_backup.exists());
+
+        // Committing a later successful update retires the old backup.
+        let prepared = prepare_backup(&root, &second_jar, params("3.9.0", "3.10.0")).unwrap();
+        let entry = prepared.commit(&root);
+        assert!(!first_backup.exists());
+        assert_eq!(load(&root).unwrap(), vec![entry]);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn aborting_the_first_prepared_backup_leaves_no_rollback_state() {
+        let root = temp_dir("rollback-abort-first");
+        let mods = root.join(".minecraft").join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        let jar = mods.join("aurora-3.9.0.jar");
+        fs::write(&jar, client_jar("3.9.0", "1.21.4")).unwrap();
+        let prepared = prepare_backup(
+            &root,
+            &jar,
+            SaveRollbackParams {
+                product: Product::Client,
+                previous_version: "3.9.0".into(),
+                updated_to_version: "3.10.0".into(),
+                previous_file_name: "aurora-3.9.0.jar".into(),
+                previous_enabled: true,
+                updated_file_name: "aurora-3.10.0.jar".into(),
+                previous_pinned_loader: None,
+                loader_was_changed: false,
+            },
+        )
+        .unwrap();
+        prepared.abort(&root).unwrap();
+        assert!(load(&root).unwrap().is_empty());
+        assert!(!rollback_dir(&root).exists());
+        assert!(jar.is_file());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -329,11 +329,16 @@ impl BackendState {
         let (update, summary, _loader, _minecraft, pinned_loader, _root_path, mods_dir) =
             self.pending_aurora_update(instance_id, content_id)?;
 
-        let jar = self
-            .aurora_jar_cache()
-            .acquire(&self.http_client_provider.redirecting(), &update.asset)
-            .await
-            .map_err(|error| error.to_string())?;
+        // The JAR download and the Fabric Meta lookup are independent, so run them together
+        let (jar, fabric_loader_upgrade) = tokio::try_join!(
+            async {
+                self.aurora_jar_cache()
+                    .acquire(&self.http_client_provider.redirecting(), &update.asset)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            self.planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement),
+        )?;
         let path = jar.path.clone();
         let (candidate_info, installed) = tokio::task::spawn_blocking(move || {
             let candidate_info = aurora::jar::inspect(&path).map_err(|error| error.to_string())?;
@@ -349,10 +354,8 @@ impl BackendState {
             .map(to_bridge_conflict)
             .collect();
 
-        let fabric_loader_upgrade = self
-            .planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement)
-            .await?
-            .map(|(from, to)| (Arc::from(from.as_str()), Arc::from(to.as_str())));
+        let fabric_loader_upgrade =
+            fabric_loader_upgrade.map(|(from, to)| (Arc::from(from.as_str()), Arc::from(to.as_str())));
 
         let current_version = summary
             .content_summary
@@ -414,11 +417,15 @@ impl BackendState {
     ) -> Result<(), String> {
         let (update, old, loader, minecraft, pinned_loader, root_path, mods_dir) =
             self.pending_aurora_update(instance_id, content_id)?;
-        let jar = self.aurora_jar_cache()
-            .acquire(&self.http_client_provider.redirecting(), &update.asset)
-            .await
-            .map_err(|error| error.to_string())?;
-        let loader_upgrade = self.planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement).await?;
+        let (jar, loader_upgrade) = tokio::try_join!(
+            async {
+                self.aurora_jar_cache()
+                    .acquire(&self.http_client_provider.redirecting(), &update.asset)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            self.planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement),
+        )?;
         if modal_action.has_requested_cancel() {
             return Err("Update cancelled.".into());
         }
@@ -472,7 +479,7 @@ impl BackendState {
                 }
                 remove_transaction_file(&staged);
             });
-            rollback::save_backup(
+            let prepared_backup = rollback::prepare_backup(
                 &root_path,
                 &old.path,
                 SaveRollbackParams {
@@ -486,12 +493,19 @@ impl BackendState {
                     loader_was_changed: loader_upgrade.is_some(),
                 },
             ).map_err(|err| format!("Could not save rollback backup: {err}"))?;
+            // The previous rollback backup is only retired once the update can no longer fail
+            let prepared_backup = scopeguard::guard(prepared_backup, |prepared| {
+                if let Err(err) = prepared.abort(&root_path) {
+                    log::error!("Could not restore the previous rollback manifest: {err}");
+                }
+            });
             fs::remove_file(&old.path).map_err(|err| format!("Could not remove the previous Aurora JAR: {err}"))?;
             old_file.1 = true;
             if let Some((from, to)) = loader_upgrade {
                 this.save_fabric_loader_pin(instance_id, Some(to), Some(from))?;
             }
             old_file.1 = false;
+            scopeguard::ScopeGuard::into_inner(prepared_backup).commit(&root_path);
             let _ = scopeguard::ScopeGuard::into_inner(disabled);
             let _ = scopeguard::ScopeGuard::into_inner(new_file);
             this.send.send_success(format!(
@@ -1139,7 +1153,7 @@ fn to_bridge_product(product: Product) -> AuroraProduct {
     }
 }
 
-fn strip_disabled_suffix(file_name: &str) -> Option<&str> {
+pub(crate) fn strip_disabled_suffix(file_name: &str) -> Option<&str> {
     const SUFFIX: &str = ".disabled";
     let (prefix, suffix) = file_name.split_at_checked(file_name.len().checked_sub(SUFFIX.len())?)?;
     (!prefix.is_empty() && suffix.eq_ignore_ascii_case(SUFFIX)).then_some(prefix)
@@ -1175,6 +1189,28 @@ pub(crate) fn set_mod_enabled_in_dir(mods_dir: &Path, file_name: &str, enabled: 
         remove_transaction_file(&target);
         return Err(format!("Could not rename '{file_name}': {error}"));
     }
+    Ok(true)
+}
+
+/// Renames one non-mod content entry (resource pack, shader pack, ...) between `<name>` and
+/// `<name>.disabled`, matching the suffix case-insensitively. Refuses to replace an existing
+/// entry with the target name. Returns `Ok(false)` when the entry already has the requested state.
+pub(crate) fn set_content_enabled_at(path: &Path, enabled: bool) -> Result<bool, String> {
+    let (Some(dir), Some(file_name)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) else {
+        return Err(format!("Refused to modify unsupported content path {path:?}"));
+    };
+    let target_name = match (strip_disabled_suffix(file_name), enabled) {
+        (Some(stripped), true) => stripped.to_owned(),
+        (None, false) => format!("{file_name}.disabled"),
+        _ => return Ok(false),
+    };
+    let target = dir.join(&target_name);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Err(format!("Could not change content status: '{target_name}' already exists")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {},
+        Err(err) => return Err(format!("Could not change content status: {err}")),
+    }
+    fs::rename(path, &target).map_err(|err| format!("Could not change content status: {err}"))?;
     Ok(true)
 }
 
@@ -1357,6 +1393,36 @@ mod tests {
         std::fs::remove_file(dir.join("sodium-0.6.jar")).unwrap();
         assert_eq!(set_mod_enabled_in_dir(&dir, "sodium-0.6.jar.disabled", true).unwrap(), true);
         assert!(dir.join("sodium-0.6.jar").exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn set_content_enabled_refuses_overwrite_and_handles_uppercase_suffix() {
+        let dir = temp_mods_dir("content-toggle");
+        std::fs::write(dir.join("pack.zip"), b"enabled copy").unwrap();
+        std::fs::write(dir.join("pack.zip.disabled"), b"disabled copy").unwrap();
+
+        // Disabling must not replace the existing disabled copy, and vice versa.
+        assert!(set_content_enabled_at(&dir.join("pack.zip"), false).is_err());
+        assert!(set_content_enabled_at(&dir.join("pack.zip.disabled"), true).is_err());
+        assert_eq!(std::fs::read(dir.join("pack.zip")).unwrap(), b"enabled copy");
+        assert_eq!(std::fs::read(dir.join("pack.zip.disabled")).unwrap(), b"disabled copy");
+
+        // Already in the requested state.
+        assert_eq!(set_content_enabled_at(&dir.join("pack.zip"), true).unwrap(), false);
+        assert_eq!(set_content_enabled_at(&dir.join("pack.zip.disabled"), false).unwrap(), false);
+
+        // An uppercase suffix is recognised instead of producing `.DISABLED.disabled`.
+        std::fs::write(dir.join("shaders.zip.DISABLED"), b"shader").unwrap();
+        assert_eq!(set_content_enabled_at(&dir.join("shaders.zip.DISABLED"), false).unwrap(), false);
+        assert_eq!(set_content_enabled_at(&dir.join("shaders.zip.DISABLED"), true).unwrap(), true);
+        assert_eq!(std::fs::read(dir.join("shaders.zip")).unwrap(), b"shader");
+
+        // Folder resource packs toggle too.
+        std::fs::create_dir(dir.join("folder-pack")).unwrap();
+        assert_eq!(set_content_enabled_at(&dir.join("folder-pack"), false).unwrap(), true);
+        assert!(dir.join("folder-pack.disabled").is_dir());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

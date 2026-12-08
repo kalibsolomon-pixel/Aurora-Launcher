@@ -296,8 +296,11 @@ fn replace_exe(old_exe: PathBuf, new_exe: PathBuf, data: &[u8], dirs: &LauncherD
     }
     #[cfg(windows)]
     {
-        launch_update_helper(old_exe, new_exe, &new_exe_temp);
-        return Ok(());
+        let result = launch_update_helper(old_exe, new_exe, &new_exe_temp);
+        if result.is_err() {
+            _ = std::fs::remove_file(new_exe_temp);
+        }
+        return result;
     }
 }
 
@@ -320,58 +323,45 @@ fn try_canonicalize(path: &Path) -> Option<PathBuf> {
     }
 }
 
-// Windows doesn't like replacing currently running executables, so we spawn a powershell script that waits for the program to exit
+// Windows doesn't like replacing currently running executables, so we spawn a powershell script that waits for the
+// program to exit. Paths are passed through environment variables, never interpolated into the script.
 #[cfg(windows)]
-fn launch_update_helper(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_data: &Path) {
-    let mut ps_arguments: Vec<&OsStr> = Vec::new();
+fn launch_update_helper(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_data: &Path) -> Result<(), String> {
+    let mut script = format!(
+        "Write-Host 'Waiting for launcher to close...'; \
+         Wait-Process -Id {} -ErrorAction SilentlyContinue; \
+         if ($?) {{ Move-Item -LiteralPath $env:AURORA_UPDATE_SOURCE -Destination $env:AURORA_UPDATE_DEST -Force",
+        std::process::id()
+    );
+    if old_exe_path != new_exe_path {
+        script.push_str("; if ($?) { Remove-Item -LiteralPath $env:AURORA_UPDATE_OLD -Force }");
+    }
+    script.push_str(" }");
 
-    let id_string = format!("{}", std::process::id());
+    log::info!(
+        "Running update helper with powershell.exe: {} (source {:?}, destination {:?}, old {:?})",
+        script, new_exe_data, new_exe_path, old_exe_path
+    );
 
-    ps_arguments.push(OsStr::new("Write-Host"));
-    ps_arguments.push(OsStr::new("Waiting for launcher to close..."));
-    ps_arguments.push(OsStr::new(";"));
-
-    ps_arguments.push(OsStr::new("Wait-Process"));
-    ps_arguments.push(OsStr::new("-Id"));
-    ps_arguments.push(OsStr::new(&id_string));
-    ps_arguments.push(OsStr::new("-ErrorAction"));
-    ps_arguments.push(OsStr::new("SilentlyContinue;"));
-
-    ps_arguments.push(OsStr::new("if"));
-    ps_arguments.push(OsStr::new("($?)"));
-    ps_arguments.push(OsStr::new("{"));
-
-    ps_arguments.push(OsStr::new("Move-Item"));
-    ps_arguments.push(OsStr::new("-Path"));
-    ps_arguments.push(new_exe_data.as_os_str());
-    ps_arguments.push(OsStr::new("-Destination"));
-    ps_arguments.push(new_exe_path.as_os_str());
-
-    if old_exe_path == new_exe_path {
-        ps_arguments.push(OsStr::new("-Force"));
-    } else {
-        ps_arguments.push(OsStr::new("-Force;"));
-        ps_arguments.push(OsStr::new("if"));
-        ps_arguments.push(OsStr::new("($?)"));
-        ps_arguments.push(OsStr::new("{"));
-        ps_arguments.push(OsStr::new("Remove-Item"));
-        ps_arguments.push(OsStr::new("-Path"));
-        ps_arguments.push(old_exe_path.as_os_str());
-        ps_arguments.push(OsStr::new("-Force"));
-        ps_arguments.push(OsStr::new("}"));
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(script)
+        .env("AURORA_UPDATE_SOURCE", new_exe_data)
+        .env("AURORA_UPDATE_DEST", &new_exe_path);
+    if old_exe_path != new_exe_path {
+        command.env("AURORA_UPDATE_OLD", &old_exe_path);
     }
 
-    ps_arguments.push(OsStr::new("}"));
-
-    let ps_command = crate::join_windows_shell_os(&ps_arguments);
-
-    log::info!("Running with powershell.exe: {}", ps_command.to_string_lossy());
-
-    std::process::Command::new("powershell.exe")
-        .arg("-Command")
-        .arg(ps_command)
-        .spawn()
-        .unwrap();
+    match command.spawn() {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            log::error!("Unable to start the update helper: {}", err);
+            Err("Unable to start the update helper, see logs for more details".into())
+        },
+    }
 }
 
 #[cfg(unix)]
@@ -383,29 +373,21 @@ fn move_new_exe_into(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_data:
         if err.kind() == std::io::ErrorKind::PermissionDenied {
             log::info!("Permission denied while trying to update executable, need to elevate");
 
-            let mut command = OsString::new();
-            command.push("mv -f '");
-            command.push(new_exe_data.as_os_str());
-            command.push("' '");
-            command.push(new_exe_path.as_os_str());
-            command.push("' && chmod +x '");
-            command.push(new_exe_path.as_os_str());
-
-            if old_exe_path == new_exe_path {
-                command.push("'");
-            } else {
-                command.push("' && rm -f '");
-                command.push(old_exe_path.as_os_str());
-                command.push("'");
+            // Paths are passed as positional parameters, never interpolated into the script
+            let mut script = String::from(r#"mv -f -- "$1" "$2" && chmod +x -- "$2""#);
+            let mut args: Vec<&OsStr> = vec![new_exe_data.as_os_str(), new_exe_path.as_os_str()];
+            if old_exe_path != new_exe_path {
+                script.push_str(r#" && rm -f -- "$3""#);
+                args.push(old_exe_path.as_os_str());
             }
 
             // todo: replace runas with workspace command crate
             let result = if cfg!(target_os = "linux") {
-                log::info!("Running with pkexec: {}", command.to_string_lossy());
-                std::process::Command::new("pkexec").arg("sh").arg("-c").arg(command).status()
+                log::info!("Running with pkexec: {} {:?}", script, args);
+                std::process::Command::new("pkexec").arg("sh").arg("-c").arg(&script).arg("sh").args(&args).status()
             } else {
-                log::info!("Running with runas: {}", command.to_string_lossy());
-                runas::Command::new("sh").arg("-c").arg(command).gui(true).status()
+                log::info!("Running with runas: {} {:?}", script, args);
+                runas::Command::new("sh").arg("-c").arg(&script).arg("sh").args(&args).gui(true).status()
             };
 
             match result {
@@ -473,18 +455,16 @@ fn install_app_update(current_app_folder: PathBuf, bytes: &[u8], temp_extract: &
 
     if needs_authorization {
         // Move current -> backup, then app -> current in single elevated command
-        let mut command = OsString::new();
-        command.push("mv -f '");
-        command.push(current_app_folder.as_os_str());
-        command.push("' '");
-        command.push(temp_backup.as_os_str());
-        command.push("' && mv -f '");
-        command.push(app_dir.as_os_str());
-        command.push("' '");
-        command.push(current_app_folder.as_os_str());
-        command.push("'");
-
-        let result = runas::Command::new("sh").arg("-c").arg(command).gui(true).status();
+        // Paths are passed as positional parameters, never interpolated into the script
+        let result = runas::Command::new("sh")
+            .arg("-c")
+            .arg(r#"mv -f -- "$1" "$2" && mv -f -- "$3" "$1""#)
+            .arg("sh")
+            .arg(&current_app_folder)
+            .arg(temp_backup)
+            .arg(&app_dir)
+            .gui(true)
+            .status();
 
         let success = match result {
             Ok(status) if status.success() => true,
@@ -500,14 +480,14 @@ fn install_app_update(current_app_folder: PathBuf, bytes: &[u8], temp_extract: &
 
         if !success {
             if temp_backup.exists() {
-                let mut command = OsString::new();
-                command.push("mv -f '");
-                command.push(temp_backup.as_os_str());
-                command.push("' '");
-                command.push(current_app_folder.as_os_str());
-                command.push("'");
-
-                _ = runas::Command::new("sh").arg("-c").arg(command).gui(true).status();
+                _ = runas::Command::new("sh")
+                    .arg("-c")
+                    .arg(r#"mv -f -- "$1" "$2""#)
+                    .arg("sh")
+                    .arg(temp_backup)
+                    .arg(&current_app_folder)
+                    .gui(true)
+                    .status();
             }
 
             return Err("Error completing elevated .app installation, see logs for more details".into());

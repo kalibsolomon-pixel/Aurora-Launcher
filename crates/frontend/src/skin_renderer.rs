@@ -959,7 +959,7 @@ pub fn render_skin_3d_decoded(
     let mut projected_quads = collect_quads(is_legacy, is_slim, cape.is_some(), yaw_deg, pitch_deg, sway_progress);
 
     // Sort back-to-front (painter's algorithm): smaller Z = further from camera = draw first
-    projected_quads.sort_by(|a, b| a.avg_z.partial_cmp(&b.avg_z).unwrap_or(std::cmp::Ordering::Equal));
+    projected_quads.sort_by(|a, b| a.avg_z.total_cmp(&b.avg_z));
 
     let scale = (out_width as f64 / MAX_WIDTH_AT_ANY_ANGLE).min(out_height as f64 / MAX_HEIGHT_AT_ANY_ANGLE) * zoom;
     let offset_x = out_width as f64 / 2.0;

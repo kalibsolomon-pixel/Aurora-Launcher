@@ -662,11 +662,32 @@ impl InterfaceConfigHolder {
     }
 }
 
+/// Reads a JSON settings file, falling back to defaults. A file that exists but cannot be read or parsed is moved
+/// aside to `<name>.corrupt-<timestamp>` first, so the defaults saved later never silently destroy it.
 pub(crate) fn try_read_json<T: std::fmt::Debug + Default + for <'de> Deserialize<'de>>(path: &Path) -> T {
-    let Ok(data) = std::fs::read(path) else {
-        return T::default();
+    let error = match std::fs::read(path) {
+        Ok(data) => match serde_json::from_slice(&data) {
+            Ok(value) => return value,
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return T::default(),
+        Err(error) => error.to_string(),
     };
-    serde_json::from_slice(&data).unwrap_or_default()
+
+    let mut backup = path.to_path_buf();
+    backup.add_extension(format!("corrupt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    match std::fs::rename(path, &backup) {
+        Ok(()) => log::warn!(
+            "Could not load {}: {error}. Moved it to {} and using defaults",
+            path.display(),
+            backup.display()
+        ),
+        Err(rename_error) => log::warn!(
+            "Could not load {}: {error}. Using defaults; moving it aside also failed: {rename_error}",
+            path.display()
+        ),
+    }
+    T::default()
 }
 
 pub(crate) fn write_safe(path: &Path, content: &[u8]) -> std::io::Result<()> {
@@ -709,6 +730,30 @@ mod review_tests {
         assert!(config.tags_for_instance("Example").is_empty());
         assert!(!config.is_skin_favourite("skin_key"));
         assert_eq!(config.skin_name("skin_key"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn corrupt_settings_are_moved_aside_before_using_defaults() {
+        let dir = std::env::temp_dir().join(format!("aurora-interface-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("interface.json");
+
+        // A missing file is simply the defaults.
+        let config: InterfaceConfig = try_read_json(&path);
+        assert_eq!(config.sidebar_width, InterfaceConfig::default().sidebar_width);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        std::fs::write(&path, b"{\"sidebar_width\": 216, truncated").unwrap();
+        let config: InterfaceConfig = try_read_json(&path);
+        assert_eq!(config.sidebar_width, InterfaceConfig::default().sidebar_width);
+        assert!(!path.exists());
+        let backups: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(backups.len(), 1);
+        let backup_name = backups[0].file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(backup_name.starts_with("interface.json.corrupt-"), "{backup_name}");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), b"{\"sidebar_width\": 216, truncated");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[::core::prelude::v1::test]

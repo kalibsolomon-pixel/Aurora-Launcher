@@ -50,6 +50,16 @@ pub async fn lock_file(path: Arc<Path>) -> FileLockGuard {
     }
 }
 
+/// Whether two file names refer to the same entry on this platform's default
+/// filesystem, which ignores ASCII case on Windows and macOS.
+pub fn file_names_equal(a: &str, b: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 pub fn is_single_component_path_str(path: &str) -> bool {
     is_single_component_path(std::path::Path::new(path))
 }
