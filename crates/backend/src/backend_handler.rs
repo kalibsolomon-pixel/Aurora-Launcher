@@ -104,6 +104,65 @@ impl BackendState {
                     _ = channel.send(this.delete_world_backup(id, &world_dir, &backup_id));
                 });
             },
+            MessageToBackend::PlanAuroraUpdates { channel } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    _ = channel.send(this.plan_aurora_updates().await);
+                });
+            },
+            MessageToBackend::ApplyAuroraUpdateBatch { items, conflict_resolution, modal_action, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    _ = channel.send(this.apply_aurora_update_batch(items, conflict_resolution, modal_action).await);
+                });
+            },
+            MessageToBackend::ListRestorePoints { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.list_restore_points(id));
+                });
+            },
+            MessageToBackend::CreateRestorePoint { id, label, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.create_restore_point(id, label.as_deref()));
+                });
+            },
+            MessageToBackend::PreviewRestorePoint { id, point_id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.preview_restore_point(id, &point_id));
+                });
+            },
+            MessageToBackend::RestoreRestorePoint { id, point_id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.restore_restore_point(id, &point_id));
+                });
+            },
+            MessageToBackend::DeleteRestorePoint { id, point_id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.delete_restore_point(id, &point_id));
+                });
+            },
+            MessageToBackend::RunBenchmark { id, request, modal_action, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    let result = this.run_benchmark(id, request, modal_action.clone()).await;
+                    match &result {
+                        Ok(_) => modal_action.set_finished(),
+                        Err(error) => modal_action.set_finished_with_error(error.clone()),
+                    }
+                    _ = channel.send(result);
+                });
+            },
+            MessageToBackend::GetBenchmarkHistory { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    _ = channel.send(this.benchmark_history(id));
+                });
+            },
             MessageToBackend::RequestLoadServers { id } => {
                 tokio::task::spawn(Instance::load_servers(self.clone(), id));
             },
@@ -416,46 +475,7 @@ impl BackendState {
                     },
                 }
             },
-            MessageToBackend::KillInstance { id } => {
-                let mut instance_state = self.instance_state.write();
-                let Some(instance) = instance_state.instances.get_mut(id) else {
-                    self.send.send_error("Can't kill instance, unknown id");
-                    return;
-                };
-
-                if instance.processes.is_empty() && instance.closing_processes.is_empty() {
-                    self.send.send_error("Can't kill instance, instance wasn't running");
-                    return;
-                }
-
-                for (process, _) in instance.closing_processes.drain(..) {
-                    let result = process.kill();
-
-                    if let Err(err) = result {
-                        self.send.send_error("Failed to kill instance");
-                        log::error!("Failed to kill instance: {err:?}");
-                    }
-                }
-
-                let now = Instant::now();
-                for mut process in instance.processes.drain(..) {
-                    let mut result = process.close();
-                    if result.is_err() {
-                        result = process.kill();
-                    } else {
-                        instance.closing_processes.push((process, now + Duration::from_secs(3)));
-                    }
-
-                    if let Err(err) = result {
-                        self.send.send_error("Failed to kill instance");
-                        log::error!("Failed to kill instance: {err:?}");
-                    }
-                }
-
-                instance.update_session();
-                self.send.send(instance.create_modify_message());
-                self.restore_mods_folder_if_stopped(instance);
-            },
+            MessageToBackend::KillInstance { id } => self.kill_instance(id),
             MessageToBackend::CheckPlayReadiness { id, quick_play, channel } => {
                 let this = self.clone();
                 tokio::task::spawn_blocking(move || {
@@ -2426,7 +2446,50 @@ impl BackendState {
         }
     }
 
-    async fn start_instance(
+    /// Asks the instance's game processes to close, killing any that can't be asked; the backend kills processes that
+    /// are still closing after their grace period.
+    pub(crate) fn kill_instance(&self, id: InstanceID) {
+        let mut instance_state = self.instance_state.write();
+        let Some(instance) = instance_state.instances.get_mut(id) else {
+            self.send.send_error("Can't kill instance, unknown id");
+            return;
+        };
+
+        if instance.processes.is_empty() && instance.closing_processes.is_empty() {
+            self.send.send_error("Can't kill instance, instance wasn't running");
+            return;
+        }
+
+        for (process, _) in instance.closing_processes.drain(..) {
+            let result = process.kill();
+
+            if let Err(err) = result {
+                self.send.send_error("Failed to kill instance");
+                log::error!("Failed to kill instance: {err:?}");
+            }
+        }
+
+        let now = Instant::now();
+        for mut process in instance.processes.drain(..) {
+            let mut result = process.close();
+            if result.is_err() {
+                result = process.kill();
+            } else {
+                instance.closing_processes.push((process, now + Duration::from_secs(3)));
+            }
+
+            if let Err(err) = result {
+                self.send.send_error("Failed to kill instance");
+                log::error!("Failed to kill instance: {err:?}");
+            }
+        }
+
+        instance.update_session();
+        self.send.send(instance.create_modify_message());
+        self.restore_mods_folder_if_stopped(instance);
+    }
+
+    pub(crate) async fn start_instance(
         self: &Arc<Self>,
         id: InstanceID,
         quick_play: Option<QuickPlayLaunch>,

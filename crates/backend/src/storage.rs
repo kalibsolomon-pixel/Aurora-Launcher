@@ -101,7 +101,9 @@ fn instance_storage_breakdown(launcher_root: &Path, root: &Path) -> (u64, u64, u
                     }
                 }
             },
-            Some(Component::Normal(first)) if first == ".world-backups" || first == ".aurora-rollback" => {
+            Some(Component::Normal(first))
+                if first == ".world-backups" || first == ".aurora-rollback" || first == ".restore-points" =>
+            {
                 backups_bytes = backups_bytes.saturating_add(len);
             },
             _ => {},

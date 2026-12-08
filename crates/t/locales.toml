@@ -5988,3 +5988,153 @@ en = "Open report on GitHub"
 en = "Report opened in your browser. It's also on your clipboard."
 [aurora.bug_report_opened_saved]
 en = "Report opened in your browser and copied to your clipboard. Saved to ${path: &str}"
+[aurora.update_center_title]
+en = "Update Center"
+[aurora.update_center_desc]
+en = "Aurora Client and Ephemera updates for every instance. Each update is reviewed first; nothing changes until you apply the selected instances."
+[aurora.update_center_check]
+en = "Check again"
+[aurora.update_center_checking]
+en = "Checking every instance for updates..."
+[aurora.update_center_apply]
+en = "Apply selected (${count: usize})"
+[aurora.update_center_applying]
+en = "Updating instances"
+[aurora.update_center_apply_error]
+en = "Some updates failed"
+[aurora.update_center_disable_conflicts]
+en = "Disable conflicting mods (Sodium, Iris, VulkanMod, Nvidium) when updating"
+[aurora.update_center_downloads]
+en = "${count: usize} verified download(s), shared across instances"
+[aurora.update_center_empty]
+en = "No instance has Aurora Client or Ephemera installed yet."
+[aurora.update_center_status_pending]
+en = "Update available"
+[aurora.update_center_status_current]
+en = "Up to date"
+[aurora.update_center_status_failed]
+en = "Check failed"
+[aurora.update_center_status_blocked]
+en = "Can't update now"
+[aurora.update_center_product_current]
+en = "${name: &str} ${version: &str} is up to date"
+[aurora.update_center_loader]
+en = "Fabric Loader ${from: &str} → ${to: &str}"
+[aurora.update_center_verified]
+en = "SHA-256 verified JAR, ${size: &str} MiB"
+[aurora.update_center_conflicts]
+en = "Conflicts: ${names: &str}"
+[aurora.update_center_results]
+en = "${succeeded: usize} update(s) applied, ${failed: usize} failed or skipped. Failed updates left the instance as it was."
+[aurora.restore_points_title]
+en = "Restore points"
+[aurora.restore_points_scope]
+en = "A restore point saves this instance's mods and config folders. Worlds are not included; use World Backups for them. Aurora also takes one before Aurora updates and Mod Bisect."
+[aurora.restore_points_label_placeholder]
+en = "Optional label (e.g. Before modpack update)"
+[aurora.restore_points_create]
+en = "Create restore point"
+[aurora.restore_points_creating]
+en = "Creating restore point..."
+[aurora.restore_points_restoring]
+en = "Restoring mods and config..."
+[aurora.restore_points_deleting]
+en = "Deleting restore point..."
+[aurora.restore_points_loading]
+en = "Loading restore points..."
+[aurora.restore_points_empty]
+en = "No restore points yet."
+[aurora.restore_points_running]
+en = "Close Minecraft to create or restore a restore point."
+[aurora.restore_points_reason_manual]
+en = "Manual"
+[aurora.restore_points_reason_update]
+en = "Before Aurora update"
+[aurora.restore_points_reason_bisect]
+en = "Before Mod Bisect"
+[aurora.restore_points_reason_restore]
+en = "Before restore"
+[aurora.restore_points_files]
+en = "${count: usize} files"
+[aurora.restore_points_skipped]
+en = "shared, not saved: ${trees: &str}"
+[aurora.restore_points_preview]
+en = "Changes"
+[aurora.restore_points_no_changes]
+en = "Restoring this point would change nothing."
+[aurora.restore_points_adds]
+en = "Adds back"
+[aurora.restore_points_removes]
+en = "Removes"
+[aurora.restore_points_replaces]
+en = "Replaces"
+[aurora.restore_points_more]
+en = "...and ${count: usize} more"
+[aurora.restore_points_confirm_restore_title]
+en = "Restore mods and config from ${time: &str}?"
+[aurora.restore_points_confirm_restore_body]
+en = "Your current mods and config folders are replaced. Aurora saves them as a 'Before restore' point first, so you can undo this. Worlds are not touched."
+[aurora.restore_points_confirm_restore_button]
+en = "Restore"
+[aurora.restore_points_confirm_delete_title]
+en = "Delete the restore point from ${time: &str}?"
+[aurora.restore_points_confirm_delete_body]
+en = "Files only this restore point kept are removed. Your instance is not changed."
+[aurora.restore_points_created_toast]
+en = "Restore point created (${count: usize} files)."
+[aurora.restore_points_restored_toast]
+en = "Mods and config restored (${changes: &str})."
+[aurora.benchmark_title]
+en = "A/B Benchmark"
+[aurora.benchmark_desc]
+en = "Launches the instance twice, once with each configuration, and compares frame times. Each run waits for the game to load, then measures for the chosen time."
+[aurora.benchmark_preset_ephemera]
+en = "Ephemera off vs on"
+[aurora.benchmark_preset_gc]
+en = "Balanced vs Performance"
+[aurora.benchmark_config]
+en = "Configuration ${side: &str}"
+[aurora.benchmark_mode]
+en = "Performance mode"
+[aurora.benchmark_keep]
+en = "Keep"
+[aurora.benchmark_on]
+en = "On"
+[aurora.benchmark_off]
+en = "Off"
+[aurora.benchmark_target]
+en = "Quick Play target"
+[aurora.benchmark_target_menu]
+en = "Main menu"
+[aurora.benchmark_load]
+en = "Loading time"
+[aurora.benchmark_length]
+en = "Measured time"
+[aurora.benchmark_restore_note]
+en = "The instance's mods and performance mode are restored afterwards, even if a run fails or is cancelled. Frame times come from Aurora's frame benchmark (aurora-benchmark.json or the game log)."
+[aurora.benchmark_close_first]
+en = "Close Minecraft before running a benchmark."
+[aurora.benchmark_same_configs]
+en = "Configurations A and B are the same."
+[aurora.benchmark_run]
+en = "Run benchmark"
+[aurora.benchmark_running]
+en = "Running benchmark"
+[aurora.benchmark_failed]
+en = "Benchmark failed"
+[aurora.benchmark_result]
+en = "Result"
+[aurora.benchmark_result_facts]
+en = "${time: &str} · ${seconds: u32}s per run · ${target: &str}"
+[aurora.benchmark_avg_fps]
+en = "Average FPS"
+[aurora.benchmark_low_fps]
+en = "1% low FPS"
+[aurora.benchmark_p99]
+en = "99th percentile frame time"
+[aurora.benchmark_gc]
+en = "GC pause time"
+[aurora.benchmark_from_log]
+en = "Some figures were read from the game log."
+[aurora.benchmark_history]
+en = "Recent comparisons"

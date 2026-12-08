@@ -117,6 +117,58 @@ pub enum MessageToBackend {
         product: AuroraProduct,
         channel: tokio::sync::oneshot::Sender<Result<(), Arc<str>>>,
     },
+    /// Checks every instance for pending Aurora Client and Ephemera updates and reviews each one without changing
+    /// any files (Update Center).
+    PlanAuroraUpdates {
+        channel: tokio::sync::oneshot::Sender<UpdateCenterPlan>,
+    },
+    /// Applies the selected reviewed updates one instance at a time through the transactional update path.
+    ApplyAuroraUpdateBatch {
+        items: Vec<(InstanceID, InstanceContentID)>,
+        conflict_resolution: AuroraConflictResolution,
+        modal_action: ModalAction,
+        channel: tokio::sync::oneshot::Sender<Vec<UpdateCenterApplyResult>>,
+    },
+    /// Lists an instance's restore points (snapshots of `mods/` and `config/`), newest first.
+    ListRestorePoints {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Result<Vec<RestorePointSummary>, Arc<str>>>,
+    },
+    /// Takes a restore point of an instance's `mods/` and `config/` (requires the instance to be stopped).
+    CreateRestorePoint {
+        id: InstanceID,
+        label: Option<Arc<str>>,
+        channel: tokio::sync::oneshot::Sender<Result<RestorePointSummary, Arc<str>>>,
+    },
+    /// Shows what restoring a restore point would change right now.
+    PreviewRestorePoint {
+        id: InstanceID,
+        point_id: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<RestorePointDiff, Arc<str>>>,
+    },
+    /// Restores `mods/` and `config/` from a restore point, keeping a `Before restore` point of the current state.
+    RestoreRestorePoint {
+        id: InstanceID,
+        point_id: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<RestorePointRestored, Arc<str>>>,
+    },
+    DeleteRestorePoint {
+        id: InstanceID,
+        point_id: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<(), Arc<str>>>,
+    },
+    /// Runs an A/B benchmark on an instance and always restores its original mods and performance mode afterwards.
+    RunBenchmark {
+        id: InstanceID,
+        request: BenchmarkRequest,
+        modal_action: ModalAction,
+        channel: tokio::sync::oneshot::Sender<Result<BenchmarkComparison, Arc<str>>>,
+    },
+    /// Recent A/B benchmark comparisons for an instance, newest first.
+    GetBenchmarkHistory {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Vec<BenchmarkComparison>>,
+    },
     /// Enables or disables mods in an instance's `mods/` folder by exact file name.
     SetModsEnabledByFilename {
         id: InstanceID,
@@ -986,4 +1038,144 @@ pub struct RecoveryCleanupReport {
     pub removed_corrupt_cache_files: usize,
     pub cleared_metadata_cache: bool,
     pub reclaimed_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCenterProductPlan {
+    pub product: AuroraProduct,
+    pub content_id: InstanceContentID,
+    pub current_version: Arc<str>,
+    /// `None` when the installed version is already the newest compatible release.
+    pub target_version: Option<Arc<str>>,
+    pub sha256: Option<Arc<str>>,
+    pub size_bytes: Option<u64>,
+    pub fabric_loader_upgrade: Option<(Arc<str>, Arc<str>)>,
+    pub conflicts: Vec<AuroraModConflict>,
+    pub error: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCenterStatus {
+    UpToDate,
+    Pending,
+    /// Pending, but not applicable right now (the reason is shown).
+    Blocked(Arc<str>),
+    CheckFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCenterInstancePlan {
+    pub id: InstanceID,
+    pub name: Arc<str>,
+    pub minecraft_version: Arc<str>,
+    pub status: UpdateCenterStatus,
+    pub products: Vec<UpdateCenterProductPlan>,
+    /// Enabled renderer mods (Sodium, Iris, VulkanMod, Nvidium) in the instance.
+    pub renderer_conflicts: Vec<AuroraModConflict>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateCenterPlan {
+    /// Instances with Aurora Client or Ephemera installed, actionable ones first.
+    pub instances: Vec<UpdateCenterInstancePlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCenterApplyResult {
+    pub id: InstanceID,
+    pub instance_name: Arc<str>,
+    pub product: AuroraProduct,
+    /// A success message, or why the update failed (the instance is left as it was).
+    pub result: Result<Arc<str>, Arc<str>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestorePointReason {
+    Manual,
+    BeforeAuroraUpdate,
+    BeforeModBisect,
+    BeforeRestore,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestorePointDiff {
+    /// Files a restore adds back.
+    pub added: Vec<Arc<str>>,
+    /// Files a restore removes.
+    pub removed: Vec<Arc<str>>,
+    /// Files a restore replaces.
+    pub changed: Vec<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestorePointSummary {
+    pub id: Arc<str>,
+    pub created_at_ms: u64,
+    pub reason: RestorePointReason,
+    pub label: Option<Arc<str>>,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    /// The change from the previous restore point; `None` for the oldest.
+    pub delta_from_previous: Option<RestorePointDiff>,
+    /// Folders that were shared through a sync group and are never restored.
+    pub skipped_trees: Vec<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestorePointRestored {
+    pub restored: RestorePointSummary,
+    pub safety_point: Option<RestorePointSummary>,
+    pub diff: RestorePointDiff,
+}
+
+/// One side of an A/B benchmark. `None` keeps the instance's own setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BenchmarkVariant {
+    pub ephemera_enabled: Option<bool>,
+    pub performance_mode: Option<PerformanceMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BenchmarkRequest {
+    pub config_a: BenchmarkVariant,
+    pub config_b: BenchmarkVariant,
+    /// Seconds measured after the game has had `load_seconds` to load the target.
+    pub run_seconds: u32,
+    pub load_seconds: u32,
+    pub quick_play: Option<QuickPlayLaunch>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchmarkMetrics {
+    pub avg_fps: f64,
+    pub one_percent_low_fps: f64,
+    pub p99_frame_ms: f64,
+    pub gc_pause_ms: Option<f64>,
+    pub from_game_log: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BenchmarkMetricDelta {
+    pub a: f64,
+    pub b: f64,
+    /// B's change relative to A, in percent.
+    pub percent: f64,
+    pub higher_is_better: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchmarkComparison {
+    pub id: Arc<str>,
+    pub instance_name: Arc<str>,
+    pub created_at_ms: u64,
+    pub run_seconds: u32,
+    pub target: Option<Arc<str>>,
+    pub label_a: Arc<str>,
+    pub label_b: Arc<str>,
+    pub metrics_a: BenchmarkMetrics,
+    pub metrics_b: BenchmarkMetrics,
+    pub avg_fps: BenchmarkMetricDelta,
+    pub one_percent_low_fps: BenchmarkMetricDelta,
+    pub p99_frame_ms: BenchmarkMetricDelta,
+    pub gc_pause_ms: Option<BenchmarkMetricDelta>,
 }

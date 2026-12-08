@@ -344,6 +344,14 @@ impl HomePage {
             .hover(|style| style.underline())
             .child(t::aurora::show_all_instances())
             .on_click(|_, window, cx| root::switch_page(PageType::Instances, &[], window, cx));
+        let updates = div()
+            .id("home-update-center")
+            .text_sm()
+            .text_color(lifted_link(cx))
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .child(t::aurora::update_center_title())
+            .on_click(|_, window, cx| root::switch_page(PageType::UpdateCenter, &[], window, cx));
 
         components::card(cx)
             .flex()
@@ -358,6 +366,8 @@ impl HomePage {
                     .child(div().text_sm().text_color(muted).child("\u{b7}"))
                     .child(div().text_sm().text_color(muted).child(t::aurora::instance_count(&instances.len().to_string())))
                     .child(div().flex_1())
+                    .child(updates)
+                    .child(div().text_sm().text_color(muted).child("\u{b7}"))
                     .child(all),
             )
             // Rows stay full: four tiles are two by two, five or six are three across.

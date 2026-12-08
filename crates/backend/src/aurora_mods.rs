@@ -408,7 +408,7 @@ impl BackendState {
         })
     }
 
-    async fn try_apply_aurora_update_inner(
+    pub(crate) async fn try_apply_aurora_update_inner(
         self: &Arc<Self>,
         instance_id: InstanceID,
         content_id: InstanceContentID,
@@ -443,6 +443,10 @@ impl BackendState {
                 return Err("The instance changed while preparing the update. Review the update again.".into());
             }
             require_private_mods_dir(&root_path, &mods_dir)?;
+            if this.benchmarking.lock().contains(&instance_id) {
+                return Err("A benchmark is running on this instance.".into());
+            }
+            this.create_automatic_restore_point(instance_id, aurora::restore_points::RestoreReason::BeforeAuroraUpdate)?;
             if old.path.parent() != Some(mods_dir.as_path())
                 || !fs::symlink_metadata(&old.path).is_ok_and(|meta| meta.is_file() && !is_reparse_or_symlink(&meta))
                 || !matches!(crate::fs::check_sha1_hash(&old.path, old.content_summary.hash), Ok(true))

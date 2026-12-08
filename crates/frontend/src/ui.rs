@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}}, entity::{
         DataEntities, account::AccountExt, instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, home::HomePage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
+    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, home::HomePage, skins_page::SkinsPage, syncing_page::SyncingPage, update_center::UpdateCenterPage}, png_render_cache,
 };
 
 pub struct LauncherUI {
@@ -51,6 +51,7 @@ pub enum PageType {
     },
     Import,
     Syncing,
+    UpdateCenter,
     ModrinthProject {
         project_id: SharedString,
         project_title: SharedString,
@@ -83,6 +84,7 @@ impl PageType {
             },
             PageType::Import => t::import::label().into(),
             PageType::Syncing => t::instance::sync::label().into(),
+            PageType::UpdateCenter => t::aurora::update_center_title().into(),
             PageType::ModrinthProject { project_title, .. } => project_title.clone(),
             // The instance's header shows its version and loader, so the title is just its name.
             PageType::InstancePage { name } => name.clone(),
@@ -99,6 +101,7 @@ pub enum LauncherPage {
     Curseforge(Entity<CurseforgeSearchPage>),
     Import(Entity<ImportPage>),
     Syncing(Entity<SyncingPage>),
+    UpdateCenter(Entity<UpdateCenterPage>),
     ModrinthProject(Entity<ModrinthProjectPage>),
     InstancePage(Entity<InstancePage>),
 }
@@ -119,6 +122,7 @@ impl LauncherPage {
             LauncherPage::Curseforge(entity) => process(entity, window, cx),
             LauncherPage::Import(entity) => process(entity, window, cx),
             LauncherPage::Syncing(entity) => process(entity, window, cx),
+            LauncherPage::UpdateCenter(entity) => process(entity, window, cx),
             LauncherPage::ModrinthProject(entity) => process(entity, window, cx),
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
         };
@@ -362,6 +366,9 @@ impl LauncherUI {
             PageType::Syncing => {
                 Ok(LauncherPage::Syncing(cx.new(|cx| SyncingPage::new(data, window, cx))))
             },
+            PageType::UpdateCenter => {
+                Ok(LauncherPage::UpdateCenter(cx.new(|cx| UpdateCenterPage::new(data, window, cx))))
+            },
             PageType::ModrinthProject { project_id, install_for, project_title } => {
                 let install_for_id = install_for.as_ref().map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
 
@@ -520,6 +527,7 @@ impl Render for LauncherUI {
             ("Minecraft", &[
                 (true, t::aurora::home(), PandoraIcon::House, PageType::Home),
                 (true, t::instance::title(), PandoraIcon::Box, PageType::Instances),
+                (true, t::aurora::update_center_title(), PandoraIcon::RefreshCcw, PageType::UpdateCenter),
             ]),
             (t::instance::content::title(), &[
                 (true, modrinth_label(), PandoraIcon::Compass, PageType::Modrinth { installing_for: None }),
@@ -928,6 +936,7 @@ fn nav_symbol(page: &PageType) -> &'static str {
         PageType::Skins => "checkroom",
         PageType::Import => "download",
         PageType::Syncing => "autorenew",
+        PageType::UpdateCenter => "system_update",
     }
 }
 

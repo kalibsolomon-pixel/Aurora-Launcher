@@ -8,3 +8,4 @@ pub mod page;
 pub mod home;
 pub mod skins_page;
 pub mod syncing_page;
+pub mod update_center;

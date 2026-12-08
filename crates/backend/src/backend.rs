@@ -244,6 +244,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
             secret_storage,
             login_semaphore: Arc::new(Semaphore::new(1)),
             maintenance: Semaphore::new(1),
+            benchmarking: Default::default(),
             cached_minecraft_profiles: Default::default(),
             skin_manager: Default::default(),
             server_list_pinger: Arc::new(ServerListPinger::new()),
@@ -306,6 +307,8 @@ pub struct BackendState {
     pub login_semaphore: Arc<Semaphore>,
     // Reserves filesystem changes against launch startup without holding instance state during disk I/O.
     pub(crate) maintenance: Semaphore,
+    /// Instances an A/B benchmark currently owns; other changes to their mods and settings wait until it finishes.
+    pub(crate) benchmarking: Mutex<FxHashSet<InstanceID>>,
     pub cached_minecraft_profiles: Arc<RwLock<FxHashMap<Uuid, CachedMinecraftProfile>>>,
     pub skin_manager: Arc<RwLock<SkinManager>>,
     pub server_list_pinger: Arc<ServerListPinger>,

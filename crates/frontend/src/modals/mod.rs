@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod add_aurora;
+pub mod benchmark;
 pub mod bug_report;
 pub mod change_version;
 pub mod create_instance;
@@ -11,6 +12,7 @@ pub mod generic;
 pub mod manual_curseforge_downloads;
 pub mod modrinth_install;
 pub mod move_instance_to_group;
+pub mod restore_points;
 pub mod select_icon;
 pub mod unzip_modpack;
 pub mod update_prompt;

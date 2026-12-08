@@ -232,6 +232,13 @@ impl BackendState {
             .try_acquire()
             .map_err(|_| Arc::from("Another maintenance operation is active."))?;
         let (root_path, mods_dir) = self.bisect_paths_checked(id, true)?;
+        if self.benchmarking.lock().contains(&id) {
+            return Err(Arc::from("A benchmark is running on this instance."));
+        }
+        if aurora::bisect::load(&root_path).map_err(|e| Arc::<str>::from(e.to_string()))?.is_none() {
+            self.create_automatic_restore_point(id, aurora::restore_points::RestoreReason::BeforeModBisect)
+                .map_err(Arc::<str>::from)?;
+        }
         let session = aurora::bisect::start(&root_path, &mods_dir).map_err(|e| Arc::<str>::from(e.to_string()))?;
         tokio::task::spawn(Instance::load_content(self.clone(), id, ContentFolder::Mods));
         Ok(bisect_view_to_state(session.to_view()))

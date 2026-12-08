@@ -174,6 +174,27 @@ impl InstancePage {
                 move |_, window, cx| crate::open_folder(&dot_minecraft, window, cx)
             });
 
+        let restore_points = action_button("instance_restore_points", ActionKind::Neutral, CONTROL_LG, cx)
+            .w(CONTROL_LG)
+            .px_0()
+            .child(PandoraIcon::Clock)
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(t::aurora::restore_points_title()).build(window, cx))
+            .on_click({
+                let (id, backend_handle) = (entry.id, self.data.backend_handle.clone());
+                move |_, window, cx| {
+                    crate::modals::restore_points::open_restore_points_modal(id, backend_handle.clone(), window, cx)
+                }
+            });
+        let benchmark = action_button("instance_benchmark", ActionKind::Neutral, CONTROL_LG, cx)
+            .w(CONTROL_LG)
+            .px_0()
+            .child(PandoraIcon::ChartNoAxesCombined)
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(t::aurora::benchmark_title()).build(window, cx))
+            .on_click({
+                let (id, backend_handle) = (entry.id, self.data.backend_handle.clone());
+                move |_, window, cx| crate::modals::benchmark::open_benchmark_modal(id, backend_handle.clone(), window, cx)
+            });
+
         components::card(cx)
             .flex()
             .flex_row()
@@ -186,6 +207,8 @@ impl InstancePage {
                 .gap(SPACE_2)
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(entry.name.clone()))
                 .child(chips))
+            .child(restore_points)
+            .child(benchmark)
             .child(open_folder)
             .child(status_actions(&entry, &self.data, cx))
     }
