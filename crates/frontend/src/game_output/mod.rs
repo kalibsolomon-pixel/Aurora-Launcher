@@ -17,7 +17,7 @@ use bridge::{game_output::GameOutputLogLevel, message::GameOutputMsg};
 
 use crate::aurora_ui::tokens::{FIELD_SM, SCROLLBAR_GUTTER, SPACE_2, SPACE_3};
 
-use crate::{CloseWindow, icon::PandoraIcon};
+use crate::{CloseWindow, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 struct CachedShapedLogLevels {
     fatal: Arc<ShapedLine>,
@@ -36,7 +36,8 @@ struct CachedShapedLines {
     item_lines: LruCache<usize, WrappedLines, FxBuildHasher>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LogSeverityFilter {
     #[default]
     All,
@@ -122,6 +123,9 @@ pub struct GameOutput {
     _receive_lines_task: Task<()>,
 }
 
+const MAX_LOG_ITEMS: usize = 20_000;
+const TRIM_LOG_BATCH: usize = 4_000;
+
 impl GameOutput {
     pub fn new(
         mut receiver: tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>,
@@ -132,15 +136,20 @@ impl GameOutput {
                 let Some(msg) = receiver.recv().await else {
                     return;
                 };
+                let mut batch_len = 1usize;
                 _ = output.update(cx, |output, cx| {
                     output.pending.push(msg);
 
                     while let Ok(msg) = receiver.try_recv() {
                         output.pending.push(msg);
+                        batch_len += 1;
                     }
 
                     cx.notify();
                 });
+                if batch_len > 32 {
+                    cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
+                }
             }
         });
 
@@ -165,7 +174,7 @@ impl GameOutput {
                     item_lines: LruCache::with_hasher(NonZeroUsize::new(256).unwrap(), FxBuildHasher),
                 },
                 search_query: SharedString::new_static(""),
-                severity_filter: LogSeverityFilter::All,
+                severity_filter: InterfaceConfig::get(cx).log_severity_filter,
             }),
             time_column_width: Default::default(),
             level_column_width: Default::default(),
@@ -245,6 +254,23 @@ impl GameOutput {
                 highlighted_text,
                 skip,
             });
+        }
+
+        // Bound live log buffer so long modded Minecraft sessions never leak unbounded RAM.
+        if item_state.items.len() > MAX_LOG_ITEMS {
+            let drop_count = (item_state.items.len() - MAX_LOG_ITEMS) + TRIM_LOG_BATCH;
+            let drop_count = drop_count.min(item_state.items.len());
+            item_state.items.drain(..drop_count);
+            item_state.total_line_count = 0;
+            let mut lengths = Vec::with_capacity(item_state.items.len());
+            for (idx, item) in item_state.items.iter_mut().enumerate() {
+                item.index = idx;
+                item_state.total_line_count += item.total_lines;
+                lengths.push(item.total_lines);
+            }
+            item_state.item_sizes = FenwickTree::from_iter(lengths);
+            item_state.last_scrolled_item = item_state.last_scrolled_item.saturating_sub(drop_count);
+            item_state.cached_shaped_lines.item_lines.clear();
         }
     }
 }
@@ -1034,7 +1060,7 @@ impl GameOutputRoot {
             game_output,
             search_state,
             search_query: SharedString::default(),
-            severity_filter: LogSeverityFilter::All,
+            severity_filter: InterfaceConfig::get(cx).log_severity_filter,
             _search_task: Task::ready(()),
             _search_input_subscription,
             focus_handle,
@@ -1082,6 +1108,7 @@ impl GameOutputRoot {
     fn set_severity_filter(&mut self, severity: LogSeverityFilter, window: &mut Window, cx: &mut Context<Self>) {
         if self.severity_filter != severity {
             self.severity_filter = severity;
+            InterfaceConfig::get_mut(cx).log_severity_filter = severity;
             self.apply_filters(window, cx);
             cx.notify();
         }

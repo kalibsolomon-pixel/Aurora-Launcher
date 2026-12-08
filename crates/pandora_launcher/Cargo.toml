@@ -8,6 +8,9 @@ build = "build.rs"
 name = "aurora-launcher"
 path = "src/main.rs"
 
+[features]
+deadlock-detection = ["parking_lot/deadlock_detection"]
+
 [dependencies]
 frontend.workspace = true
 backend.workspace = true

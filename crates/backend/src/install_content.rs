@@ -816,11 +816,12 @@ impl BackendState {
                     }
                     progress.set_count(2);
 
-                    if !crate::fs::check_sha1_hash(&path, hash).unwrap_or(false) {
-                        crate::fs::write_safe(&path, &data)?;
+                    if !crate::verify_cache::check_verified_sha1(&path, hash, Some(data.len() as u64)) {
+                        crate::fs::write_atomic(&path, &data)?;
+                        crate::verify_cache::record_verified_sha1(&path, hash);
                     }
 
-                    Ok::<_, ContentInstallError>((Arc::<Path>::from(path), mod_metadata_manager.get_bytes(&data, extension.as_deref())))
+                    Ok::<_, ContentInstallError>((Arc::<Path>::from(path), mod_metadata_manager.get_bytes_with_hash(&data, hash, extension.as_deref())))
                 }).await.map_err(std::io::Error::other)??;
 
                 tracker.set_count(3);
@@ -1089,16 +1090,13 @@ impl BackendState {
         let hash_as_str = hex::encode(sha1);
 
         let hash_folder = self.directories.content_library_dir.join(&hash_as_str[..2]);
-        let _ = tokio::fs::create_dir_all(&hash_folder).await;
-        let mut path = hash_folder.join(hash_as_str);
+        let mut path = hash_folder.join(&hash_as_str);
 
         if let Some(extension) = name.extension {
             path.set_extension(extension);
         }
 
         let path: Arc<Path> = path.into();
-
-        let _permit = self.content_install_semaphore.acquire().await.unwrap();
 
         let _signal = crate::fs::lock_file(path.clone()).await;
 
@@ -1116,73 +1114,145 @@ impl BackendState {
         let valid_hash_on_disk = {
             let path = path.clone();
             tokio::task::spawn_blocking(move || {
-                crate::fs::check_sha1_hash(&path, sha1).unwrap_or(false)
+                crate::verify_cache::check_verified_sha1(&path, sha1, Some(size as u64))
             }).await.unwrap()
         };
 
         if valid_hash_on_disk {
             tracker.set_count(size);
             tracker.set_finished(ProgressTrackerFinishType::Normal);
-            let summary = self.mod_metadata_manager.get_path(&path);
+            let mod_metadata_manager = self.mod_metadata_manager.clone();
+            let path_for_meta = path.clone();
+            let summary = tokio::task::spawn_blocking(move || {
+                mod_metadata_manager.get_path_with_hash(&path_for_meta, sha1)
+            }).await.map_err(std::io::Error::other)?;
             return Ok((path, summary));
         }
 
-        let mut builder = self.http_client_provider.redirecting().get(&*url)
-            .header("modrinth-download-meta", serde_json::to_string(&download_meta).unwrap_or_default());
+        let _ = tokio::fs::create_dir_all(&hash_folder).await;
 
-        if let Ok(url) = url::Url::parse(&*url) {
-            if let Some(host) = url.host_str() && host.ends_with("forgecdn.net") && let Some(api_key) = CURSEFORGE_API_KEY {
+        let parsed_host_is_forgecdn = url::Url::parse(&*url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.ends_with("forgecdn.net")))
+            .unwrap_or(false);
+        let download_meta_header = serde_json::to_string(&download_meta).unwrap_or_default();
+
+        // Acquire download concurrency permit only for the network transfer itself.
+        let permit = self.content_install_semaphore.acquire().await.unwrap();
+
+        let mut attempt = 0u32;
+        let mut last_err: Option<ContentInstallError> = None;
+        let mut response_opt = None;
+        while attempt < 3 {
+            attempt += 1;
+            let mut builder = self.http_client_provider.redirecting().get(&*url)
+                .header("modrinth-download-meta", &download_meta_header);
+            if parsed_host_is_forgecdn && let Some(api_key) = CURSEFORGE_API_KEY {
                 builder = builder.header("x-api-key", api_key);
             }
+            match builder.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status == StatusCode::OK {
+                        response_opt = Some(resp);
+                        break;
+                    }
+                    let retryable = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+                    last_err = Some(ContentInstallError::NotOK(status));
+                    if !retryable || attempt == 3 {
+                        break;
+                    }
+                },
+                Err(err) => {
+                    last_err = Some(ContentInstallError::Reqwest(err));
+                    if attempt == 3 {
+                        break;
+                    }
+                },
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(150 * u64::from(attempt))).await;
         }
 
-        let response = builder.send().await?;
+        let response = match response_opt {
+            Some(resp) => resp,
+            None => return Err(last_err.unwrap()),
+        };
 
-        if response.status() != StatusCode::OK {
-            return Err(ContentInstallError::NotOK(response.status()));
-        }
+        let mut temp_path = path.to_path_buf();
+        temp_path.add_extension(format!("{}.part", rand::RngCore::next_u32(&mut rand::thread_rng())));
 
-        let mut file = std::fs::File::create(&path)?;
+        let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
+        let writer_temp_path = temp_path.clone();
+        let writer_final_path = path.clone();
+        let writer_task = tokio::task::spawn_blocking(move || -> Result<(), ContentInstallError> {
+            let file = std::fs::File::create(&writer_temp_path)?;
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+            let mut hasher = Sha1::new();
+            let mut total_bytes = 0usize;
+
+            while let Some(chunk) = chunk_rx.blocking_recv() {
+                total_bytes += chunk.len();
+                hasher.update(&chunk);
+                writer.write_all(&chunk)?;
+            }
+            writer.flush()?;
+            drop(writer);
+
+            let actual_hash = hasher.finalize();
+            let wrong_hash = *actual_hash != sha1;
+            let wrong_size = total_bytes != size;
+            if wrong_hash || wrong_size {
+                let _ = std::fs::remove_file(&writer_temp_path);
+                if wrong_hash {
+                    log::warn!("Expected hash {}, got {}", hex::encode(sha1), hex::encode(actual_hash));
+                    return Err(ContentInstallError::WrongHash);
+                }
+                return Err(ContentInstallError::WrongFilesize);
+            }
+
+            if let Err(err) = std::fs::rename(&writer_temp_path, &writer_final_path) {
+                let _ = std::fs::remove_file(&writer_temp_path);
+                return Err(ContentInstallError::IoError(err));
+            }
+            crate::verify_cache::record_verified_sha1(&writer_final_path, sha1);
+            Ok(())
+        });
 
         use futures::StreamExt;
         let mut stream = response.bytes_stream();
-
-        let mut total_bytes = 0;
-
-        let mut hasher = Sha1::new();
+        let mut stream_err: Option<reqwest::Error> = None;
         while let Some(item) = stream.next().await {
-            let item = item?;
-
-            total_bytes += item.len();
-            tracker.add_count(item.len());
-
-            hasher.write_all(&item)?;
-            file.write_all(&item)?;
-        }
-
-        tracker.set_finished(ProgressTrackerFinishType::Normal);
-
-        let actual_hash = hasher.finalize();
-
-        let wrong_hash = *actual_hash != sha1;
-        let wrong_size = total_bytes != size;
-
-        if wrong_hash || wrong_size {
-            let _ = file.set_len(0);
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-
-            if wrong_hash {
-                log::warn!("Expected hash {}, got {}", hex::encode(sha1), hex::encode(actual_hash));
-                return Err(ContentInstallError::WrongHash);
-            } else if wrong_size {
-                return Err(ContentInstallError::WrongFilesize);
-            } else {
-                unreachable!();
+            match item {
+                Ok(chunk) => {
+                    let len = chunk.len();
+                    if chunk_tx.send(chunk).await.is_err() {
+                        break;
+                    }
+                    tracker.add_count(len);
+                },
+                Err(err) => {
+                    stream_err = Some(err);
+                    break;
+                },
             }
         }
+        drop(chunk_tx);
+        drop(permit);
 
-        let summary = self.mod_metadata_manager.get_path(&path);
+        if let Some(err) = stream_err {
+            let _ = writer_task.await;
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(ContentInstallError::Reqwest(err));
+        }
+
+        writer_task.await.map_err(std::io::Error::other)??;
+        tracker.set_finished(ProgressTrackerFinishType::Normal);
+
+        let mod_metadata_manager = self.mod_metadata_manager.clone();
+        let path_for_meta = path.clone();
+        let summary = tokio::task::spawn_blocking(move || {
+            mod_metadata_manager.get_path_with_hash(&path_for_meta, sha1)
+        }).await.map_err(std::io::Error::other)?;
         Ok((path, summary))
     }
 }

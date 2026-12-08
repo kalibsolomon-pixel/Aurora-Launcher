@@ -27,7 +27,7 @@ use crate::{
     component::quick_play::{self, LaunchTarget},
     entity::{
         DataEntities,
-        instance::{InstanceEntries, InstanceEntry},
+        instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceRemovedEvent},
     },
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
@@ -54,7 +54,10 @@ pub struct HomePage {
     serials: FxHashMap<InstanceID, (AtomicOptionSerial, AtomicOptionSerial)>,
     /// Re-render when an instance, its worlds or its servers change.
     observers: FxHashMap<InstanceID, [Subscription; 3]>,
+    instances_dirty: bool,
     _instances_subscription: Subscription,
+    /// Adding or removing an instance emits an event without notifying observers.
+    _membership_subscriptions: [Subscription; 2],
 }
 
 enum QuickPlayRows {
@@ -73,16 +76,31 @@ impl HomePage {
     pub fn new(data: &DataEntities, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let _instances_subscription = cx.observe(&data.instances, |this, _, cx| {
             this.instance_snapshot = None;
+            this.instances_dirty = true;
             this.invalidate_quick_play(cx);
         });
+        let _membership_subscriptions = [
+            cx.subscribe(&data.instances, |this, _, _: &InstanceAddedEvent, cx| {
+                this.instance_snapshot = None;
+                this.instances_dirty = true;
+                this.invalidate_quick_play(cx);
+            }),
+            cx.subscribe(&data.instances, |this, _, _: &InstanceRemovedEvent, cx| {
+                this.instance_snapshot = None;
+                this.instances_dirty = true;
+                this.invalidate_quick_play(cx);
+            }),
+        ];
         Self {
             data: data.clone(),
-            showing_servers: false,
+            showing_servers: InterfaceConfig::get(cx).home_quick_play_showing_servers,
             quick_play_rows: None,
             instance_snapshot: None,
             serials: FxHashMap::default(),
             observers: FxHashMap::default(),
+            instances_dirty: true,
             _instances_subscription,
+            _membership_subscriptions,
         }
     }
 }
@@ -122,22 +140,24 @@ impl Page for HomePage {
 
 impl Render for HomePage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entities: Vec<Entity<InstanceEntry>> = self
-            .data
-            .instances
-            .read(cx)
-            .entries
-            .values()
-            .filter(|entry| entry.read(cx).name != schema::quickplay::INSTANCE_NAME)
-            .cloned()
-            .collect();
-        self.watch(&entities, cx);
-        let (instances, playtime) = self.instance_snapshot.get_or_insert_with(|| {
+        if self.instances_dirty || self.instance_snapshot.is_none() {
+            let entities: Vec<Entity<InstanceEntry>> = self
+                .data
+                .instances
+                .read(cx)
+                .entries
+                .values()
+                .filter(|entry| entry.read(cx).name != schema::quickplay::INSTANCE_NAME)
+                .cloned()
+                .collect();
+            self.watch(&entities, cx);
+            self.instances_dirty = false;
             let mut instances: Vec<InstanceEntry> = entities.iter().map(|entry| entry.read(cx).clone()).collect();
             instances.sort_by_key(|entry| std::cmp::Reverse(entry.playtime.last_played_unix_ms.unwrap_or(i64::MIN)));
             let playtime = quick_play::combined_playtime(instances.iter().map(|entry| &entry.playtime));
-            (instances.into(), playtime)
-        });
+            self.instance_snapshot = Some((instances.into(), playtime));
+        }
+        let (instances, playtime) = self.instance_snapshot.as_ref().unwrap();
         let instances = instances.clone();
         let playtime = *playtime;
         let Some(home_id) = home_instance(&self.data, cx) else {
@@ -206,11 +226,15 @@ impl HomePage {
                     .backend_handle
                     .send_with_serial(MessageToBackend::RequestLoadWorlds { id }, worlds_serial);
             }
-            servers_state.set_observed();
-            if servers_state.should_load() {
-                self.data
-                    .backend_handle
-                    .send_with_serial(MessageToBackend::RequestLoadServers { id }, servers_serial);
+            // Only load & ping servers when the Servers tab is selected,
+            // avoiding an unnecessary startup disk/DNS/TCP storm across all instances.
+            if self.showing_servers {
+                servers_state.set_observed();
+                if servers_state.should_load() {
+                    self.data
+                        .backend_handle
+                        .send_with_serial(MessageToBackend::RequestLoadServers { id }, servers_serial);
+                }
             }
         }
     }
@@ -359,6 +383,10 @@ impl HomePage {
                 entity.update(cx, |this, cx| {
                     if this.showing_servers != servers {
                         this.showing_servers = servers;
+                        InterfaceConfig::get_mut(cx).home_quick_play_showing_servers = servers;
+                        if servers {
+                            this.instances_dirty = true;
+                        }
                         this.invalidate_quick_play(cx);
                     }
                 })

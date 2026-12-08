@@ -1,5 +1,5 @@
 use std::{
-    borrow::Cow, fmt::Debug, path::{Path, PathBuf}, sync::Arc
+    borrow::Cow, fmt::Debug, path::{Path, PathBuf}, sync::Arc, time::Duration
 };
 
 use reqwest::RequestBuilder;
@@ -47,6 +47,11 @@ pub trait MetadataItem: Debug {
     fn data_hash(&self) -> Option<Ustr> {
         None
     }
+    /// How long a disk-cached copy (without a content hash) can be served immediately without
+    /// blocking on a network round-trip unless `force_reload` was requested.
+    fn disk_cache_ttl(&self) -> Option<Duration> {
+        None
+    }
 }
 
 fn parse_host(mut url: &str) -> &str {
@@ -78,6 +83,10 @@ impl MetadataItem for MinecraftVersionManifestMetadataItem {
         Some(Arc::clone(&metadata_manager.version_manifest_cache))
     }
 
+    fn disk_cache_ttl(&self) -> Option<Duration> {
+        Some(Duration::from_secs(15 * 60))
+    }
+
     fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
         states.minecraft_version_manifest.clone()
     }
@@ -107,6 +116,10 @@ impl MetadataItem for MojangJavaRuntimesMetadataItem {
 
     fn cache_file(&self, metadata_manager: &MetadataManager) -> Option<impl AsRef<Path> + Send + Sync + 'static> {
         Some(Arc::clone(&metadata_manager.mojang_java_runtimes_cache))
+    }
+
+    fn disk_cache_ttl(&self) -> Option<Duration> {
+        Some(Duration::from_secs(60 * 60))
     }
 
     fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
@@ -258,6 +271,10 @@ impl MetadataItem for FabricLoaderManifestMetadataItem {
         Some(Arc::clone(&metadata_manager.fabric_loader_manifest_cache))
     }
 
+    fn disk_cache_ttl(&self) -> Option<Duration> {
+        Some(Duration::from_secs(15 * 60))
+    }
+
     fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
         states.fabric_loader_manifest.clone()
     }
@@ -293,6 +310,10 @@ impl MetadataItem for FabricLaunchMetadataItem {
         path.push(self.minecraft_version.as_str());
         path.push(self.loader_version.as_str());
         Some(path)
+    }
+
+    fn disk_cache_ttl(&self) -> Option<Duration> {
+        Some(Duration::from_secs(7 * 24 * 60 * 60))
     }
 
     fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {

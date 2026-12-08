@@ -152,17 +152,27 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
         .child(div().text_sm().text_color(muted).truncate().child(summary))
         .child(
             // The range switch sits on the row it controls: the chart and its total, not the all-time figure above.
+            // In a narrow card the label gives way (truncating) so the tabs keep a small buffer from the card edge
+            // instead of being pushed past it.
             h_flex()
                 .pt(SPACE_2)
-                .gap(SPACE_2)
+                .gap(SPACE_3)
                 .items_center()
                 .text_sm()
-                .child(div().text_color(muted).child(range_label))
-                .when(range_secs > 0, |row| {
-                    row.child(div().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs)))
-                })
-                .child(div().flex_1())
-                .child(range_tabs),
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(SPACE_2)
+                        .items_center()
+                        .child(div().min_w_0().truncate().text_color(muted).child(range_label))
+                        .when(range_secs > 0, |row| {
+                            row.child(
+                                div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format_playtime(range_secs)),
+                            )
+                        }),
+                )
+                .child(range_tabs.mr(SPACE_1)),
         )
         // A range without play says so over the empty chart.
         .child(div().relative().flex().flex_col().flex_1().child(chart).when(range_secs == 0, |this| {
@@ -766,7 +776,7 @@ pub fn server_row(
         .ghost()
         .compact()
         .small()
-        .icon(PandoraIcon::Star)
+        .icon(PandoraIcon::favourite(is_favourite, cx))
         .tooltip(if is_favourite {
             t::aurora::server_favourite_remove()
         } else {
@@ -825,7 +835,7 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
                 .child(detail),
         )
         .children(actions)
-        .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM))
+        .child(bevel::overlay_glazed(bevel::Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, cx.theme().sidebar))
 }
 
 /// The theme-color Play or Join button of a Quick play row.

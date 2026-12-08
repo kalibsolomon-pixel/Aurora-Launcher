@@ -149,9 +149,12 @@ impl Render for Tooltip {
                     )
                 })
                 .when(bevel, |this| {
-                    this.child(crate::bevel::overlay(
+                    // Overlays are satin.
+                    this.child(crate::bevel::overlay_glazed(
                         crate::bevel::Bevel::Raised,
                         crate::bevel::BAND_MD,
+                        crate::bevel::Glaze::Satin,
+                        cx.theme().popover,
                     ))
                 }),
         )

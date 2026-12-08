@@ -217,7 +217,18 @@ impl RenderOnce for Switch {
                                 })
                                 // Aurora: a raised knob in a sunken track.
                                 .when(bevel, |this| {
-                                    this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_SM))
+                                    // Tiered glaze: an on knob is ceramic, like Aurora Client's knobs.
+                                    let glaze = if checked && !self.disabled {
+                                        crate::bevel::Glaze::Ceramic
+                                    } else {
+                                        crate::bevel::Glaze::None
+                                    };
+                                    this.child(crate::bevel::overlay_glazed(
+                                        crate::bevel::Bevel::Raised,
+                                        crate::bevel::BAND_SM,
+                                        glaze,
+                                        cx.theme().switch_thumb,
+                                    ))
                                 }),
                         )
                         .when(bevel, |this| {

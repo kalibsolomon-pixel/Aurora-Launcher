@@ -678,20 +678,33 @@ impl Instance {
             return Vec::new();
         };
 
-        let mut summaries = Vec::with_capacity(32);
+        let paths: Vec<std::path::PathBuf> = directory
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry.path()),
+                Err(err) => {
+                    log::error!("Error reading file in content folder: {:?}", err);
+                    None
+                },
+            })
+            .collect();
 
-        // todo: multithread?
-
-        for entry in directory {
-            let Ok(entry) = entry else {
-                log::error!("Error reading file in content folder: {:?}", entry.unwrap_err());
-                continue;
-            };
-
-            if let Some(summary) = create_instance_content_summary(&entry.path(), &mod_metadata_manager, for_loader, for_version) {
-                summaries.push(summary);
-            }
-        }
+        use rayon::prelude::*;
+        let mut summaries: Vec<InstanceContentSummary> = if paths.len() > 2 {
+            crate::ensure_rayon_pool();
+            paths
+                .par_iter()
+                .filter_map(|entry_path| {
+                    create_instance_content_summary(entry_path, &mod_metadata_manager, for_loader, for_version)
+                })
+                .collect()
+        } else {
+            paths
+                .iter()
+                .filter_map(|entry_path| {
+                    create_instance_content_summary(entry_path, &mod_metadata_manager, for_loader, for_version)
+                })
+                .collect()
+        };
 
         summaries.sort_by(|a, b| {
             a.content_summary.id.cmp(&b.content_summary.id)

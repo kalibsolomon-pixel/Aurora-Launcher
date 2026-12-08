@@ -60,7 +60,7 @@ impl<T: Serialize + for <'de> Deserialize<'de>> Persistent<T> {
 
         if let Ok(bytes) = serde_json::to_vec(&self.data) {
             if crate::fs::write_safe(&self.path, &bytes).is_ok() {
-                self.dirty = true;
+                self.dirty = false;
             }
         }
     }
@@ -82,6 +82,11 @@ impl<T: Serialize + for <'de> Deserialize<'de>> Persistent<T> {
             self.load_from_disk();
         }
 
+        &self.data
+    }
+
+    /// Reads the already-loaded in-memory data without checking `dirty` (useful right after `load`).
+    pub fn get_loaded(&self) -> &T {
         &self.data
     }
 

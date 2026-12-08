@@ -78,6 +78,7 @@ pub struct ThemeRegistry {
     default_themes: HashMap<ThemeMode, Rc<ThemeConfig>>,
     themes: HashMap<SharedString, Rc<ThemeConfig>>,
     has_custom_themes: bool,
+    watching: bool,
 }
 
 impl Global for ThemeRegistry {}
@@ -101,20 +102,43 @@ impl ThemeRegistry {
     {
         Self::global_mut(cx).themes_dir = themes_dir.clone();
 
-        // Load theme in the background.
+        // Load theme in the background only if custom theme JSON files exist.
         cx.spawn(async move |cx| {
-            _ = cx.update(|cx| {
-                if let Err(err) = Self::_watch_themes_dir(themes_dir, cx) {
-                    tracing::error!("Failed to watch themes directory: {}", err);
-                }
+            let has_custom_themes = std::fs::read_dir(&themes_dir)
+                .ok()
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                })
+                .unwrap_or(false);
 
-                Self::reload_themes(cx);
-                on_load(cx);
+            _ = cx.update(|cx| {
+                if has_custom_themes {
+                    if let Err(err) = Self::_watch_themes_dir(themes_dir, cx) {
+                        tracing::error!("Failed to watch themes directory: {}", err);
+                    }
+                    Self::reload_themes(cx);
+                    on_load(cx);
+                }
             });
         })
         .detach();
 
         Ok(())
+    }
+
+    /// Start watching the themes directory if `watch_dir` skipped it because it held no themes, creating the
+    /// directory if needed. Call this when the user is about to add a theme.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn ensure_watching(cx: &mut App) {
+        if Self::global(cx).watching {
+            return;
+        }
+        let themes_dir = Self::global(cx).themes_dir.clone();
+        if let Err(err) = Self::_watch_themes_dir(themes_dir, cx) {
+            tracing::error!("Failed to watch themes directory: {}", err);
+        }
     }
 
     /// Returns a reference to the map of themes (including default themes).
@@ -184,6 +208,9 @@ impl ThemeRegistry {
 
     #[cfg(not(target_family = "wasm"))]
     fn _watch_themes_dir(themes_dir: PathBuf, cx: &mut App) -> anyhow::Result<()> {
+        if Self::global(cx).watching {
+            return Ok(());
+        }
         if !themes_dir.exists() {
             std::fs::create_dir_all(&themes_dir)?;
         }
@@ -204,6 +231,7 @@ impl ThemeRegistry {
                     }
                 }
             })?;
+        Self::global_mut(cx).watching = true;
 
         cx.spawn(async move |cx| {
             use notify::Watcher as _;

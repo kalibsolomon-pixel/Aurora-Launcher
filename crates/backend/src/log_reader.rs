@@ -23,7 +23,19 @@ static REPLACEMENTS: Lazy<[(Regex, &'static str); 7]> = Lazy::new(|| {
     ]
 });
 
+#[inline]
+fn may_contain_sensitive_pattern(string: &str) -> bool {
+    string.contains("Users")
+        || string.contains("/home/")
+        || string.contains("SignedJWT:")
+        || string.contains("Session ID is ")
+        || string.contains("--accessToken")
+}
+
 pub fn replace(string: &str) -> Cow<'_, str> {
+    if !may_contain_sensitive_pattern(string) {
+        return Cow::Borrowed(string);
+    }
     let mut replaced = Cow::Borrowed(string);
     for (regex, replacement) in &*REPLACEMENTS {
         if let Cow::Owned(new) = regex.replace_all(&replaced, *replacement) {
@@ -1082,4 +1094,63 @@ impl LogReader {
 
 fn is_xml_whitespace(byte: u8) -> bool {
     matches!(byte, b'\r' | b'\n' | b'\t' | b' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::{REPLACEMENTS, replace};
+
+    #[test]
+    fn redacts_all_sensitive_patterns_and_borrows_normal_lines() {
+        let normal = "[12:34:56] [Render thread/INFO]: Loaded 142 advancements in 18 ms";
+        assert!(matches!(replace(normal), Cow::Borrowed(_)));
+        assert_eq!(replace(normal), normal);
+
+        assert_eq!(replace("SignedJWT: eyJhbGciOi.secret.sig ok"), "SignedJWT: ***** ok");
+        assert_eq!(replace("(Session ID is token:abc:def)"), "(Session ID is *****)");
+        assert_eq!(replace("args: [--accessToken, secret123, --uuid]"), "args: [--accessToken, *****, --uuid]");
+        assert_eq!(replace("path /home/alice/games/mc"), "path /home/*****/games/mc");
+        assert_eq!(replace("path /Users/alice/Library/mc"), "path /Users/*****/Library/mc");
+        assert_eq!(replace(r"path C:\Users\alice\AppData\mc"), r"path C:\Users\*****\AppData\mc");
+        assert_eq!(replace(r"path C:\\Users\\alice\\mc"), r"path C:\\Users\\*****\\mc");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_log_redaction_throughput() {
+        let lines: Vec<String> = (0..50_000)
+            .map(|i| format!("[12:34:56] [Render thread/INFO]: Loaded chunk ({i}, 0) with 256 entities in 1.2ms"))
+            .collect();
+
+        // Force lazy regex compilation before timing.
+        let _ = &*REPLACEMENTS;
+
+        let t0 = std::time::Instant::now();
+        let mut baseline_bytes = 0usize;
+        for line in &lines {
+            let mut out = Cow::Borrowed(line.as_str());
+            for (regex, replacement) in &*REPLACEMENTS {
+                if let Cow::Owned(new) = regex.replace_all(&out, *replacement) {
+                    out = Cow::Owned(new);
+                }
+            }
+            baseline_bytes += out.len();
+        }
+        let baseline_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        let mut fast_bytes = 0usize;
+        for line in &lines {
+            fast_bytes += replace(line).len();
+        }
+        let fast_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(baseline_bytes, fast_bytes);
+        println!(
+            "BENCH log_redaction (50,000 lines): baseline_7_regex={baseline_ms:.2}ms optimized={fast_ms:.2}ms speedup={:.2}x",
+            baseline_ms / fast_ms.max(0.001)
+        );
+    }
 }

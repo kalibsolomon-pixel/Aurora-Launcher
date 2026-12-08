@@ -5,13 +5,14 @@ use image::{DynamicImage, RgbaImage};
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
+use sha1::{Digest, Sha1};
 use tokio::sync::oneshot::Sender;
 use uuid::Uuid;
 
 use crate::{BackendState, fs::FolderChanges};
 
 pub struct SkinManager {
-    skin_cache: HashMap<RgbaImage, UniqueBytes>,
+    skin_cache: FxHashMap<[u8; 20], UniqueBytes>,
     skins_download: FxHashMap<Arc<str>, SkinEntry>,
     pub skin_library_state: BridgeDataLoadState,
     skin_library_last: Vec<(SystemTime, Arc<Path>, UniqueBytes)>,
@@ -23,7 +24,7 @@ pub struct SkinManager {
 impl Default for SkinManager {
     fn default() -> Self {
         Self {
-            skin_cache: HashMap::new(),
+            skin_cache: FxHashMap::default(),
             skins_download: Default::default(),
             skin_library_state: Default::default(),
             skin_library_last: Default::default(),
@@ -48,11 +49,15 @@ enum SkinEntry {
 
 impl SkinManager {
     fn create_skin(&mut self, image: RgbaImage, bytes: &[u8]) -> UniqueBytes {
-        if let Some(cached) = self.skin_cache.get(&image) {
+        let key: [u8; 20] = Sha1::digest(image.as_raw()).into();
+        if let Some(cached) = self.skin_cache.get(&key) {
             cached.clone()
         } else {
+            if self.skin_cache.len() >= 512 {
+                self.skin_cache.clear();
+            }
             let skin = UniqueBytes::new(bytes);
-            self.skin_cache.insert(image.clone(), skin.clone());
+            self.skin_cache.insert(key, skin.clone());
             skin
         }
     }

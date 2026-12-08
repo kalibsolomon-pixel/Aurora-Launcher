@@ -420,7 +420,7 @@ impl Render for Notification {
             .w_full()
             // Aurora: a raised panel's bevel replaces the outline.
             .when(!crate::bevel::enabled(cx), |this| this.border_1().border_color(cx.theme().border))
-            .when(crate::bevel::enabled(cx), |this| this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD)))
+            .when(crate::bevel::enabled(cx), |this| this.child(crate::bevel::overlay_glazed(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD, crate::bevel::Glaze::Satin, cx.theme().popover)))
             .bg(cx.theme().tokens.popover)
             .rounded(cx.theme().radius_lg)
             .shadow(toast_shadow(1.))

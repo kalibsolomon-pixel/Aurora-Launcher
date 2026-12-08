@@ -644,7 +644,9 @@ impl RenderOnce for Button {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .line_height(relative(1.))
+                        // Aurora: a 1.0 line height clipped descenders ("g", "y") under `overflow_hidden`;
+                        // 1.25 keeps them while still fitting the smallest button.
+                        .line_height(relative(1.25))
                         .child(label),
                 )
             })
@@ -699,8 +701,21 @@ impl RenderOnce for Button {
         // Aurora: buttons with a face are raised, and a selected toggle (for example in a button group) is pressed
         // in; ghost, link and text buttons stay flat.
         .when(bevel, |this| {
-            let kind = if self.selected { crate::bevel::Bevel::Inset } else { crate::bevel::Bevel::Raised };
-            this.relative().child(crate::bevel::overlay(kind, crate::bevel::BAND_SM))
+            use crate::bevel::{Bevel, Glaze};
+            // Tiered glaze: a primary action is ceramic, any other raised button satin; pressed and disabled
+            // faces carry none.
+            let primary = self.variant == ButtonVariant::Primary;
+            let (kind, glaze) = if self.selected {
+                (Bevel::Inset, Glaze::None)
+            } else if disabled {
+                (Bevel::Raised, Glaze::None)
+            } else if primary {
+                (Bevel::Raised, Glaze::Ceramic)
+            } else {
+                (Bevel::Raised, Glaze::Satin)
+            };
+            let face = if primary { cx.theme().primary } else { cx.theme().secondary };
+            this.relative().child(crate::bevel::overlay_glazed(kind, crate::bevel::BAND_SM, glaze, face))
         })
         // Fade the whole button while loading, so every variant is dimmed by
         // the same amount. Fading `bg`, `border` and `fg` one by one instead

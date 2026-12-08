@@ -19,6 +19,8 @@ pub struct DataEntities {
     pub accounts: Entity<AccountEntries>,
     pub backend_handle: BackendHandle,
     pub theme_folder: Arc<Path>,
+    /// The launcher's data folder (for example, where bug reports are saved).
+    pub launcher_dir: Arc<Path>,
     pub panic_messages: Arc<PanicMessages>,
 }
 

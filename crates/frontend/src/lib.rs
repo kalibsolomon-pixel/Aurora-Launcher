@@ -65,13 +65,14 @@ actions!([Quit, CloseWindow, OpenSettings, Forwards, Backwards, Confirm]);
 
 pub fn start(
     launcher_dir: PathBuf,
+    tokio_handle: tokio::runtime::Handle,
     panic_message: Arc<RwLock<Option<String>>>,
     deadlock_message: Arc<RwLock<Option<String>>>,
     backend_handle: BackendHandle,
     mut recv: FrontendReceiver,
     quit_coordinator: QuitCoordinator,
 ) {
-    let http_client = Arc::new(reqwest_client::ReqwestClient::user_agent(&*schema::USER_AGENT).unwrap());
+    let http_client = Arc::new(reqwest_client::ReqwestClient::user_agent_with_handle(&*schema::USER_AGENT, tokio_handle).unwrap());
 
     gpui_platform::application().with_http_client(http_client).with_assets(Assets).run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
@@ -84,8 +85,6 @@ pub fn start(
         InterfaceConfig::init(cx, launcher_dir.join("interface.json").into());
 
         t::set_lang(&InterfaceConfig::get(cx).language);
-
-        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
 
         let theme_folder = launcher_dir.join("themes");
 
@@ -163,6 +162,7 @@ pub fn start(
             backend_handle,
             accounts,
             theme_folder: theme_folder.into(),
+            launcher_dir: launcher_dir.clone().into(),
             panic_messages: Arc::new(PanicMessages {
                 panic_message,
                 deadlock_message,

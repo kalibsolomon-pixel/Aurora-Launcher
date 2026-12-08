@@ -27,6 +27,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
     let checking_update = Rc::new(Cell::new(false));
 
     SettingPage {
+        id: "general",
         title: t::settings::general,
         symbol: "tune",
         groups: vec![

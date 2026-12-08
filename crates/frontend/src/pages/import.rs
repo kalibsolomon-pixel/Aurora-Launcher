@@ -132,10 +132,11 @@ fn source_tile(
 ) -> Stateful<Div> {
     let theme = cx.theme();
     let (muted, hover) = (theme.muted_foreground, theme.secondary);
+    let satin = || bevel::overlay_glazed(Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, theme.secondary_hover);
     let face = if selected {
-        components::raised_face(cx).child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+        components::raised_face(cx).child(satin())
     } else {
-        components::raised_face(cx).child(bevel::overlay(Bevel::Raised, BEVEL_SM)).hover(move |style| style.bg(hover))
+        components::raised_face(cx).child(satin()).hover(move |style| style.bg(hover))
     };
     face.id(id)
         .relative()

@@ -29,6 +29,7 @@ const OP_PONG: u32 = 4;
 const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(15);
+const IDLE_HEARTBEAT: Duration = Duration::from_secs(120);
 
 pub fn application_id() -> Option<&'static str> {
     validate_application_id(option_env!("AURORA_DISCORD_APPLICATION_ID").unwrap_or(AURORA_DISCORD_APP_ID))
@@ -355,7 +356,7 @@ async fn run_worker(app_id: &'static str, mut rx: watch::Receiver<DiscordActivit
             && publish(stream.as_mut(), Some(&desired)).await.is_ok()
         {
             backoff = RECONNECT_BACKOFF;
-            next_publish = Instant::now() + RECONNECT_BACKOFF;
+            next_publish = Instant::now() + IDLE_HEARTBEAT;
             continue;
         }
         connection = None;

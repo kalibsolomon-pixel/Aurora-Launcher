@@ -13,12 +13,12 @@ use reqwest::{
 
 mod http_client_tls;
 
-const DEFAULT_CAPACITY: usize = 4096;
+const DEFAULT_CAPACITY: usize = 64 * 1024;
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REDACT_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"key=[^&]+").unwrap());
 
 pub struct ReqwestClient {
-    client: reqwest::Client,
+    client: OnceLock<reqwest::Client>,
     proxy: Option<Url>,
     user_agent: Option<HeaderValue>,
     handle: tokio::runtime::Handle,
@@ -27,8 +27,30 @@ pub struct ReqwestClient {
 impl ReqwestClient {
     fn builder() -> reqwest::ClientBuilder {
         reqwest::Client::builder()
-            .use_rustls_tls()
+            .use_preconfigured_tls(http_client_tls::tls_config())
             .connect_timeout(Duration::from_secs(10))
+            .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(15))
+            .http2_adaptive_window(true)
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            let mut builder = Self::builder();
+            if let Some(user_agent) = &self.user_agent {
+                let mut map = HeaderMap::new();
+                map.insert(http::header::USER_AGENT, user_agent.clone());
+                builder = builder.default_headers(map);
+            }
+            if let Some(proxy) = self.proxy.as_ref().and_then(|proxy_url| {
+                reqwest::Proxy::all(proxy_url.clone()).ok()
+            }) {
+                builder = builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_env()));
+            }
+            builder.build().expect("Failed to initialize HTTP client")
+        })
     }
 
     pub fn new() -> Self {
@@ -43,6 +65,18 @@ impl ReqwestClient {
         map.insert(http::header::USER_AGENT, HeaderValue::from_str(agent)?);
         let client = Self::builder().default_headers(map).build()?;
         Ok(client.into())
+    }
+
+    /// Creates a client that reuses an existing Tokio runtime handle and initializes the
+    /// underlying HTTP/TLS/DNS stack lazily on the first request.
+    pub fn user_agent_with_handle(agent: &str, handle: tokio::runtime::Handle) -> anyhow::Result<Self> {
+        let user_agent = HeaderValue::from_str(agent)?;
+        Ok(Self {
+            client: OnceLock::new(),
+            proxy: None,
+            user_agent: Some(user_agent),
+            handle,
+        })
     }
 
     pub fn proxy_and_user_agent(proxy: Option<Url>, user_agent: &str) -> anyhow::Result<Self> {
@@ -87,8 +121,10 @@ impl From<reqwest::Client> for ReqwestClient {
 
             runtime.handle().clone()
         });
+        let cell = OnceLock::new();
+        let _ = cell.set(client);
         Self {
-            client,
+            client: cell,
             handle,
             proxy: None,
             user_agent: None,
@@ -220,7 +256,7 @@ impl http_client::HttpClient for ReqwestClient {
     > {
         let (parts, body) = req.into_parts();
 
-        let mut request = self.client.request(parts.method, parts.uri.to_string());
+        let mut request = self.client().request(parts.method, parts.uri.to_string());
         request = request.headers(parts.headers);
         if let Some(redirect_policy) = parts.extensions.get::<RedirectPolicy>() {
             request = request.redirect_policy(match redirect_policy {

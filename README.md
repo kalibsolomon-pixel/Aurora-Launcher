@@ -33,6 +33,7 @@ Release builds read these optional compile-time variables:
 | `AURORA_CURSEFORGE_API_KEY` | Enables CurseForge; without it CurseForge is never contacted and is hidden |
 | `PANDORA_RELEASE_VERSION`, `PANDORA_UPDATE_PUBKEY`, `GITHUB_REPOSITORY_URL` | Enable the signed self-updater |
 | `DISCORD_INVITE` | Shows the Discord button |
+| `AURORA_BUG_REPORT_URL` | Repository the Report a bug dialog files issues in (default: Aurora's private tracker, `kalibsolomon-pixel/Aurora-Launcher-Bugs`) |
 
 ## License
 

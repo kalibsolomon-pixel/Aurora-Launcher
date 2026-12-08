@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "deadlock-detection")]
 use std::fmt::Write;
 use std::time::SystemTime;
 
@@ -12,6 +13,7 @@ use bridge::handle::{BackendHandle, FrontendHandle};
 use bridge::message::{MessageToBackend, MessageToFrontend};
 use bridge::quit::QuitCoordinator;
 use clap::Parser;
+#[cfg(any(not(windows), debug_assertions))]
 use fern::colors::ColoredLevelConfig;
 use native_dialog::DialogBuilder;
 use parking_lot::RwLock;
@@ -71,10 +73,13 @@ fn main() {
         setup_launcher_logging(&launcher_dir);
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+            .worker_threads(2)
+            .max_blocking_threads(12)
+            .thread_keep_alive(std::time::Duration::from_secs(3))
             .enable_all()
             .build()
             .expect("Failed to initialize Tokio runtime");
+        let runtime_handle = runtime.handle().clone();
 
         _ = std::fs::remove_file(&socket);
 
@@ -101,6 +106,7 @@ fn main() {
         let (backend_recv, backend_handle, frontend_recv, frontend_handle) = bridge::handle::create_pair();
 
         crate::panic::install_hook(panic_message.clone(), frontend_handle.clone());
+        #[cfg(feature = "deadlock-detection")]
         start_deadlock_detection(&deadlock_message, &frontend_handle);
 
         let listen_cancel = tokio_util::sync::CancellationToken::new();
@@ -192,13 +198,12 @@ fn main() {
         run_cli(cli, &frontend_handle, &backend_handle);
 
         backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit_handler.fork());
-        frontend::start(launcher_dir.clone(), panic_message, deadlock_message, backend_handle, frontend_recv, quit_handler);
+        frontend::start(launcher_dir.clone(), runtime_handle, panic_message, deadlock_message, backend_handle, frontend_recv, quit_handler);
         log::info!("Quitting...");
     } else {
         eprintln!("Connecting to existing local socket: {socket:?}");
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("Failed to initialize Tokio runtime");
@@ -394,7 +399,17 @@ fn setup_launcher_logging(launcher_dir: &Path) {
         _ = std::fs::rename(&log_file, old_log_file);
     }
 
-    if let Err(error) = init_logging(log::LevelFilter::Debug, &log_file) {
+    let default_level = if cfg!(debug_assertions) {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    };
+    let level = std::env::var("AURORA_LOG")
+        .ok()
+        .and_then(|value| value.parse::<log::LevelFilter>().ok())
+        .unwrap_or(default_level);
+
+    if let Err(error) = init_logging(level, &log_file) {
         eprintln!("Unable to enable logging: {error:?}");
     }
 
@@ -424,6 +439,7 @@ fn show_error_eprintln(error: String) {
         .show();
 }
 
+#[cfg(feature = "deadlock-detection")]
 fn start_deadlock_detection(deadlock_message: &Arc<parking_lot::lock_api::RwLock<parking_lot::RawRwLock, Option<String>>>, frontend_handle: &bridge::handle::FrontendHandle) {
     std::thread::spawn({
         let deadlock_message = deadlock_message.clone();
@@ -467,8 +483,6 @@ fn init_logging(level: log::LevelFilter, log_file: &Path) -> Result<(), fern::In
         .level_for("gpui_component::text", log::LevelFilter::Off)
         .level(log::LevelFilter::Warn);
 
-    let colors_line = ColoredLevelConfig::new().info(fern::colors::Color::BrightWhite);
-
     let file_config = fern::Dispatch::new()
         .format(|out, message, record| {
             out.finish(format_args!(
@@ -481,26 +495,30 @@ fn init_logging(level: log::LevelFilter, log_file: &Path) -> Result<(), fern::In
         })
         .chain(fern::log_file(log_file)?);
 
-    let stdout_config = fern::Dispatch::new()
-        .format(move |out, message, record| {
-            out.finish(format_args!(
-                "{color_line}[{time} {level} {target}{color_line}] {message}\x1B[0m",
-                color_line = format_args!(
-                    "\x1B[{}m",
-                    colors_line.get_color(&record.level()).to_fg_str()
-                ),
-                time = humantime::format_rfc3339_seconds(SystemTime::now()),
-                level = record.level(),
-                target = record.target(),
-                message = message
-            ))
-        })
-        .chain(std::io::stdout());
+    let base_config = base_config.chain(file_config);
 
-    base_config
-        .chain(file_config)
-        .chain(stdout_config)
-        .apply()?;
+    #[cfg(not(all(windows, not(debug_assertions))))]
+    let base_config = {
+        let colors_line = ColoredLevelConfig::new().info(fern::colors::Color::BrightWhite);
+        let stdout_config = fern::Dispatch::new()
+            .format(move |out, message, record| {
+                out.finish(format_args!(
+                    "{color_line}[{time} {level} {target}{color_line}] {message}\x1B[0m",
+                    color_line = format_args!(
+                        "\x1B[{}m",
+                        colors_line.get_color(&record.level()).to_fg_str()
+                    ),
+                    time = humantime::format_rfc3339_seconds(SystemTime::now()),
+                    level = record.level(),
+                    target = record.target(),
+                    message = message
+                ))
+            })
+            .chain(std::io::stdout());
+        base_config.chain(stdout_config)
+    };
+
+    base_config.apply()?;
 
     Ok(())
 }

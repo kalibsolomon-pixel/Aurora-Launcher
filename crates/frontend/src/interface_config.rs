@@ -1,14 +1,23 @@
-use std::{cmp::Ordering, io::Write, path::Path, sync::Arc, time::Duration};
+use std::{cmp::Ordering, collections::BTreeSet, io::Write, path::Path, sync::Arc, time::Duration};
 
 use bridge::instance::InstanceContentSummary;
 use gpui::{App, AppContext, BorrowAppContext, SharedString, Task};
 use rand::RngCore;
 use rustc_hash::{FxHashMap, FxHashSet};
-use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType};
+use schema::{
+    curseforge::CurseforgeClassId,
+    loader::Loader,
+    modrinth::{ModrinthProjectType, ModrinthSearchIndex},
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{component::named_dropdown::DropdownName, pages::instance::instance_page::InstanceSubpageType, ui::PageType};
+use crate::{
+    component::{instance_list::InstanceTagFilter, named_dropdown::DropdownName},
+    game_output::LogSeverityFilter,
+    pages::instance::instance_page::InstanceSubpageType,
+    ui::PageType,
+};
 
 struct InterfaceConfigHolder {
     config: InterfaceConfig,
@@ -115,6 +124,38 @@ pub struct InterfaceConfig {
     pub modrinth_page_project_type: ModrinthProjectType,
     #[serde(default = "default_curseforge_class_id", deserialize_with = "schema::try_deserialize")]
     pub curseforge_page_class_id: CurseforgeClassId,
+
+    // Page preferences
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub home_quick_play_showing_servers: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_quick_play_showing_servers: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_quick_play_favourites_only: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_show_categories: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_show_sort_options: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_filter_loaders: Vec<Loader>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_filter_categories: BTreeSet<String>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_sort_option: ModrinthSearchIndex,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_project_show_gallery: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub skins_favourites_only: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub sync_groups_expanded: FxHashMap<Arc<str>, bool>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub log_severity_filter: LogSeverityFilter,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instances_tag_filter: InstanceTagFilter,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_content_expanded: FxHashMap<SharedString, FxHashMap<String, Arc<str>>>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub settings_page: Option<SharedString>,
 
     // Window options
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -236,7 +277,10 @@ impl InterfaceConfig {
 
     pub(crate) fn move_instance_metadata(from: &str, to: &str, cx: &mut App) {
         let config = Self::get(cx);
-        if !config.is_instance_pinned(from) && !config.instance_tags.contains_key(from) {
+        if !config.is_instance_pinned(from)
+            && !config.instance_tags.contains_key(from)
+            && !config.instance_content_expanded.contains_key(from)
+        {
             return;
         }
         let config = Self::get_mut(cx);
@@ -246,14 +290,21 @@ impl InterfaceConfig {
         if let Some(tags) = config.instance_tags.remove(from) {
             config.instance_tags.insert(to.to_owned(), tags);
         }
+        if let Some(expanded) = config.instance_content_expanded.remove(from) {
+            config.instance_content_expanded.insert(to.into(), expanded);
+        }
     }
 
     pub(crate) fn remove_instance_metadata(name: &str, cx: &mut App) {
         let config = Self::get(cx);
-        if config.is_instance_pinned(name) || config.instance_tags.contains_key(name) {
+        if config.is_instance_pinned(name)
+            || config.instance_tags.contains_key(name)
+            || config.instance_content_expanded.contains_key(name)
+        {
             let config = Self::get_mut(cx);
             config.pinned_instances.remove(name);
             config.instance_tags.remove(name);
+            config.instance_content_expanded.remove(name);
         }
     }
 
@@ -480,6 +531,21 @@ impl Default for InterfaceConfig {
             skin_list_sort_desc: false,
             skin_list_show_3d: true,
             player_model_zoom: default_zoom(),
+            home_quick_play_showing_servers: false,
+            instance_quick_play_showing_servers: false,
+            instance_quick_play_favourites_only: false,
+            modrinth_show_categories: false,
+            modrinth_show_sort_options: false,
+            modrinth_filter_loaders: Vec::new(),
+            modrinth_filter_categories: BTreeSet::new(),
+            modrinth_sort_option: ModrinthSearchIndex::default(),
+            modrinth_project_show_gallery: false,
+            skins_favourites_only: false,
+            sync_groups_expanded: FxHashMap::default(),
+            log_severity_filter: LogSeverityFilter::default(),
+            instances_tag_filter: InstanceTagFilter::default(),
+            instance_content_expanded: FxHashMap::default(),
+            settings_page: None,
         }
     }
 }
@@ -643,5 +709,70 @@ mod review_tests {
         assert!(config.tags_for_instance("Example").is_empty());
         assert!(!config.is_skin_favourite("skin_key"));
         assert_eq!(config.skin_name("skin_key"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn loads_defaults_for_missing_page_preferences() {
+        let config: InterfaceConfig = serde_json::from_str(r#"{"sidebar_width":216}"#).unwrap();
+        assert_eq!(config.sidebar_width, 216.0);
+        assert!(!config.home_quick_play_showing_servers);
+        assert!(!config.instance_quick_play_showing_servers);
+        assert!(!config.instance_quick_play_favourites_only);
+        assert!(!config.modrinth_show_categories);
+        assert!(!config.modrinth_show_sort_options);
+        assert!(config.modrinth_filter_loaders.is_empty());
+        assert!(config.modrinth_filter_categories.is_empty());
+        assert_eq!(config.modrinth_sort_option, ModrinthSearchIndex::default());
+        assert!(!config.modrinth_project_show_gallery);
+        assert!(!config.skins_favourites_only);
+        assert!(config.sync_groups_expanded.is_empty());
+        assert_eq!(config.log_severity_filter, LogSeverityFilter::default());
+        assert_eq!(config.instances_tag_filter, InstanceTagFilter::default());
+        assert!(config.instance_content_expanded.is_empty());
+        assert_eq!(config.settings_page, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn round_trips_page_preferences() {
+        let config = InterfaceConfig {
+            home_quick_play_showing_servers: true,
+            instance_quick_play_showing_servers: true,
+            instance_quick_play_favourites_only: true,
+            modrinth_show_categories: true,
+            modrinth_show_sort_options: true,
+            modrinth_filter_loaders: vec![Loader::Fabric, Loader::NeoForge],
+            modrinth_filter_categories: ["technology".to_owned(), "utility".to_owned()].into_iter().collect(),
+            modrinth_sort_option: ModrinthSearchIndex::Newest,
+            modrinth_project_show_gallery: true,
+            skins_favourites_only: true,
+            sync_groups_expanded: [(Arc::from("group-a"), true), (Arc::from("group-b"), false)].into_iter().collect(),
+            log_severity_filter: LogSeverityFilter::Warn,
+            instances_tag_filter: InstanceTagFilter::Tag("Modded".into()),
+            instance_content_expanded: [(
+                SharedString::from("Example"),
+                [("mods".into(), Arc::from("pack.mrpack"))].into_iter().collect(),
+            )]
+            .into_iter()
+            .collect(),
+            settings_page: Some("appearance".into()),
+            ..Default::default()
+        };
+        let serialized = serde_json::to_vec(&config).unwrap();
+        let restored: InterfaceConfig = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(restored.home_quick_play_showing_servers, config.home_quick_play_showing_servers);
+        assert_eq!(restored.instance_quick_play_showing_servers, config.instance_quick_play_showing_servers);
+        assert_eq!(restored.instance_quick_play_favourites_only, config.instance_quick_play_favourites_only);
+        assert_eq!(restored.modrinth_show_categories, config.modrinth_show_categories);
+        assert_eq!(restored.modrinth_show_sort_options, config.modrinth_show_sort_options);
+        assert_eq!(restored.modrinth_filter_loaders, config.modrinth_filter_loaders);
+        assert_eq!(restored.modrinth_filter_categories, config.modrinth_filter_categories);
+        assert_eq!(restored.modrinth_sort_option, config.modrinth_sort_option);
+        assert_eq!(restored.modrinth_project_show_gallery, config.modrinth_project_show_gallery);
+        assert_eq!(restored.skins_favourites_only, config.skins_favourites_only);
+        assert_eq!(restored.sync_groups_expanded, config.sync_groups_expanded);
+        assert_eq!(restored.log_severity_filter, config.log_severity_filter);
+        assert_eq!(restored.instances_tag_filter, config.instances_tag_filter);
+        assert_eq!(restored.instance_content_expanded, config.instance_content_expanded);
+        assert_eq!(restored.settings_page, config.settings_page);
     }
 }

@@ -81,7 +81,7 @@ impl InstancesPage {
             instance_table,
             view_dropdown,
             search_input,
-            tag_filter: InstanceTagFilter::All,
+            tag_filter: InterfaceConfig::get(cx).instances_tag_filter.clone(),
             metadata: data.metadata.clone(),
             instances: data.instances.clone(),
             backend_handle: data.backend_handle.clone(),
@@ -91,6 +91,7 @@ impl InstancesPage {
 
     fn set_tag_filter(&mut self, filter: InstanceTagFilter, cx: &mut Context<Self>) {
         self.tag_filter = filter.clone();
+        InterfaceConfig::get_mut(cx).instances_tag_filter = filter.clone();
         let query = self.search_input.read(cx).value().to_string();
         self.instance_table.update(cx, |table, cx| {
             table.delegate_mut().set_filter(query, filter, cx);

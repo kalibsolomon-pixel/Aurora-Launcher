@@ -13,7 +13,7 @@ use strum::IntoEnumIterator;
 use crate::{
     component::error_alert::ErrorAlert, entity::{
         DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState}
-    }, format_downloads, icon::PandoraIcon, pages::modrinth_page::{InstalledContent, PrimaryAction, env_display, get_primary_action, icon_for}
+    }, format_downloads, icon::PandoraIcon, interface_config::InterfaceConfig, pages::modrinth_page::{InstalledContent, PrimaryAction, env_display, get_primary_action, icon_for}
 };
 
 pub struct ModrinthProjectPage {
@@ -22,7 +22,7 @@ pub struct ModrinthProjectPage {
     install_for: Option<InstanceID>,
     project: Option<Arc<ModrinthProjectResult>>,
     error: Option<SharedString>,
-    active_tab: usize,
+    show_gallery: bool,
     can_install_latest: bool,
     specific_installed_content: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>>,
     all_installed_content: Vec<InstalledContent>,
@@ -112,7 +112,7 @@ impl ModrinthProjectPage {
             install_for,
             project: None,
             error: None,
-            active_tab: 0,
+            show_gallery: InterfaceConfig::get(cx).modrinth_project_show_gallery,
             can_install_latest,
             specific_installed_content,
             all_installed_content,
@@ -199,7 +199,14 @@ impl Render for ModrinthProjectPage {
             let project = Arc::clone(project);
 
             let icon = gpui::img(SharedUri::from(project.icon_url.as_ref().map(|url| url.to_string()).unwrap_or_else(|| "".to_string())))
-                    .with_fallback(|| Skeleton::new().rounded_lg().size_20().into_any_element());
+                    .with_fallback(|| {
+                        gpui::img(ImageSource::Resource(Resource::Embedded(
+                            "images/default_mod.png".into(),
+                        )))
+                        .rounded_lg()
+                        .size_20()
+                        .into_any_element()
+                    });
 
             let (env_icon, env_name) = env_display(project.client_side.unwrap(), project.server_side.unwrap());
 
@@ -400,11 +407,12 @@ impl Render for ModrinthProjectPage {
                 .into_any_element();
 
             let gallery = project.gallery.as_deref().filter(|images| !images.is_empty());
-            let active_tab = if self.active_tab == 1 && gallery.is_some() { 1 } else { 0 };
+            let active_tab = if self.show_gallery && gallery.is_some() { 1 } else { 0 };
             let tabs_el: AnyElement = TabBar::new("content_tabs").underline()
                 .selected_index(active_tab)
                 .on_click(cx.listener(|this, selected_index: &usize, _window, cx| {
-                    this.active_tab = *selected_index;
+                    this.show_gallery = *selected_index == 1;
+                    InterfaceConfig::get_mut(cx).modrinth_project_show_gallery = this.show_gallery;
                     cx.notify();
                 }))
                 .child(Tab::new().label(t::instance::content::tabs::description()))

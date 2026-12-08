@@ -21,7 +21,8 @@ use crate::{
     }, icon::PandoraIcon, interface_config::InterfaceConfig, root, ui
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstanceTagFilter {
     #[default]
     All,
@@ -117,7 +118,7 @@ impl InstanceList {
                 all_tags: Vec::new(),
                 has_pinned: false,
                 search_query: String::new(),
-                tag_filter: InstanceTagFilter::All,
+                tag_filter: InterfaceConfig::get(cx).instances_tag_filter.clone(),
                 reorderable_state: ReorderableState::new(window, cx),
                 data: data.clone(),
                 _instance_added_subscription,
@@ -394,7 +395,7 @@ impl InstanceList {
             .ghost()
             .small()
             .selected(is_pinned)
-            .icon(PandoraIcon::Star)
+            .icon(PandoraIcon::favourite(is_pinned, cx))
             .tooltip(pin_label(is_pinned))
             .on_click(cx.listener(move |table, _, _, cx| toggle_pin(table, &name, cx)));
         let menu = self.instance_menu(item, cx);
@@ -538,7 +539,7 @@ impl TableDelegate for InstanceList {
                     h_flex()
                         .gap(SPACE_2)
                         .items_center()
-                        .when(is_pinned, |this| this.child(div().text_color(cx.theme().warning).child(PandoraIcon::Star)))
+                        .when(is_pinned, |this| this.child(PandoraIcon::favourite(true, cx)))
                         .child(item.name.clone())
                         .children(tags.into_iter().map(|tag| components::chip(tag, false, cx)))
                         .into_any_element()

@@ -5966,3 +5966,25 @@ en = "Search shaders…"
 en = "Search worlds…"
 [aurora.search_servers]
 en = "Search servers…"
+[aurora.bug_report_intro]
+en = "Describe what went wrong. Aurora opens a prefilled report in its bug tracker for you to review and submit, and keeps a full copy in the bug-reports folder."
+[aurora.bug_report_title]
+en = "Title"
+[aurora.bug_report_title_placeholder]
+en = "A short summary, such as \"Play does nothing on 26.2 PvP\""
+[aurora.bug_report_what]
+en = "What happened?"
+[aurora.bug_report_what_placeholder]
+en = "What went wrong, and what you expected instead"
+[aurora.bug_report_steps]
+en = "Steps to reproduce"
+[aurora.bug_report_steps_placeholder]
+en = "1. Open …\n2. Click …\n3. See …"
+[aurora.bug_report_include_diagnostics]
+en = "Include diagnostics (launcher version, OS and the end of the launcher log)"
+[aurora.bug_report_submit]
+en = "Open report on GitHub"
+[aurora.bug_report_opened]
+en = "Report opened in your browser. It's also on your clipboard."
+[aurora.bug_report_opened_saved]
+en = "Report opened in your browser and copied to your clipboard. Saved to ${path: &str}"

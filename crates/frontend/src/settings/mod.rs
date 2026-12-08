@@ -277,6 +277,7 @@ impl SettingsRoot {
                     .child((page.title)()))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     root.settings.selected_page = Some(page_ix);
+                    InterfaceConfig::get_mut(cx).settings_page = Some(root.settings.pages[page_ix].id.into());
                     root.settings.selected_group = None;
                     root.settings.deferred_scroll_to_group = false;
                     cx.notify();
@@ -287,7 +288,12 @@ impl SettingsRoot {
                 page_element = page_element.font_medium()
                     .bg(bevel::raised_face(cx))
                     .text_color(cx.theme().sidebar_accent_foreground)
-                    .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM));
+                    .child(bevel::overlay_glazed(
+                        bevel::Bevel::Raised,
+                        BEVEL_SM,
+                        bevel::Glaze::Satin,
+                        cx.theme().secondary_hover,
+                    ));
             } else {
                 page_element = page_element.hover(|this| {
                     this.bg(cx.theme().sidebar_accent.opacity(0.8))
@@ -332,6 +338,7 @@ impl SettingsRoot {
                         }))
                         .on_click(cx.listener(move |root, _, _, cx| {
                             root.settings.selected_page = Some(page_ix);
+                            InterfaceConfig::get_mut(cx).settings_page = Some(root.settings.pages[page_ix].id.into());
                             root.settings.selected_group = Some(group_ix);
                             root.settings.deferred_scroll_to_group = true;
                             cx.notify();
@@ -708,6 +715,7 @@ impl SettingGroup {
 
 #[derive(Clone)]
 struct SettingPage {
+    id: &'static str,
     title: fn() -> &'static str,
     /// The Material Symbol shown beside the title in the sidebar.
     symbol: &'static str,
@@ -919,15 +927,22 @@ pub fn open_settings_window_at(main_window: &Window, data: &DataEntities, page: 
 }
 
 fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Settings {
+    let pages = vec![
+        general::create_page(data, window, cx),
+        appearance::create_page(data, window, cx),
+        java::create_page(),
+        network::create_page(),
+        storage::create_page(data, cx),
+    ]
+    .into_boxed_slice();
+    let selected_page = InterfaceConfig::get(cx)
+        .settings_page
+        .as_deref()
+        .and_then(|id| pages.iter().position(|page| page.id == id))
+        .unwrap_or(0);
     Settings {
-        pages: vec![
-            general::create_page(data, window, cx),
-            appearance::create_page(data, window, cx),
-            java::create_page(),
-            network::create_page(),
-            storage::create_page(data, cx),
-        ].into_boxed_slice(),
-        selected_page: Some(0),
+        pages,
+        selected_page: Some(selected_page),
         selected_group: None,
         deferred_scroll_to_group: false,
         searched_pages: None,

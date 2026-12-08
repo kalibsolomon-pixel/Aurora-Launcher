@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod add_aurora;
+pub mod bug_report;
 pub mod change_version;
 pub mod create_instance;
 pub mod curseforge_install;

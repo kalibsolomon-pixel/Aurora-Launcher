@@ -93,6 +93,19 @@ impl FrontendMetadata {
                 return existing.clone();
             }
 
+            if this.data.len() >= 64 {
+                // Only expired successes are dropped. An error stays, so a view showing it (such as the Create
+                // Instance dialog's Retry) keeps the entity a retry updates.
+                this.data.retain(|_, state| {
+                    match state.read(cx) {
+                        FrontendMetadataState::Loading => true,
+                        FrontendMetadataState::Loaded { result: Err(_), .. } => true,
+                        FrontendMetadataState::Loaded { alive, .. } => {
+                            alive.as_ref().map(|k| k.is_alive()).unwrap_or(true)
+                        },
+                    }
+                });
+            }
             let loading = cx.new(|_| FrontendMetadataState::Loading);
             this.backend_handle.send(MessageToBackend::RequestMetadata {
                 request: request.clone(),

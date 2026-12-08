@@ -1,4 +1,4 @@
-use image::{GenericImageView, ImageFormat, Pixel, RgbaImage};
+use image::{ImageFormat, Pixel, Rgba, RgbaImage};
 use schema::minecraft_profile::SkinVariant;
 
 #[derive(Clone, Copy, Debug)]
@@ -718,7 +718,8 @@ fn edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
-/// Rasterize a single triangle with texture mapping and z-buffering.
+/// Rasterize a single triangle with texture mapping and z-buffering using direct slice indexing,
+/// `f32` depth buffer (50% less RAM), and optional direct BGRA output for GPUI.
 fn rasterize_triangle(
     // Screen-space vertices (x, y, z for depth)
     v0: V3,
@@ -728,16 +729,19 @@ fn rasterize_triangle(
     uv0: (f64, f64),
     uv1: (f64, f64),
     uv2: (f64, f64),
-    skin: &image::DynamicImage,
+    skin: &RgbaImage,
     output: &mut RgbaImage,
-    zbuf: &mut [f64],
+    zbuf: &mut [f32],
     allow_transparency: bool,
     shade: u8,
+    bgra: bool,
 ) {
     let skin_w = skin.width();
     let skin_h = skin.height();
+    let skin_raw = skin.as_raw();
     let out_w = output.width();
     let out_h = output.height();
+    let out_raw: &mut [u8] = output.as_mut();
 
     // Bounding box (clamped to output)
     let min_x = v0.x.min(v1.x).min(v2.x).floor().max(0.0) as i32;
@@ -745,66 +749,92 @@ fn rasterize_triangle(
     let min_y = v0.y.min(v1.y).min(v2.y).floor().max(0.0) as i32;
     let max_y = v0.y.max(v1.y).max(v2.y).ceil().min(out_h as f64 - 1.0) as i32;
 
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+
     let area = edge(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
     if area.abs() < 0.001 {
         return; // degenerate
     }
     let inv_area = 1.0 / area;
 
+    // Incremental edge step values avoid recomputing edge() per pixel.
+    // d/dpx edge(a, b, p) = -(b.y - a.y) and d/dpy edge(a, b, p) = b.x - a.x.
+    let dw0_dx = (v1.y - v2.y) * inv_area;
+    let dw0_dy = (v2.x - v1.x) * inv_area;
+    let dw1_dx = (v2.y - v0.y) * inv_area;
+    let dw1_dy = (v0.x - v2.x) * inv_area;
+
+    let start_x = min_x as f64 + 0.5;
+    let start_y = min_y as f64 + 0.5;
+    let mut row_w0 = edge(v1.x, v1.y, v2.x, v2.y, start_x, start_y) * inv_area;
+    let mut row_w1 = edge(v2.x, v2.y, v0.x, v0.y, start_x, start_y) * inv_area;
+    let shade16 = shade as u16;
+
     for py in min_y..=max_y {
+        let mut w0 = row_w0;
+        let mut w1 = row_w1;
+        let row_idx = (py as u32 * out_w) as usize;
+
         for px in min_x..=max_x {
-            let cx = px as f64 + 0.5;
-            let cy = py as f64 + 0.5;
-
-            let w0 = edge(v1.x, v1.y, v2.x, v2.y, cx, cy) * inv_area;
-            let w1 = edge(v2.x, v2.y, v0.x, v0.y, cx, cy) * inv_area;
             let w2 = 1.0 - w0 - w1;
-
             if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                let z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
-                let idx = (py as u32 * out_w + px as u32) as usize;
+                let z = (w0 * v0.z + w1 * v1.z + w2 * v2.z) as f32;
+                let idx = row_idx + px as usize;
 
                 if z > zbuf[idx] {
                     let u = w0 * uv0.0 + w1 * uv1.0 + w2 * uv2.0;
                     let v = w0 * uv0.1 + w1 * uv1.1 + w2 * uv2.1;
 
-                    let tx = (u.floor() as u32).min(skin_w - 1);
-                    let ty = (v.floor() as u32).min(skin_h - 1);
-                    let mut pixel = skin.get_pixel(tx, ty);
+                    let tx = (u.floor().max(0.0) as u32).min(skin_w - 1);
+                    let ty = (v.floor().max(0.0) as u32).min(skin_h - 1);
+                    let src_i = ((ty * skin_w + tx) * 4) as usize;
+                    let r = ((skin_raw[src_i] as u16 * shade16) / 255) as u8;
+                    let g = ((skin_raw[src_i + 1] as u16 * shade16) / 255) as u8;
+                    let b = ((skin_raw[src_i + 2] as u16 * shade16) / 255) as u8;
+                    let a = skin_raw[src_i + 3];
 
-                    pixel[0] = ((pixel[0] as u16 * shade as u16) / 255) as u8;
-                    pixel[1] = ((pixel[1] as u16 * shade as u16) / 255) as u8;
-                    pixel[2] = ((pixel[2] as u16 * shade as u16) / 255) as u8;
-
+                    let dst_i = idx * 4;
+                    let (c0, c2) = if bgra { (b, r) } else { (r, b) };
                     if !allow_transparency {
-                        pixel[3] = 0xFF;
-                        output.put_pixel(px as u32, py as u32, pixel);
+                        out_raw[dst_i] = c0;
+                        out_raw[dst_i + 1] = g;
+                        out_raw[dst_i + 2] = c2;
+                        out_raw[dst_i + 3] = 0xFF;
                         zbuf[idx] = z;
-                    } else if pixel[3] > 0 {
-                        output.get_pixel_mut(px as u32, py as u32).blend(&pixel);
+                    } else if a > 0 {
+                        let mut dst = Rgba([out_raw[dst_i], out_raw[dst_i + 1], out_raw[dst_i + 2], out_raw[dst_i + 3]]);
+                        dst.blend(&Rgba([c0, g, c2, a]));
+                        out_raw[dst_i..dst_i + 4].copy_from_slice(&dst.0);
                         zbuf[idx] = z;
                     }
                 }
             }
+            w0 += dw0_dx;
+            w1 += dw1_dx;
         }
+        row_w0 += dw0_dy;
+        row_w1 += dw1_dy;
     }
 }
 
 impl ProjectedQuad {
     fn rasterize(
         &self,
-        skin: &image::DynamicImage,
+        skin: &RgbaImage,
         output: &mut RgbaImage,
-        zbuf: &mut [f64],
+        zbuf: &mut [f32],
+        bgra: bool,
     ) {
         // Triangle 1: v0, v1, v2
         rasterize_triangle(self.verts[0], self.verts[1], self.verts[2],
            self.uvs[0], self.uvs[1], self.uvs[2],
-           skin, output, zbuf, self.allow_transparency, self.shade);
+           skin, output, zbuf, self.allow_transparency, self.shade, bgra);
         // Triangle 2: v0, v2, v3
         rasterize_triangle(self.verts[0], self.verts[2], self.verts[3],
             self.uvs[0], self.uvs[2], self.uvs[3],
-            skin, output, zbuf, self.allow_transparency, self.shade);
+            skin, output, zbuf, self.allow_transparency, self.shade, bgra);
     }
 }
 
@@ -850,13 +880,17 @@ fn collect_quads(
 }
 
 pub fn determine_skin_variant(skin_png: &[u8]) -> Option<SkinVariant> {
-    let skin = image::load_from_memory_with_format(skin_png, ImageFormat::Png).ok()?;
+    let skin = image::load_from_memory_with_format(skin_png, ImageFormat::Png).ok()?.into_rgba8();
     let is_legacy = skin.height() == 32;
     if !is_legacy && skin.get_pixel(54, 20)[3] < 20 {
         Some(SkinVariant::Slim)
     } else {
         Some(SkinVariant::Classic)
     }
+}
+
+pub fn decode_png_rgba(png_bytes: &[u8]) -> Option<RgbaImage> {
+    image::load_from_memory_with_format(png_bytes, ImageFormat::Png).ok().map(|img| img.into_rgba8())
 }
 
 pub fn render_skin_3d(
@@ -871,9 +905,44 @@ pub fn render_skin_3d(
     y_offset: f64,
     zoom: f64,
 ) -> Option<RgbaImage> {
-    let skin = image::load_from_memory_with_format(skin_png_bytes, ImageFormat::Png).ok()?;
-    let cape = cape_png_bytes.map(|cape| image::load_from_memory_with_format(cape, ImageFormat::Png).ok()).flatten();
+    let skin = decode_png_rgba(skin_png_bytes)?;
+    let cape = cape_png_bytes.and_then(decode_png_rgba);
+    render_skin_3d_decoded(&skin, cape.as_ref(), variant, out_width, out_height, yaw_deg, pitch_deg, sway_progress, y_offset, zoom, false)
+}
 
+pub fn render_skin_3d_bgra(
+    skin_png_bytes: &[u8],
+    cape_png_bytes: Option<&[u8]>,
+    variant: SkinVariant,
+    out_width: u32,
+    out_height: u32,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    sway_progress: f64,
+    y_offset: f64,
+    zoom: f64,
+) -> Option<RgbaImage> {
+    let skin = decode_png_rgba(skin_png_bytes)?;
+    let cape = cape_png_bytes.and_then(decode_png_rgba);
+    render_skin_3d_decoded(&skin, cape.as_ref(), variant, out_width, out_height, yaw_deg, pitch_deg, sway_progress, y_offset, zoom, true)
+}
+
+pub fn render_skin_3d_decoded(
+    skin: &RgbaImage,
+    cape: Option<&RgbaImage>,
+    variant: SkinVariant,
+    out_width: u32,
+    out_height: u32,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    sway_progress: f64,
+    y_offset: f64,
+    zoom: f64,
+    bgra: bool,
+) -> Option<RgbaImage> {
+    if out_width == 0 || out_height == 0 {
+        return None;
+    }
     let is_legacy = skin.height() == 32;
     if skin.width() != 64 {
         return None;
@@ -896,9 +965,9 @@ pub fn render_skin_3d(
     let offset_x = out_width as f64 / 2.0;
     let offset_y = out_height as f64 / 2.0 + y_offset * scale;
 
-    // Create output image (transparent background)
+    // Create output image (transparent background) with f32 z-buffer (50% less memory).
     let mut output = RgbaImage::new(out_width, out_height);
-    let mut zbuf = vec![f64::MIN; (out_width * out_height) as usize];
+    let mut zbuf = vec![f32::NEG_INFINITY; (out_width * out_height) as usize];
 
     // Rasterize each quad
     for mut projected_quad in projected_quads {
@@ -907,11 +976,11 @@ pub fn render_skin_3d(
             verts[i] = V3::new(verts[i].x * scale + offset_x, verts[i].y * scale + offset_y, verts[i].z);
         }
         if projected_quad.part_type == BodyPartType::Cape {
-            if let Some(cape) = &cape {
-                projected_quad.rasterize(&cape, &mut output, &mut zbuf);
+            if let Some(cape) = cape {
+                projected_quad.rasterize(cape, &mut output, &mut zbuf, bgra);
             }
         } else {
-            projected_quad.rasterize(&skin, &mut output, &mut zbuf);
+            projected_quad.rasterize(skin, &mut output, &mut zbuf, bgra);
         }
     }
 
@@ -1032,4 +1101,57 @@ pub fn brute_force_bounds() {
 
     log::info!("Largest width = {max_w:?} (yaw={best_w_yaw:?}, pitch={best_w_pitch:?}");
     log::info!("Largest height = {max_h:?} (yaw={best_yaw:?}, pitch={best_pitch:?}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_bgra_skin_with_non_empty_pixels() {
+        let skin = RgbaImage::from_pixel(64, 64, image::Rgba([200, 120, 60, 255]));
+        let bgra = render_skin_3d_decoded(&skin, None, SkinVariant::Classic, 128, 128, 25.0, 10.0, 0.0, 0.0, 1.0, true)
+            .expect("expected rendered image");
+        assert_eq!(bgra.width(), 128);
+        assert_eq!(bgra.height(), 128);
+        // Verify non-transparent pixels exist and R/B channels are swapped to BGRA (B=60, G=120, R=200).
+        let opaque = bgra.pixels().find(|p| p[3] == 255).expect("expected opaque skin pixel");
+        assert!(opaque[2] > opaque[0], "expected red channel in byte 2 (BGRA), got {:?}", opaque.0);
+    }
+
+    #[test]
+    fn rasterizes_full_triangle_interior() {
+        let skin = RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
+        let mut output = RgbaImage::new(64, 64);
+        let mut zbuf = vec![f32::NEG_INFINITY; 64 * 64];
+        let v = |x, y| V3 { x, y, z: 0.0 };
+        for (a, b, c) in [(v(0.0, 0.0), v(40.0, 0.0), v(0.0, 40.0)), (v(0.0, 0.0), v(0.0, 40.0), v(40.0, 0.0))] {
+            output.fill(0);
+            zbuf.fill(f32::NEG_INFINITY);
+            rasterize_triangle(a, b, c, (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), &skin, &mut output, &mut zbuf, false, 255, false);
+            let filled = output.pixels().filter(|p| p[3] == 255).count();
+            // Area 800, so pixel centres inside the triangle number about 780.
+            assert!((760..=840).contains(&filled), "expected ~800 filled pixels for either winding, got {filled}");
+            assert_eq!(output.get_pixel(10, 10)[3], 255, "interior pixel must be drawn");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_skin_renderer_60_frames() {
+        let skin = RgbaImage::from_pixel(64, 64, image::Rgba([180, 140, 100, 255]));
+        let t0 = std::time::Instant::now();
+        for i in 0..60 {
+            let yaw = i as f64 * 6.0;
+            let img = render_skin_3d_decoded(&skin, None, SkinVariant::Classic, 512, 512, yaw, 10.0, 0.0, 0.0, 1.0, true)
+                .unwrap();
+            std::hint::black_box(img);
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let zbuf_kib = (512 * 512 * std::mem::size_of::<f32>()) as f64 / 1024.0;
+        println!(
+            "BENCH skin_renderer (60 frames @ 512x512): total={elapsed_ms:.2}ms per_frame={:.2}ms zbuf={zbuf_kib:.1}KiB",
+            elapsed_ms / 60.0
+        );
+    }
 }

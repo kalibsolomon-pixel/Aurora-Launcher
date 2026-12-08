@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ffi::{OsStr, OsString}, io::{Error, ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
+use std::{borrow::Cow, ffi::{OsStr, OsString}, io::{Error, ErrorKind, Read, Write}, path::{Path, PathBuf}, sync::Arc};
 
 use bridge::{instance::InstanceContentSummary, notify_signal::{KeepAliveNotifySignal, KeepAliveNotifySignalHandle}};
 use once_cell::sync::Lazy;
@@ -10,7 +10,24 @@ use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 static FILE_LOCKS: Lazy<Mutex<FxHashMap<Arc<Path>, KeepAliveNotifySignalHandle>>> = Lazy::new(Default::default);
-pub async fn lock_file(path: Arc<Path>) -> KeepAliveNotifySignal {
+
+pub struct FileLockGuard {
+    path: Arc<Path>,
+    _signal: KeepAliveNotifySignal,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let mut locks = FILE_LOCKS.lock();
+        if let Some(handle) = locks.get(&self.path)
+            && handle.is_notified()
+        {
+            locks.remove(&self.path);
+        }
+    }
+}
+
+pub async fn lock_file(path: Arc<Path>) -> FileLockGuard {
     loop {
         let occupied = match FILE_LOCKS.lock().entry(path.clone()) {
             std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
@@ -18,14 +35,14 @@ pub async fn lock_file(path: Arc<Path>) -> KeepAliveNotifySignal {
                 if handle.is_notified() {
                     let signal = KeepAliveNotifySignal::new();
                     occupied_entry.insert(signal.create_handle());
-                    return signal;
+                    return FileLockGuard { path, _signal: signal };
                 }
                 handle.clone()
             },
             std::collections::hash_map::Entry::Vacant(vacant_entry) => {
                 let signal = KeepAliveNotifySignal::new();
                 vacant_entry.insert(signal.create_handle());
-                return signal;
+                return FileLockGuard { path, _signal: signal };
             },
         };
 
@@ -72,11 +89,24 @@ pub fn unique_name<'a>(parent: &Path, original_name: &'a str, is_dir: bool) -> C
     Cow::Owned(format!("{stem} ({}){ext}", Uuid::new_v4()))
 }
 
+const HASH_BUFFER_SIZE: usize = 128 * 1024;
+
+pub(crate) fn hash_reader_sha1(reader: &mut impl Read) -> std::io::Result<[u8; 20]> {
+    let mut hasher = Sha1::new();
+    let mut buf = vec![0u8; HASH_BUFFER_SIZE];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().try_into().expect("expected sha1 hash to be 20 bytes"))
+}
+
 pub(crate) fn get_sha1_hash(path: &Path) -> std::io::Result<[u8; 20]> {
     let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha1::new();
-    let _ = std::io::copy(&mut file, &mut hasher)?;
-    Ok(hasher.finalize().try_into().expect("expected sha1 hash to be 20 bytes"))
+    hash_reader_sha1(&mut file)
 }
 
 pub(crate) fn check_sha1_hash(path: &Path, expected_hash: [u8; 20]) -> std::io::Result<bool> {
@@ -95,6 +125,29 @@ pub enum IoOrSerializationError {
 pub(crate) fn read_json<T: for <'de> Deserialize<'de>>(path: &Path) -> Result<T, IoOrSerializationError> {
     let data = std::fs::read(path)?;
     Ok(serde_json::from_slice(&data)?)
+}
+
+/// Atomically writes `content` to `path` via a sibling temp file + rename without fsync.
+/// Intended for rebuildable caches, indexes, and artwork where crash durability is unnecessary.
+pub(crate) fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let mut temp = path.to_path_buf();
+    temp.add_extension(format!("{}", rand::thread_rng().next_u32()));
+    temp.add_extension("new");
+
+    let mut temp_file = std::fs::File::create(&temp)?;
+    temp_file.write_all(content)?;
+    drop(temp_file);
+
+    if let Err(err) = std::fs::rename(&temp, path) {
+        _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+
+    Ok(())
 }
 
 pub(crate) fn write_safe(path: &Path, content: &[u8]) -> std::io::Result<()> {

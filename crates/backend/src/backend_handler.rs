@@ -1167,6 +1167,12 @@ impl BackendState {
             MessageToBackend::ReadLog { path, send } => {
                 let frontend = self.send.clone();
                 let serial = AtomicOptionSerial::default();
+                // Plain `.log` files (latest.log, debug.log) may still be written by a running game, so keep
+                // tailing them. Crash reports and other files are complete and stop at EOF.
+                let is_live_log = path
+                    .extension()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("log"));
 
                 let file = match std::fs::File::open(path) {
                     Ok(file) => file,
@@ -1189,20 +1195,30 @@ impl BackendState {
                 };
                 if buffer.len() >= 2 && buffer[0] == 0x1F && buffer[1] == 0x8B {
                     let gz_decoder = flate2::bufread::GzDecoder::new(reader);
-                    let mut buf_reader = std::io::BufReader::new(gz_decoder);
+                    let mut buf_reader = std::io::BufReader::with_capacity(64 * 1024, gz_decoder);
                     tokio::task::spawn_blocking(move || {
                         let mut line = String::new();
                         let mut factory = ArcStrFactory::default();
+                        let mut pending_lines = 0usize;
                         loop {
                             match buf_reader.read_line(&mut line) {
-                                Ok(0) => return,
+                                Ok(0) => {
+                                    if pending_lines > 0 {
+                                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                    }
+                                    return;
+                                },
                                 Ok(_) => {
                                     let replaced = log_reader::replace(line.trim_ascii_end());
                                     if send.blocking_send(factory.create(&replaced)).is_err() {
                                         return;
                                     }
                                     line.clear();
-                                    frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                    pending_lines += 1;
+                                    if pending_lines >= 64 {
+                                        pending_lines = 0;
+                                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                    }
                                 },
                                 Err(e) => {
                                     let error = format!("Error while reading file: {e}");
@@ -1223,11 +1239,12 @@ impl BackendState {
 
                 let initial_data: Vec<u8> = buffer.into();
                 let file = reader.into_inner();
-                let mut reader = tokio::io::BufReader::new(tokio::fs::File::from_std(file));
+                let mut reader = tokio::io::BufReader::with_capacity(64 * 1024, tokio::fs::File::from_std(file));
 
                 tokio::task::spawn(async move {
                     let mut factory = ArcStrFactory::default();
                     let mut remaining = initial_data.as_slice();
+                    let mut pending_lines = 0usize;
                     while let Some(index) = memchr::memchr(b'\n', remaining) {
                         let line = &remaining[..index+1];
                         remaining = &remaining[index+1..];
@@ -1235,7 +1252,11 @@ impl BackendState {
                         if send_log_line(&line, &send, &mut factory).await.is_err() {
                             return;
                         }
-                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                        pending_lines += 1;
+                        if pending_lines >= 64 {
+                            pending_lines = 0;
+                            frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                        }
                     }
 
                     let remaining = remaining.trim_ascii_end();
@@ -1256,14 +1277,39 @@ impl BackendState {
                             },
                             read = reader.read_until('\n' as u8, &mut line) => match read {
                                 Ok(0) => {
-                                    // EOF reached. If this file is being actively written to (e.g. latest.log),
-                                    // then there could be more data
-                                    tokio::time::sleep(Duration::from_millis(250)).await;
+                                    if !is_live_log {
+                                        // Static log/crash-report file: flush any final partial line and stop polling.
+                                        if !line.is_empty() {
+                                            let _ = send_log_line(&line, &send, &mut factory).await;
+                                            pending_lines += 1;
+                                        }
+                                        if pending_lines > 0 {
+                                            frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                        }
+                                        return;
+                                    }
+                                    if pending_lines > 0 {
+                                        pending_lines = 0;
+                                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                    }
+                                    // EOF reached on a live log; poll gently for new writes.
+                                    tokio::time::sleep(Duration::from_millis(500)).await;
                                 },
                                 Ok(_) => {
                                     if line.last() != Some(&b'\n') {
-                                        // Didn't read the full line, wait a bit and try again
-                                        tokio::time::sleep(Duration::from_millis(250)).await;
+                                        if !is_live_log {
+                                            if send_log_line(&line, &send, &mut factory).await.is_err() {
+                                                return;
+                                            }
+                                            frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                            return;
+                                        }
+                                        if pending_lines > 0 {
+                                            pending_lines = 0;
+                                            frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                        }
+                                        // Didn't read the full line yet; wait briefly and retry.
+                                        tokio::time::sleep(Duration::from_millis(500)).await;
                                         continue;
                                     }
 
@@ -1271,7 +1317,11 @@ impl BackendState {
                                         return;
                                     }
 
-                                    frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                    pending_lines += 1;
+                                    if pending_lines >= 64 {
+                                        pending_lines = 0;
+                                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                    }
                                     line.clear();
                                 },
                                 Err(e) => {
@@ -2392,7 +2442,53 @@ impl BackendState {
             }
         }
 
-        let login_info = match self.get_login_info(&modal_action, configuration.preferred_account, offline).await {
+        // Fast-check account presence before pipelining auth with launch preparation so
+        // missing-account notices return immediately without mutating mods or fetching metadata.
+        let has_selected_account = {
+            let mut account_info = self.account_info.write();
+            let info = account_info.get();
+            configuration
+                .preferred_account
+                .or(info.selected_account)
+                .is_some_and(|uuid| info.accounts.contains_key(&uuid))
+        };
+
+        let (login_outcome, prepared_result, launch_tracker) = if !has_selected_account {
+            let outcome = self.get_login_info(&modal_action, configuration.preferred_account, offline).await;
+            (outcome, None, None)
+        } else {
+            let launch_tracker = modal_action.push_tracker("Launching".into());
+            let http_client = self.http_client_provider.redirecting();
+            // Every outcome except a successful sign-in ends the launch, so stop preparation straight away rather than
+            // making the user wait for downloads before the sign-in notice appears.
+            let preferred_account = configuration.preferred_account;
+            let login_future = async {
+                let outcome = self.get_login_info(&modal_action, preferred_account, offline).await;
+                if !matches!(outcome, crate::LoginOutcome::Authenticated(_)) {
+                    modal_action.request_cancel.cancel();
+                }
+                outcome
+            };
+            let prepare_future = async {
+                let prelaunch_res = tokio::select! {
+                    _ = self.prelaunch(id, &modal_action) => Ok(()),
+                    _ = modal_action.request_cancel.cancelled() => Err(LaunchError::CancelledByUser),
+                };
+                if let Err(err) = prelaunch_res {
+                    return Err(err);
+                }
+                if modal_action.get_finished_at().is_some() || modal_action.has_requested_cancel() {
+                    return Err(LaunchError::CancelledByUser);
+                }
+                self.launcher
+                    .prepare(&http_client, dot_minecraft, configuration, quick_play.clone(), &launch_tracker, &modal_action)
+                    .await
+            };
+            let (login_outcome, prepared) = futures::future::join(login_future, prepare_future).await;
+            (login_outcome, Some(prepared), Some(launch_tracker))
+        };
+
+        let login_info = match login_outcome {
             crate::LoginOutcome::Authenticated(login_info) => {
                 if offline {
                     self.send.send_info(format!(
@@ -2469,22 +2565,16 @@ impl BackendState {
         if modal_action.get_finished_at().is_some() || modal_action.has_requested_cancel() {
             return;
         }
-        modal_action.clear_trackers();
 
-        tokio::select! {
-            _ = self.prelaunch(id, &modal_action) => {},
-            _ = modal_action.request_cancel.cancelled() => {
-                return;
-            }
+        let launch_tracker = launch_tracker.unwrap();
+        let result = match prepared_result.unwrap() {
+            Ok(prepared) => {
+                self.launcher
+                    .spawn_prepared(prepared, login_info, live_game_output.is_some(), &launch_tracker, &modal_action)
+                    .await
+            },
+            Err(err) => Err(err),
         };
-
-        if modal_action.get_finished_at().is_some() || modal_action.has_requested_cancel() {
-            return;
-        }
-        modal_action.clear_trackers();
-
-        let launch_tracker = modal_action.push_tracker("Launching".into());
-        let result = self.launcher.launch(&self.http_client_provider.redirecting(), dot_minecraft, configuration, quick_play, login_info, live_game_output.is_some(), &launch_tracker, &modal_action).await;
 
         if matches!(result, Err(LaunchError::CancelledByUser)) {
             return;
@@ -2748,6 +2838,8 @@ impl BackendState {
 
         let login_tracker = modal_action.push_tracker("Logging in".into());
 
+        let before_credentials_json = serde_json::to_vec(&credentials).ok();
+
         let stored_account = selected_account.filter(|_| !browser);
         let login_result = self.login(&mut credentials, stored_account, Some(&login_tracker), Some(&modal_action)).await;
 
@@ -2804,9 +2896,14 @@ impl BackendState {
 
         self.update_account_info_with_profile(&profile, true);
 
-        if let Err(error) = secret_storage.write_credentials(profile.id, &credentials).await {
-            log::warn!("Unable to write credentials to keychain: {error}");
-            self.send.send_warning("Unable to write credentials to keychain. You might need to fully log in again next time");
+        let credentials_changed = before_credentials_json
+            .as_deref()
+            .is_none_or(|before| serde_json::to_vec(&credentials).ok().as_deref() != Some(before));
+        if credentials_changed {
+            if let Err(error) = secret_storage.write_credentials(profile.id, &credentials).await {
+                log::warn!("Unable to write credentials to keychain: {error}");
+                self.send.send_warning("Unable to write credentials to keychain. You might need to fully log in again next time");
+            }
         }
 
         Some((profile, access_token))

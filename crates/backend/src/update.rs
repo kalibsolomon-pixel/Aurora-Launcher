@@ -155,19 +155,26 @@ async fn install_update_inner(http_client: reqwest::Client, dirs: Arc<LauncherDi
     use futures::StreamExt;
     let mut stream = response.bytes_stream();
 
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(update.exe.size.min(256 * 1024 * 1024));
+    let mut hasher = Sha1::new();
 
     while let Some(item) = stream.next().await {
         let Ok(item) = item else {
             return Err("Error while downloading update".into());
         };
 
+        hasher.update(&*item);
         bytes.extend_from_slice(&*item);
         tracker.add_count(item.len());
     }
 
+    let actual_hash: [u8; 20] = hasher.finalize().into();
+    if actual_hash != expected_hash {
+        return Err("Hash of downloaded file does not match".into());
+    }
+
     tokio::task::spawn_blocking(move || {
-        validate_and_install_update(bytes, expected_hash, update, &dirs)
+        validate_and_install_update(bytes, update, &dirs)
     }).await.map_err(|err| format!("Launcher update worker failed: {err}"))??;
     send.send_success("Aurora Launcher update successful. Restart to apply changes");
     Ok(())
@@ -175,13 +182,9 @@ async fn install_update_inner(http_client: reqwest::Client, dirs: Arc<LauncherDi
 
 fn validate_and_install_update(
     bytes: Vec<u8>,
-    expected_hash: [u8; 20],
     update: UpdatePrompt,
     dirs: &LauncherDirectories,
 ) -> Result<(), String> {
-    if <[u8; 20]>::from(Sha1::digest(&bytes)) != expected_hash {
-        return Err("Hash of downloaded file does not match".into());
-    }
 
     let pubkey = option_env!("PANDORA_UPDATE_PUBKEY")
         .ok_or("Unable to update without a configured launcher signing key.")?;

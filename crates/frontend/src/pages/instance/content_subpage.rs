@@ -172,10 +172,19 @@ impl InstanceContentSubpage {
         }
 
         let updating = Arc::new(Mutex::new(FxHashSet::default()));
-        let mut content_list_delegate = ContentListDelegate::new(instance_id, data, instance_loader, instance_version, sort_key, enabled_first, updating.clone());
+        let mut content_list_delegate = ContentListDelegate::new(
+            instance_id,
+            data,
+            instance_loader,
+            instance_version,
+            sort_key,
+            enabled_first,
+            updating.clone(),
+            content_folder,
+        );
 
         let (needs_update_check, update_count) = if let Some(new_content) = content.read(cx) {
-            content_list_delegate.set_content(new_content);
+            content_list_delegate.set_content(new_content, cx);
             calculate_update_count(instance_loader, instance_version, new_content)
         } else {
             (false, 0)
@@ -205,7 +214,7 @@ impl InstanceContentSubpage {
 
             page.content_list.update(cx, |list, cx| {
                 if let Some(new_content) = content.read(cx) {
-                    list.delegate_mut().set_content(new_content);
+                    list.delegate_mut().set_content(new_content, cx);
                 }
                 cx.notify();
             });
@@ -235,7 +244,7 @@ impl InstanceContentSubpage {
             cx.update_entity(&content_list, |list, cx| {
                 list.delegate_mut().set_sort_options(sort_key, enabled_first);
                 if let Some(content) = &content {
-                    list.delegate_mut().set_content(content);
+                    list.delegate_mut().set_content(content, cx);
                 }
                 cx.notify();
             });
@@ -864,12 +873,17 @@ impl Render for InstanceContentSubpage {
                     }
                 }));
 
+        // The sort controls get their own row under the header's actions, right-aligned with them.
         let filter_bar_controls = h_flex()
-            .cursor_default()
-            .block_mouse_except_scroll()
+            .w_full()
+            .justify_end()
             .gap(SPACE_2)
             .items_center()
-            .child(div().child(Select::new(&self.sort_dropdown).small().title_prefix(t::instance::content::sort_prefix())))
+            .child(div().child(
+                Select::new(&self.sort_dropdown)
+                    .small()
+                    .title_prefix(t::instance::content::sort_prefix()),
+            ))
             // A sort option, so a clear toggle button beside the sort menu rather than a switch that reads as
             // "turn everything on".
             .child({
@@ -895,7 +909,7 @@ impl Render for InstanceContentSubpage {
                         cx.update_entity(&content_list, |list, cx| {
                             list.delegate_mut().set_sort_options(sort_key, enabled_first);
                             if let Some(content) = &content {
-                                list.delegate_mut().set_content(content);
+                                list.delegate_mut().set_content(content, cx);
                             }
                             cx.notify();
                         });
@@ -905,10 +919,7 @@ impl Render for InstanceContentSubpage {
                     btn = btn.primary();
                 }
                 btn
-            })
-            .absolute()
-            .top(SPACE_1)
-            .right(SPACE_6 + SPACE_2);
+            });
 
         let conflict_banner = self.aurora_status.as_ref().and_then(|status| {
             crate::modals::add_aurora::render_conflict_banners(self.instance, status, &self.backend_handle, mods_locked, cx)
@@ -931,6 +942,7 @@ impl Render for InstanceContentSubpage {
 
         components::card(cx).flex().flex_col().gap(SPACE_2).size_full()
             .child(header)
+            .child(filter_bar_controls)
             .when_some(conflict_banner, |this, banner| this.child(banner))
             .when_some(rollback_banner, |this, banner| this.child(banner))
             .when_some(bisect_panel, |this, panel| this.child(panel))
@@ -952,7 +964,6 @@ impl Render for InstanceContentSubpage {
                     ContentType::ResourcePacks => t::aurora::search_resource_packs(),
                     ContentType::Shaders => t::aurora::search_shaders(),
                 }).boxed_search())
-                .child(filter_bar_controls)
                 .child(bevel::overlay(bevel::Bevel::Inset, BEVEL_SM))
                 .on_click({
                     let content_list = self.content_list.clone();

@@ -14,7 +14,6 @@ use gpui::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 mod catalog {
-    use std::ops::Range;
     use std::sync::OnceLock;
 
     include!(concat!(env!("OUT_DIR"), "/symbols_categories.rs"));
@@ -108,13 +107,11 @@ mod catalog {
     }
 
     struct PathCatalog {
-        blob: String,
-        entries: Vec<(Range<usize>, Range<usize>)>,
+        entries: Vec<(&'static str, &'static str)>,
     }
 
     struct SearchCatalog {
-        blob: String,
-        entries: Vec<(Range<usize>, u8, u32)>,
+        entries: Vec<(&'static str, u8, u32)>,
     }
 
     fn read_u16(bytes: &[u8], cursor: &mut usize) -> usize {
@@ -137,56 +134,45 @@ mod catalog {
     fn paths_catalog() -> &'static PathCatalog {
         static PATHS: OnceLock<PathCatalog> = OnceLock::new();
         PATHS.get_or_init(|| {
-            let raw: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols_paths.bin"));
+            let raw: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols_paths.bin"));
             let mut cursor = 0usize;
             let count = read_u32(raw, &mut cursor) as usize;
-            let mut blob = String::with_capacity(raw.len());
             let mut entries = Vec::with_capacity(count);
             for _ in 0..count {
                 let name_len = read_u16(raw, &mut cursor);
-                let name_start = blob.len();
                 let name_str =
                     std::str::from_utf8(&raw[cursor..cursor + name_len]).expect("symbol utf8");
-                blob.push_str(name_str);
-                let name_range = name_start..blob.len();
                 cursor += name_len;
 
                 let path_len = read_u16(raw, &mut cursor);
-                let path_start = blob.len();
                 let path_str =
                     std::str::from_utf8(&raw[cursor..cursor + path_len]).expect("path utf8");
-                blob.push_str(path_str);
-                let path_range = path_start..blob.len();
                 cursor += path_len;
 
-                entries.push((name_range, path_range));
+                entries.push((name_str, path_str));
             }
-            PathCatalog { blob, entries }
+            PathCatalog { entries }
         })
     }
 
     fn search_catalog() -> &'static SearchCatalog {
         static SEARCH: OnceLock<SearchCatalog> = OnceLock::new();
         SEARCH.get_or_init(|| {
-            let raw: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols_search.bin"));
+            let raw: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols_search.bin"));
             let mut cursor = 0usize;
             let count = read_u32(raw, &mut cursor) as usize;
-            let mut blob = String::with_capacity(raw.len());
             let mut entries = Vec::with_capacity(count);
             for _ in 0..count {
                 let category = raw[cursor];
                 cursor += 1;
                 let popularity = read_u32(raw, &mut cursor);
                 let tags_len = read_u16(raw, &mut cursor);
-                let tags_start = blob.len();
                 let tags_str =
                     std::str::from_utf8(&raw[cursor..cursor + tags_len]).expect("tags utf8");
-                blob.push_str(tags_str);
-                let tags_range = tags_start..blob.len();
                 cursor += tags_len;
-                entries.push((tags_range, category, popularity));
+                entries.push((tags_str, category, popularity));
             }
-            SearchCatalog { blob, entries }
+            SearchCatalog { entries }
         })
     }
 
@@ -194,9 +180,9 @@ mod catalog {
     pub fn path(name: &str) -> Option<&'static str> {
         let cat = paths_catalog();
         cat.entries
-            .binary_search_by(|(n, _)| cat.blob[n.clone()].cmp(name))
+            .binary_search_by(|(n, _)| (*n).cmp(name))
             .ok()
-            .map(|index| &cat.blob[cat.entries[index].1.clone()])
+            .map(|index| cat.entries[index].1)
     }
 
     /// The path for an instance's stored icon, falling back for unknown names
@@ -247,10 +233,9 @@ mod catalog {
                 .entries
                 .iter()
                 .zip(scat.entries.iter())
-                .filter_map(|((n, p), (_, cat_idx, pop))| {
-                    let name = &pcat.blob[n.clone()];
-                    if in_category(*cat_idx) && !DEFAULT_ICONS.contains(&name) {
-                        Some((*pop, name, &pcat.blob[p.clone()]))
+                .filter_map(|(&(name, svg_path), &(_, cat_idx, pop))| {
+                    if in_category(cat_idx) && !DEFAULT_ICONS.contains(&name) {
+                        Some((pop, name, svg_path))
                     } else {
                         None
                     }
@@ -265,12 +250,12 @@ mod catalog {
             return out;
         }
         let mut scored: Vec<(u32, u32, &'static str, &'static str)> = Vec::new();
-        for ((n, p), (t, cat_idx, pop)) in pcat.entries.iter().zip(scat.entries.iter()) {
-            if !in_category(*cat_idx) {
+        for (&(name, svg_path), &(tags, cat_idx, pop)) in
+            pcat.entries.iter().zip(scat.entries.iter())
+        {
+            if !in_category(cat_idx) {
                 continue;
             }
-            let name = &pcat.blob[n.clone()];
-            let tags = &scat.blob[t.clone()];
             let mut total = 0u32;
             let mut all = true;
             for word in &words {
@@ -282,7 +267,7 @@ mod catalog {
                 total += score;
             }
             if all {
-                scored.push((total, *pop, name, &pcat.blob[p.clone()]));
+                scored.push((total, pop, name, svg_path));
             }
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));

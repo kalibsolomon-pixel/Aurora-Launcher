@@ -84,7 +84,7 @@ impl SkinThumbnailCache {
         cx.background_executor().spawn({
             let skin = entry.skin.clone();
             async move {
-                let result = crate::skin_renderer::render_skin_3d(
+                let result = crate::skin_renderer::render_skin_3d_bgra(
                     &skin,
                     None,
                     entry.variant,
@@ -96,12 +96,6 @@ impl SkinThumbnailCache {
                     THUMB_Y_OFFSET,
                     THUMB_ZOOM,
                 );
-                let result = result.map(|mut img| {
-                    for px in img.chunks_exact_mut(4) {
-                        px.swap(0, 2);
-                    }
-                    img
-                });
                 let _ = tx.send(result);
             }
         }).detach();

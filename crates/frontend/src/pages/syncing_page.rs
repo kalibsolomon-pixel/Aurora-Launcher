@@ -23,11 +23,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     aurora_ui::{
+        bevel,
         components::{self, ActionKind, action_button},
         tokens::*,
     },
     entity::DataEntities,
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
     pages::page::Page,
 };
 
@@ -174,7 +176,7 @@ impl SyncingPage {
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             new_group_input: cx.new(|cx| InputState::new(window, cx).placeholder(t::aurora::sync_new_group_name())),
             custom_inputs: FxHashMap::default(),
-            expanded: FxHashMap::default(),
+            expanded: InterfaceConfig::get(cx).sync_groups_expanded.clone(),
             _get_sync_state_task: Task::ready(()),
         };
         page.update_sync_state(cx);
@@ -336,6 +338,7 @@ impl SyncingPage {
             .tooltip(if expanded { t::aurora::sync_collapse() } else { t::aurora::sync_expand() })
             .on_click(cx.listener(move |page, _, _, cx| {
                 page.expanded.insert(toggle_id.clone(), !expanded);
+                InterfaceConfig::get_mut(cx).sync_groups_expanded.insert(toggle_id.clone(), !expanded);
                 cx.notify();
             }));
 
@@ -669,8 +672,18 @@ impl SyncingPage {
                     page.send(message, format!("{group_id}/{target}"), cx);
                 }));
 
-        components::well(cx)
-            .relative()
+        // Like Aurora Client's feature tiles, a shared target is raised and ceramic-glazed; an unshared one stays sunken.
+        let tile = if enabled {
+            components::raised_face(cx).child(bevel::overlay_glazed(
+                bevel::Bevel::Raised,
+                BEVEL_SM,
+                bevel::Glaze::Ceramic,
+                if theme.is_dark() { theme.secondary_hover } else { theme.secondary },
+            ))
+        } else {
+            components::well(cx)
+        };
+        tile.relative()
             .flex()
             .items_center()
             .gap(SPACE_2)

@@ -1,14 +1,14 @@
 //! Aurora surfaces built only from tokens, so every screen gets the same spacing, padding and bevel.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Rems,
+    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rems,
     SharedString, StatefulInteractiveElement, Stateful, Styled, div, hsla, linear_color_stop, linear_gradient,
     prelude::FluentBuilder, white,
 };
 use gpui_component::{ActiveTheme, h_flex};
 
 use super::{
-    bevel::{self, Bevel},
+    bevel::{self, Bevel, Glaze},
     theme::lifted,
     tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, GROOVE, ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_HALF, TAB_HEIGHT},
 };
@@ -21,6 +21,17 @@ pub fn drop_shadow() -> Vec<BoxShadow> {
 /// A raised face with the Aurora vertical gradient, without padding or bevel (shared with gpui-component).
 pub fn raised_face(cx: &App) -> Div {
     div().bg(bevel::raised_face(cx))
+}
+
+/// The top color of `raised_face`, which a glaze brightens.
+fn raised_face_top(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() { theme.secondary_hover } else { theme.secondary }
+}
+
+/// A satin raised edge for a neutral raised control (tiered glaze, as in Aurora Client).
+fn satin(band: gpui::Pixels, cx: &App) -> impl IntoElement {
+    bevel::overlay_glazed(Bevel::Raised, band, Glaze::Satin, raised_face_top(cx))
 }
 
 /// The theme-color face of primary controls: the color lifted toward white at the top.
@@ -104,7 +115,7 @@ pub fn section_title(label: impl Into<SharedString>, cx: &App) -> Div {
 /// add padding and height from the tokens.
 pub fn selectable(selected: bool, cx: &App) -> Div {
     if selected {
-        raised_face(cx).relative().child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+        raised_face(cx).relative().child(satin(BEVEL_SM, cx))
     } else {
         let hover = cx.theme().sidebar_accent;
         div().relative().hover(move |style| style.bg(hover))
@@ -125,6 +136,13 @@ pub enum ActionKind {
 /// callers add the icon, label and click handler.
 pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Rems, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
+    // Tiered glaze: main and destructive actions are ceramic, everything else satin.
+    let glaze_face = match kind {
+        ActionKind::Primary => lifted(theme.primary),
+        ActionKind::Danger => lifted(theme.danger),
+        ActionKind::Neutral => raised_face_top(cx),
+    };
+    let glaze = if kind == ActionKind::Neutral { Glaze::Satin } else { Glaze::Ceramic };
     let (face, text) = match kind {
         ActionKind::Primary => (accent_face(cx), theme.primary_foreground),
         ActionKind::Danger => {
@@ -154,7 +172,7 @@ pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Rems, c
         .cursor_pointer()
         .hover(|style| style.opacity(0.9))
         .active(|style| style.opacity(0.75))
-        .child(bevel::overlay(Bevel::Raised, if large { BEVEL_MD } else { BEVEL_SM }))
+        .child(bevel::overlay_glazed(Bevel::Raised, if large { BEVEL_MD } else { BEVEL_SM }, glaze, glaze_face))
 }
 
 /// A sunken strip that holds `tab`s. It is `CONTROL_MD` tall.
@@ -171,7 +189,7 @@ pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: b
             .relative()
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
-            .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+            .child(satin(BEVEL_SM, cx))
     } else {
         let hover = theme.foreground;
         div().relative().text_color(theme.muted_foreground).hover(move |style| style.text_color(hover))
@@ -217,7 +235,7 @@ pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, select
             .relative()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.foreground)
-            .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+            .child(satin(BEVEL_SM, cx))
     } else {
         let (hover_face, hover_text) = (theme.secondary, theme.foreground);
         div()
@@ -239,18 +257,18 @@ pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, select
         .child(label.into())
 }
 
-/// Gives any control (for example a gpui-component `Button`) Aurora's raised edge.
-pub fn raised(element: impl IntoElement) -> AnyElement {
-    bevel::wrap(element, Bevel::Raised, BEVEL_SM)
+/// Gives any control (for example a gpui-component `Button`) Aurora's raised, satin edge.
+pub fn raised(element: impl IntoElement, cx: &App) -> AnyElement {
+    bevel::wrap_glazed(element, Bevel::Raised, BEVEL_SM, Glaze::Satin, raised_face_top(cx))
 }
 
-/// Gives a primary control the stronger raised edge and drop shadow.
-pub fn raised_primary(element: impl IntoElement) -> AnyElement {
+/// Gives a primary control the stronger raised edge, a ceramic glaze and drop shadow.
+pub fn raised_primary(element: impl IntoElement, cx: &App) -> AnyElement {
     div()
         .relative()
         .flex_none()
         .shadow(drop_shadow())
         .child(element)
-        .child(bevel::overlay(Bevel::Raised, BEVEL_MD))
+        .child(bevel::overlay_glazed(Bevel::Raised, BEVEL_MD, Glaze::Ceramic, lifted(cx.theme().primary)))
         .into_any_element()
 }

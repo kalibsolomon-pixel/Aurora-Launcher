@@ -256,35 +256,54 @@ async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path
         return Err(invalid(format!("{} does not have its published size", asset.file_name)));
     }
 
-    let file = std::fs::File::create_new(partial)?;
-    let result = write_verified_download(file, &mut response, asset).await;
+    let partial_owned = partial.to_path_buf();
+    let asset_owned = asset.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
+
+    let writer_task = tokio::task::spawn_blocking(move || -> Result<[u8; 20], Error> {
+        let file = std::fs::File::create_new(&partial_owned)?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        let mut hashes = Hashes::default();
+        while let Some(chunk) = rx.blocking_recv() {
+            hashes.update(&chunk);
+            if hashes.size > asset_owned.size {
+                return Err(invalid(format!("{} is larger than its published size", asset_owned.file_name)));
+            }
+            writer.write_all(&chunk)?;
+        }
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        hashes.finish(&asset_owned)
+    });
+
+    let mut download_err: Option<Error> = None;
+    while let Some(chunk_res) = response.chunk().await.transpose() {
+        match chunk_res {
+            Ok(chunk) => {
+                if tx.send(chunk).await.is_err() {
+                    break;
+                }
+            },
+            Err(_) => {
+                download_err = Some(Error::Unavailable(format!("Could not download {}", asset.file_name)));
+                break;
+            },
+        }
+    }
+    drop(tx);
+
+    let result = match download_err {
+        Some(err) => {
+            let _ = writer_task.await;
+            Err(err)
+        },
+        None => writer_task.await.map_err(|_| invalid("Writing downloaded JAR failed"))?,
+    };
     if result.is_err() {
         let _ = std::fs::remove_file(partial);
     }
     result
-}
-
-async fn write_verified_download(
-    mut file: std::fs::File,
-    response: &mut reqwest::Response,
-    asset: &ReleaseAsset,
-) -> Result<[u8; 20], Error> {
-    let mut hashes = Hashes::default();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| Error::Unavailable(format!("Could not download {}", asset.file_name)))?
-    {
-        hashes.update(&chunk);
-        if hashes.size > asset.size {
-            return Err(invalid(format!("{} is larger than its published size", asset.file_name)));
-        }
-        file.write_all(&chunk)?;
-    }
-    file.sync_all()?;
-    drop(file);
-
-    hashes.finish(asset)
 }
 
 /// Production downloads are HTTPS; cleartext HTTP is accepted only for loopback test servers.

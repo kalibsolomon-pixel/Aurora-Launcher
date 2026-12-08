@@ -2,7 +2,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Icon, InteractiveElementExt, WindowExt, h_flex, notification::{Notification, NotificationType}, scroll::ScrollableElement, tooltip::Tooltip, v_flex
+    ActiveTheme as _, Icon, InteractiveElementExt, WindowExt, h_flex, notification::NotificationType, scroll::ScrollableElement, tooltip::Tooltip, v_flex
 };
 use rustc_hash::FxHashMap;
 use schema::pandora_update::UpdatePrompt;
@@ -806,8 +806,9 @@ impl Render for LauncherUI {
                 Tooltip::new(t::system::report_bug()).build(window, cx)
             })
             .on_click({
+                let launcher_dir = self.data.launcher_dir.clone();
                 move |_, window, cx| {
-                    open_bug_report_url(window, cx);
+                    crate::modals::bug_report::open_bug_report(launcher_dir.clone(), window, cx);
                 }
             });
         let discord_invite = option_env!("DISCORD_INVITE").unwrap_or("");
@@ -917,59 +918,6 @@ impl Render for LauncherUI {
     }
 }
 
-fn open_bug_report_url(window: &mut Window, cx: &mut App) {
-    let mut body = String::from(r#"## Description of bug
-(Write here)
-
-## Steps to reproduce
-(Write here)
-
-## This issue is unique
-- [ ] I've searched the other issues and didn't see an issue describing the same bug
-
-## Environment
-"#);
-
-    use std::fmt::Write;
-    _ = writeln!(&mut body, "Version: {:?}", option_env!("PANDORA_RELEASE_VERSION"));
-    _ = writeln!(&mut body, "Distributor: {:?}", option_env!("PANDORA_DISTRIBUTION"));
-    _ = writeln!(&mut body, "OS: {} ({})", std::env::consts::OS, std::env::consts::ARCH);
-
-    if cfg!(target_os = "linux") {
-        if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
-            for line in os_release.lines() {
-                let line = line.trim_ascii();
-                if let Some(name) = line.strip_prefix("NAME=") {
-                    _ = writeln!(&mut body, "OS Name: {}", name);
-                } else if let Some(version) = line.strip_prefix("VERSION=") {
-                    _ = writeln!(&mut body, "OS Version: {}", version);
-                }
-            }
-        }
-
-        _ = writeln!(&mut body, "Desktop: {:?}", std::env::var_os("XDG_CURRENT_DESKTOP"));
-
-        if let Some(snap_name) = std::env::var_os("SNAP_NAME") {
-            _ = writeln!(&mut body, "Snap: {:?}", snap_name);
-        }
-        if let Some(snap_name) = std::env::var_os("FLATPAK_ID") {
-            _ = writeln!(&mut body, "Flatpak ID: {:?}", snap_name);
-        }
-        if std::env::var_os("APPIMAGE").is_some() {
-            body.push_str("AppImage: true\n");
-        }
-    }
-
-    let Some(github) = option_env!("GITHUB_REPOSITORY_URL") else {
-        let mut notification: Notification = (NotificationType::Error, SharedString::from("Unable to report bug, GITHUB_REPOSITORY_URL was not set at compile time")).into();
-        notification = notification.autohide(false);
-        window.push_notification(notification, cx);
-        return;
-    };
-
-    cx.open_url(&format!("{}/issues/new?body={}", github, urlencoding::encode(&body)));
-}
-
 /// The Material Symbol shown for a page in the sidebar.
 fn nav_symbol(page: &PageType) -> &'static str {
     match page {
@@ -989,17 +937,23 @@ fn nav_icon(symbol: &'static str, selected: bool, cx: &App) -> AnyElement {
     use crate::aurora_ui::{bevel, components, tokens::*};
 
     let theme = cx.theme();
-    let (face, color) = if selected {
-        (components::accent_face(cx), theme.primary_foreground)
+    // Tiered glaze: the open page's tile is ceramic, the others satin.
+    let (face, color, glaze, glaze_face) = if selected {
+        (
+            components::accent_face(cx),
+            theme.primary_foreground,
+            bevel::Glaze::Ceramic,
+            crate::aurora_ui::theme::lifted(theme.primary),
+        )
     } else {
-        (div().bg(theme.secondary), theme.sidebar_foreground.opacity(0.85))
+        (div().bg(theme.secondary), theme.sidebar_foreground.opacity(0.85), bevel::Glaze::Satin, theme.secondary)
     };
     face.relative()
         .flex_none()
         .size(NAV_ICON)
         .p(SPACE_1)
         .child(symbols::icon(Some(symbol), color))
-        .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM))
+        .child(bevel::overlay_glazed(bevel::Bevel::Raised, BEVEL_SM, glaze, glaze_face))
         .into_any_element()
 }
 
@@ -1026,7 +980,7 @@ pub(crate) fn aurora_mark(cx: &App) -> AnyElement {
                 .size_full()
                 .object_fit(ObjectFit::Contain),
         );
-    components::raised(tile)
+    components::raised(tile, cx)
 }
 
 /// An instance's icon (its own image or its fallback icon) at `size`, with a raised bevel.

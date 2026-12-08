@@ -28,6 +28,7 @@ pub(super) fn create_page(data: &DataEntities, cx: &mut App) -> SettingPage {
     let view = cx.new(|_| StorageManagerView::new(data.backend_handle.clone()));
 
     SettingPage {
+        id: "storage",
         title: t::aurora::storage_title,
         symbol: "hard_drive",
         groups: vec![SettingGroup {

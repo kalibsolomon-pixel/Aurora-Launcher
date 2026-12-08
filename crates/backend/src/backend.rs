@@ -24,102 +24,162 @@ use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
-    account::{BackendAccountInfo, MinecraftLoginInfo}, curseforge_manual_download::ManualCurseforgeDownloadSession, directories::LauncherDirectories, id_slab::IdSlab, instance::Instance, launch::Launcher, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeProjectItem, MinecraftVersionManifestMetadataItem}, manager::MetadataManager}, mod_metadata::ModMetadataManager, persistent::Persistent, server_list_pinger::ServerListPinger, skin_manager::SkinManager
+    account::{BackendAccountInfo, MinecraftLoginInfo}, curseforge_manual_download::ManualCurseforgeDownloadSession, directories::LauncherDirectories, id_slab::IdSlab, instance::Instance, launch::Launcher, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeProjectItem}, manager::MetadataManager}, mod_metadata::ModMetadataManager, persistent::Persistent, server_list_pinger::ServerListPinger, skin_manager::SkinManager
 };
+
+struct HttpClientConfig {
+    user_agent: String,
+    proxy_config: ProxyConfig,
+    proxy_password: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct HttpClientProvider {
-    client: Arc<RwLock<reqwest::Client>>,
-    redirecting: Arc<RwLock<reqwest::Client>>
+    config: Arc<RwLock<HttpClientConfig>>,
+    client: Arc<RwLock<Option<reqwest::Client>>>,
+    redirecting: Arc<RwLock<Option<reqwest::Client>>>,
 }
 
 impl HttpClientProvider {
     pub fn create(user_agent: &str, proxy_config: &ProxyConfig, proxy_password: Option<&str>) -> Self {
-        let (client, redirecting) = Self::build(user_agent, proxy_config, proxy_password);
-
         Self {
-            client: Arc::new(RwLock::new(client)),
-            redirecting: Arc::new(RwLock::new(redirecting)),
+            config: Arc::new(RwLock::new(HttpClientConfig {
+                user_agent: user_agent.to_owned(),
+                proxy_config: proxy_config.clone(),
+                proxy_password: proxy_password.map(str::to_owned),
+            })),
+            client: Arc::new(RwLock::new(None)),
+            redirecting: Arc::new(RwLock::new(None)),
         }
     }
 
     pub fn update(&self, user_agent: &str, proxy_config: &ProxyConfig, proxy_password: Option<&str>) {
-        let (client, redirecting) = Self::build(user_agent, proxy_config, proxy_password);
-
-        *self.client.write() = client;
-        *self.redirecting.write() = redirecting;
+        *self.config.write() = HttpClientConfig {
+            user_agent: user_agent.to_owned(),
+            proxy_config: proxy_config.clone(),
+            proxy_password: proxy_password.map(str::to_owned),
+        };
+        *self.client.write() = None;
+        *self.redirecting.write() = None;
     }
 
-    pub fn build(user_agent: &str, proxy_config: &ProxyConfig, proxy_password: Option<&str>) -> (reqwest::Client, reqwest::Client) {
-        let proxy_url = proxy_config.to_url(proxy_password);
-
-        let base = || {
-            reqwest::ClientBuilder::new()
-                .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(15))
-                .use_rustls_tls()
-                .user_agent(user_agent)
-        };
-
+    fn build_one(config: &HttpClientConfig, allow_cross_origin_redirects: bool) -> reqwest::Client {
         const MAX_REDIRECT_COUNT: usize = 5;
+        let proxy_url = config.proxy_config.to_url(config.proxy_password.as_deref());
 
-        let mut redirecting_builder = (base)().redirect(Policy::limited(MAX_REDIRECT_COUNT));
-        let mut http_builder = (base)().redirect(Policy::custom(|attempt| {
-            if attempt.previous().len() > MAX_REDIRECT_COUNT {
-                return attempt.error("Too many redirects");
-            }
+        let mut builder = reqwest::ClientBuilder::new()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
+            .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_max_idle_per_host(32)
+            .pool_idle_timeout(Duration::from_secs(15))
+            .http2_adaptive_window(true)
+            .http2_initial_stream_window_size(1024 * 1024)
+            .http2_initial_connection_window_size(4 * 1024 * 1024)
+            .http2_max_frame_size(64 * 1024)
+            .http2_keep_alive_interval(Duration::from_secs(30))
+            .http2_keep_alive_while_idle(false)
+            .use_rustls_tls()
+            .user_agent(&config.user_agent);
 
-            if let Some(last) = attempt.previous().last() {
-                let from = attempt.url().host_str().unwrap_or(attempt.url().as_str());
-                let to = last.host_str().unwrap_or(last.as_str());
-                if from != to {
-                    let error_message = format!("Cross-origin redirect not allowed ({} to {})", from, to);
-                    return attempt.error(error_message);
+        builder = if allow_cross_origin_redirects {
+            builder.redirect(Policy::limited(MAX_REDIRECT_COUNT))
+        } else {
+            builder.redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() > MAX_REDIRECT_COUNT {
+                    return attempt.error("Too many redirects");
                 }
-            }
 
-            attempt.follow()
-        }));
+                if let Some(last) = attempt.previous().last() {
+                    let from = attempt.url().host_str().unwrap_or(attempt.url().as_str());
+                    let to = last.host_str().unwrap_or(last.as_str());
+                    if from != to {
+                        let error_message = format!("Cross-origin redirect not allowed ({} to {})", from, to);
+                        return attempt.error(error_message);
+                    }
+                }
+
+                attempt.follow()
+            }))
+        };
 
         if let Some(proxy_url) = &proxy_url {
             if let Ok(proxy) = reqwest::Proxy::all(proxy_url) {
                 let proxy = proxy.no_proxy(reqwest::NoProxy::from_env());
-                http_builder = http_builder.proxy(proxy.clone());
-                redirecting_builder = redirecting_builder.proxy(proxy);
-                log::info!("Proxy configured: {}://{}:{}", proxy_config.protocol.scheme(), proxy_config.host, proxy_config.port);
+                builder = builder.proxy(proxy);
+                log::info!(
+                    "Proxy configured: {}://{}:{}",
+                    config.proxy_config.protocol.scheme(),
+                    config.proxy_config.host,
+                    config.proxy_config.port
+                );
             } else {
                 log::warn!("Failed to parse proxy URL, proceeding without proxy");
             }
         }
 
-        let http_client = http_builder.build().expect("Failed to build HTTP client");
-        let redirecting_http_client = redirecting_builder.build().expect("Failed to build redirecting HTTP client");
-
-        (http_client, redirecting_http_client)
+        builder.build().expect("Failed to build HTTP client")
     }
 
     pub fn client(&self) -> reqwest::Client {
-        self.client.read().clone()
+        if let Some(existing) = self.client.read().as_ref() {
+            return existing.clone();
+        }
+        let mut guard = self.client.write();
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let built = Self::build_one(&self.config.read(), false);
+        *guard = Some(built.clone());
+        built
     }
 
     pub fn redirecting(&self) -> reqwest::Client {
-        self.redirecting.read().clone()
+        if let Some(existing) = self.redirecting.read().as_ref() {
+            return existing.clone();
+        }
+        let mut guard = self.redirecting.write();
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let built = Self::build_one(&self.config.read(), true);
+        *guard = Some(built.clone());
+        built
     }
 }
 
 pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: FrontendHandle, self_handle: BackendHandle, recv: BackendReceiver, quit_handler: QuitCoordinator) {
     let directories = Arc::new(LauncherDirectories::new(launcher_dir));
-    let secret_storage = Arc::new(OnceCell::new());
 
-    let mut config: Persistent<BackendConfig> = Persistent::load(directories.config_json.clone());
-    if config.get().sync_groups.is_empty() {
-        config.modify(|config| {
-            config.migrate_sync_targets("All instances");
+    // Read small JSON files needed for immediate frontend bootstrap, then hand off all heavy
+    // initialization (TLS cert store, 256-shard ModMetadataManager, instance folder scan, watchers)
+    // to the Tokio runtime so GPUI opens the main window immediately without blocking.
+    let account_info = Persistent::<BackendAccountInfo>::load(directories.accounts_json.clone());
+    send.send(account_info.get_loaded().create_update_message());
+
+    runtime.spawn(async move {
+        let dirs_for_cache = Arc::clone(&directories);
+        let init_handle = tokio::task::spawn_blocking(move || {
+            crate::verify_cache::init(dirs_for_cache.root_launcher_dir.join("cache").join("verified_sha1.bin"));
+            let _ = std::fs::create_dir_all(&dirs_for_cache.instances_dir);
+            let mut config: Persistent<BackendConfig> = Persistent::load(dirs_for_cache.config_json.clone());
+            if config.get().sync_groups.is_empty() {
+                config.modify(|config| {
+                    config.migrate_sync_targets("All instances");
+                });
+            }
+            let mod_metadata_manager = ModMetadataManager::load(
+                dirs_for_cache.content_meta_dir.clone(),
+                dirs_for_cache.content_library_dir.clone(),
+            );
+            (config, mod_metadata_manager)
         });
-    }
-    let proxy_config = config.get().proxy.clone();
-    let proxy_password: Option<String> = if proxy_config.enabled && proxy_config.auth_enabled {
-        runtime.block_on(async {
+
+        let secret_storage = Arc::new(OnceCell::new());
+        let (mut config, mod_metadata_manager) = init_handle.await.expect("Backend bootstrap panicked");
+        let proxy_config = config.get().proxy.clone();
+        let proxy_password: Option<String> = if proxy_config.enabled && proxy_config.auth_enabled {
             match secret_storage.get_or_init(PlatformSecretStorage::new).await {
                 Ok(storage) => match storage.read_proxy_password().await {
                     Ok(password) => password,
@@ -133,79 +193,72 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
                     None
                 }
             }
-        })
-    } else {
-        None
-    };
+        } else {
+            None
+        };
 
-    let http_client_provider = HttpClientProvider::create(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
+        let http_client_provider = HttpClientProvider::create(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
 
-    let meta = Arc::new(MetadataManager::new(
-        http_client_provider.clone(),
-        directories.metadata_dir.clone(),
-    ));
+        let meta = Arc::new(MetadataManager::new(
+            http_client_provider.clone(),
+            directories.metadata_dir.clone(),
+        ));
 
-    let (watcher_tx, watcher_rx) = tokio::sync::mpsc::channel::<notify_debouncer_full::DebounceEventResult>(64);
-    let watcher = notify_debouncer_full::new_debouncer(Duration::from_millis(100), None, move |event| {
-        let _ = watcher_tx.blocking_send(event);
-    }).unwrap();
+        let (watcher_tx, watcher_rx) = tokio::sync::mpsc::channel::<notify_debouncer_full::DebounceEventResult>(64);
+        // Explicit 250ms tick_rate cuts debouncer idle wakeups 10x compared to default 25ms (100ms/4).
+        let watcher = notify_debouncer_full::new_debouncer(
+            Duration::from_millis(250),
+            Some(Duration::from_millis(250)),
+            move |event| {
+                let _ = watcher_tx.blocking_send(event);
+            },
+        )
+        .unwrap();
 
-    let mod_metadata_manager = ModMetadataManager::load(directories.content_meta_dir.clone(), directories.content_library_dir.clone());
+        let state_instances = BackendStateInstances {
+            instances: IdSlab::default(),
+            instances_generation: 0,
+        };
 
-    let state_instances = BackendStateInstances {
-        instances: IdSlab::default(),
-        instances_generation: 0,
-    };
+        let mut state_file_watching = BackendStateFileWatching {
+            watcher,
+            watching: HashMap::new(),
+            watch_target_to_path: HashMap::new(),
+            symlink_src_to_links: Default::default(),
+            symlink_link_to_src: Default::default(),
+        };
+        state_file_watching.watch_filesystem(directories.root_launcher_dir.clone(), WatchTarget::RootDir);
 
-    let mut state_file_watching = BackendStateFileWatching {
-        watcher,
-        watching: HashMap::new(),
-        watch_target_to_path: HashMap::new(),
-        symlink_src_to_links: Default::default(),
-        symlink_link_to_src: Default::default(),
-    };
+        let state = BackendState {
+            self_handle,
+            send: send.clone(),
+            http_client_provider,
+            meta: Arc::clone(&meta),
+            instance_state: Arc::new(RwLock::new(state_instances)),
+            file_watching: Arc::new(RwLock::new(state_file_watching)),
+            directories: Arc::clone(&directories),
+            launcher: Launcher::new(meta, directories, send),
+            mod_metadata_manager: Arc::new(mod_metadata_manager),
+            account_info: Arc::new(RwLock::new(account_info)),
+            config: Arc::new(Mutex::new(config)),
+            secret_storage,
+            login_semaphore: Arc::new(Semaphore::new(1)),
+            maintenance: Semaphore::new(1),
+            cached_minecraft_profiles: Default::default(),
+            skin_manager: Default::default(),
+            server_list_pinger: Arc::new(ServerListPinger::new()),
+            quit_coordinator: quit_handler,
+            should_quit: AtomicBool::new(false),
+            content_install_semaphore: Semaphore::new(20),
+            manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
+            discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
+        };
 
-    // Create initial directories
-    let _ = std::fs::create_dir_all(&directories.instances_dir);
-    state_file_watching.watch_filesystem(directories.root_launcher_dir.clone(), WatchTarget::RootDir);
-
-    // Load accounts
-    let account_info = Persistent::load(directories.accounts_json.clone());
-
-    let state = BackendState {
-        self_handle,
-        send: send.clone(),
-        http_client_provider,
-        meta: Arc::clone(&meta),
-        instance_state: Arc::new(RwLock::new(state_instances)),
-        file_watching: Arc::new(RwLock::new(state_file_watching)),
-        directories: Arc::clone(&directories),
-        launcher: Launcher::new(meta, directories, send),
-        mod_metadata_manager: Arc::new(mod_metadata_manager),
-        account_info: Arc::new(RwLock::new(account_info)),
-        config: Arc::new(Mutex::new(config)),
-        secret_storage,
-        login_semaphore: Arc::new(Semaphore::new(1)),
-        maintenance: Semaphore::new(1),
-        cached_minecraft_profiles: Default::default(),
-        skin_manager: Default::default(),
-        server_list_pinger: Arc::new(ServerListPinger::new()),
-        quit_coordinator: quit_handler,
-        should_quit: AtomicBool::new(false),
-        content_install_semaphore: Semaphore::new(8),
-        manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
-        discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
-    };
-
-    log::debug!("Doing initial backend load");
-
-    runtime.block_on(async {
-        state.send.send(state.account_info.write().get().create_update_message());
+        log::debug!("Doing initial backend load");
         state.load_all_instances().await;
         state.sync_discord_presence();
+        state.start(recv, watcher_rx).await;
     });
-
-    runtime.spawn(state.start(recv, watcher_rx));
 
     std::mem::forget(runtime);
 }
@@ -275,7 +328,7 @@ impl CachedMinecraftProfile {
         Self {
             profile,
             not_before: now,
-            not_after: now + Duration::from_mins(5)
+            not_after: now + Duration::from_mins(30)
         }
     }
 
@@ -292,10 +345,9 @@ impl BackendState {
     async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
         log::info!("Starting backend");
 
-        tokio::task::spawn(crate::update::check_for_updates(self.http_client_provider.redirecting(), self.send.clone()));
-
-        // Pre-fetch version manifest
-        self.meta.preload(MinecraftVersionManifestMetadataItem);
+        if option_env!("PANDORA_UPDATE_PUBKEY").is_some() {
+            tokio::task::spawn(crate::update::check_for_updates(self.http_client_provider.redirecting(), self.send.clone()));
+        }
 
         Arc::new(self).handle(recv, watcher_rx).await;
     }
@@ -303,57 +355,77 @@ impl BackendState {
     pub async fn load_all_instances(&self) {
         log::info!("Loading all instances");
 
-        let mut paths_with_time = Vec::new();
-
         self.file_watching.write().watch_filesystem(self.directories.instances_dir.clone(), WatchTarget::InstancesDir);
-        for entry in std::fs::read_dir(&self.directories.instances_dir).unwrap() {
-            let Ok(entry) = entry else {
-                log::warn!("Error reading directory in instances folder: {:?}", entry.unwrap_err());
-                continue;
+
+        let instances_dir = self.directories.instances_dir.clone();
+        let loaded = tokio::task::spawn_blocking(move || {
+            use rayon::prelude::*;
+            let Ok(read_dir) = std::fs::read_dir(&instances_dir) else {
+                return Vec::new();
             };
 
-            let path = entry.path();
-
-            let Some(file_name) = path.file_name() else {
-                continue;
-            };
-            if file_name.as_encoded_bytes()[0] == b'.' {
-                continue;
-            }
-
-            let mut time = SystemTime::UNIX_EPOCH;
-            if let Ok(metadata) = entry.metadata() {
+            let mut candidate_paths = Vec::new();
+            for entry in read_dir {
+                let Ok(entry) = entry else {
+                    log::warn!("Error reading directory in instances folder: {:?}", entry.unwrap_err());
+                    continue;
+                };
+                let path = entry.path();
+                let Some(file_name) = path.file_name() else {
+                    continue;
+                };
+                if file_name.as_encoded_bytes()[0] == b'.' {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
                 if metadata.is_file() {
                     continue;
                 }
+                let mut time = SystemTime::UNIX_EPOCH;
                 if let Ok(created) = metadata.created() {
                     time = time.max(created);
                 }
                 if let Ok(modified) = metadata.modified() {
                     time = time.max(modified);
                 }
+                candidate_paths.push((path, time));
             }
 
-            // options.txt exists in every minecraft version, so we use its
-            // modified time to determine the latest instance as well
-            let mut options_txt = path.join(".minecraft");
-            options_txt.push("options.txt");
-            if let Ok(metadata) = options_txt.metadata() {
-                if let Ok(created) = metadata.created() {
-                    time = time.max(created);
+            let load_one = |(path, mut time): (PathBuf, SystemTime)| {
+                let mut options_txt = path.join(".minecraft");
+                options_txt.push("options.txt");
+                if let Ok(metadata) = options_txt.metadata() {
+                    if let Ok(created) = metadata.created() {
+                        time = time.max(created);
+                    }
+                    if let Ok(modified) = metadata.modified() {
+                        time = time.max(modified);
+                    }
                 }
-                if let Ok(modified) = metadata.modified() {
-                    time = time.max(modified);
-                }
-            }
+                let loaded = Instance::load_from_folder(&path);
+                (path, time, loaded)
+            };
 
-            paths_with_time.push((path, time));
-        }
+            // Avoid spinning up the Rayon thread pool when there are 0-2 instances.
+            let mut results: Vec<(PathBuf, SystemTime, Result<Instance, crate::instance::InstanceLoadError>)> =
+                if candidate_paths.len() > 2 {
+                    crate::ensure_rayon_pool();
+                    candidate_paths.into_par_iter().map(load_one).collect()
+                } else {
+                    candidate_paths.into_iter().map(load_one).collect()
+                };
 
-        paths_with_time.sort_by_key(|(_, time)| *time);
-        for (path, _) in paths_with_time {
-            let instance = self.load_instance_from_path(&path, true, false);
-            if instance.is_none() {
+            results.sort_by_key(|(_, time, _)| *time);
+            results
+        })
+        .await
+        .unwrap_or_default();
+
+        for (path, _, loaded) in loaded {
+            let instance_id = self.register_loaded_instance(&path, loaded, true, false);
+            if instance_id.is_none() {
                 self.file_watching.write().watch_filesystem(path.into(), WatchTarget::InvalidInstanceDir);
             }
         }
@@ -372,8 +444,18 @@ impl BackendState {
         }
     }
 
-    pub fn load_instance_from_path(&self, path: &Path, mut show_errors: bool, show_success: bool) -> Option<InstanceID> {
+    pub fn load_instance_from_path(&self, path: &Path, show_errors: bool, show_success: bool) -> Option<InstanceID> {
         let instance = Instance::load_from_folder(&path);
+        self.register_loaded_instance(path, instance, show_errors, show_success)
+    }
+
+    fn register_loaded_instance(
+        &self,
+        path: &Path,
+        instance: Result<Instance, crate::instance::InstanceLoadError>,
+        mut show_errors: bool,
+        show_success: bool,
+    ) -> Option<InstanceID> {
 
         let instance_id = {
             let mut instance_state_guard = self.instance_state.write();
@@ -428,7 +510,7 @@ impl BackendState {
                 instance
             });
 
-            self.restore_mods_folder_if_stopped(instance);
+            self.restore_mods_folder_if_stopped_with_check(instance, true);
 
             if show_success && instance.should_send_notifications() {
                 self.send.send_success(format!("Instance '{}' created", instance.name));
@@ -457,12 +539,13 @@ impl BackendState {
     }
 
     async fn handle(self: Arc<Self>, mut backend_recv: BackendReceiver, mut watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
-        let mut interval = tokio::time::interval(Duration::from_millis(1000));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tokio::pin!(interval);
-
         #[cfg(unix)]
         let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).unwrap();
+
+        let started_at = Instant::now();
+        let mut last_activity = started_at;
+        let mut last_trim: Option<Instant> = None;
+        let mut last_tick = started_at;
 
         loop {
             #[cfg(unix)]
@@ -470,9 +553,21 @@ impl BackendState {
             #[cfg(not(unix))]
             let signal_recv = std::future::pending::<Option<()>>();
 
+            // The deadline follows the last tick rather than the last message, so steady message or
+            // watcher traffic can't postpone housekeeping such as noticing an exited game.
+            let tick_interval = if self.has_active_work() {
+                Duration::from_secs(1)
+            } else if last_trim.is_none() {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(15)
+            };
+            let tick_deadline = tokio::time::Instant::from_std(last_tick + tick_interval);
+
             tokio::select! {
                 message = backend_recv.recv() => {
                     if let Some(message) = message {
+                        last_activity = Instant::now();
                         self.handle_message(message).await;
                     } else {
                         log::info!("Backend receiver has shut down");
@@ -481,6 +576,7 @@ impl BackendState {
                 },
                 event = watcher_rx.recv() => {
                     if let Some(event) = event {
+                        last_activity = Instant::now();
                         self.handle_filesystem(event).await;
                     } else {
                         log::info!("Backend filesystem has shut down");
@@ -488,10 +584,22 @@ impl BackendState {
                     }
                 },
                 _ = signal_recv => {
+                    last_activity = Instant::now();
                     self.check_child_processes();
                 },
-                _ = interval.tick() => {
+                _ = tokio::time::sleep_until(tick_deadline) => {
+                    last_tick = Instant::now();
                     self.handle_tick();
+                    if !self.has_active_work() && last_activity.elapsed() >= Duration::from_secs(4) {
+                        let should_trim = match last_trim {
+                            None => true,
+                            Some(prev) => prev < last_activity && prev.elapsed() >= Duration::from_secs(60),
+                        };
+                        if should_trim {
+                            trim_idle_memory();
+                            last_trim = Some(Instant::now());
+                        }
+                    }
                 }
             }
 
@@ -504,17 +612,45 @@ impl BackendState {
             }
         }
 
+        crate::verify_cache::flush_sync();
+        self.mod_metadata_manager.write_changes();
         self.discord_rpc.shutdown().await;
         self.send.send(MessageToFrontend::Quit);
     }
 
+    fn has_active_work(&self) -> bool {
+        let instance_state = self.instance_state.read();
+        instance_state.instances.iter().any(|instance| {
+            !instance.processes.is_empty()
+                || !instance.closing_processes.is_empty()
+                || instance.launch_keepalive.is_some()
+                || instance.frozen_mods_folder
+        })
+    }
+
     fn handle_tick(&self) {
         self.meta.expire();
-        self.mod_metadata_manager.write_changes();
+        self.mod_metadata_manager.write_changes_background();
+        crate::verify_cache::flush_if_dirty_background();
         self.check_child_processes();
     }
 
     fn check_child_processes(&self) {
+        // Fast idle check under a read lock: skip write locks, per-instance disk stats, and
+        // Discord RPC syncs when nothing is running, closing, launching, or frozen.
+        let needs_work = {
+            let instance_state = self.instance_state.read();
+            instance_state.instances.iter().any(|instance| {
+                !instance.processes.is_empty()
+                    || !instance.closing_processes.is_empty()
+                    || instance.launch_keepalive.is_some()
+                    || instance.frozen_mods_folder
+            })
+        };
+        if !needs_work {
+            return;
+        }
+
         let mut any_process_alive = false;
         let mut crashed_instances: Vec<(InstanceID, Arc<str>, Arc<Path>, Option<i32>)> = Vec::new();
 
@@ -593,7 +729,7 @@ impl BackendState {
                     ));
                 }
 
-                self.restore_mods_folder_if_stopped(instance);
+                self.restore_mods_folder_if_stopped_with_check(instance, true);
                 any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
             }
         }
@@ -904,6 +1040,10 @@ impl BackendState {
     }
 
     pub fn restore_mods_folder_if_stopped(&self, instance: &mut Instance) {
+        self.restore_mods_folder_if_stopped_with_check(instance, false);
+    }
+
+    pub fn restore_mods_folder_if_stopped_with_check(&self, instance: &mut Instance, force_disk_check: bool) {
         if !instance.processes.is_empty() || !instance.closing_processes.is_empty() {
             return;
         }
@@ -911,6 +1051,9 @@ impl BackendState {
             return;
         }
 
+        if !force_disk_check && !instance.frozen_mods_folder {
+            return;
+        }
         let original_mods_dir = instance.root_path.join("original_mods");
         if !original_mods_dir.exists() {
             instance.frozen_mods_folder = false;
@@ -1007,7 +1150,26 @@ impl BackendState {
         _ = std::fs::create_dir_all(&mods_dir);
 
         let copy_tracker = modal_action.push_tracker("Copying immutable mods directory".into());
-        self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
+        let content_library_dir = self.directories.content_library_dir.clone();
+        let mods_dir_clone = mods_dir.clone();
+        let original_mods_dir_clone = original_mods_dir.clone();
+        let copy_tracker_clone = copy_tracker.clone();
+        let copy = move || {
+            Self::apply_copies_to_mods_dir_static(
+                &content_library_dir,
+                &original_mods_dir_clone,
+                mod_copies,
+                &mods_dir_clone,
+                &copy_tracker_clone,
+            );
+        };
+        // Copy without an await point: a cancelled launch drops this future and restores `original_mods`
+        // over `mods`, so a detached copy could otherwise keep writing into the restored user folder.
+        if tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            tokio::task::block_in_place(copy);
+        } else {
+            copy();
+        }
         copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
 
         // Copy any additional files which aren't mods
@@ -1095,10 +1257,10 @@ impl BackendState {
                             path: rel_path.to_path_buf(),
                             source: PrelaunchModCopySource::FromContentLibrary { hash: summary.content_summary.hash },
                         });
-                    } else if let Ok(file) = std::fs::read(&path) {
+                    } else {
                         mod_copies.push(PrelaunchModCopy {
                             path: rel_path.to_path_buf(),
-                            source: PrelaunchModCopySource::FromBytes { bytes: file.into() },
+                            source: PrelaunchModCopySource::FromOriginalMods,
                         });
                     }
 
@@ -1193,7 +1355,7 @@ impl BackendState {
                                     aux_changed = true;
                                 }
 
-                                _ = crate::fs::write_safe(&dest_path, &bytes);
+                                _ = crate::fs::write_atomic(&dest_path, &bytes);
                             }
                         }
                     } else {
@@ -1239,24 +1401,67 @@ impl BackendState {
     }
 
     pub fn apply_copies_to_mods_dir(&self, mod_copies: Vec<PrelaunchModCopy>, mods_dir: &Path, tracker: &ProgressTracker) {
+        Self::apply_copies_to_mods_dir_static(
+            &self.directories.content_library_dir,
+            mods_dir,
+            mod_copies,
+            mods_dir,
+            tracker,
+        );
+    }
+
+    fn apply_copies_to_mods_dir_static(
+        content_library_dir: &Path,
+        original_mods_dir: &Path,
+        mod_copies: Vec<PrelaunchModCopy>,
+        mods_dir: &Path,
+        tracker: &ProgressTracker,
+    ) {
+        use rayon::prelude::*;
+
+        // Copies run in parallel, so keep only the last copy for each destination. This preserves the
+        // sequential behaviour where a later copy (such as a modpack override) replaces an earlier one.
+        let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
+        let mut mod_copies: Vec<PrelaunchModCopy> =
+            mod_copies.into_iter().rev().filter(|mod_copy| seen.insert(mod_copy.path.clone())).collect();
+        mod_copies.reverse();
+
         tracker.set_total(mod_copies.len());
 
-        let content_library_dir = &self.directories.content_library_dir.clone();
-
-        for mod_copy in mod_copies {
-            let target_path = mods_dir.join(&mod_copy.path);
-            if let Some(parent) = target_path.parent() {
-                _ = std::fs::create_dir_all(parent);
+        // Pre-create unique nested subdirectories once before the parallel copy.
+        let mut parent_dirs: FxHashSet<PathBuf> = FxHashSet::default();
+        for mod_copy in &mod_copies {
+            if let Some(parent) = mods_dir.join(&mod_copy.path).parent()
+                && parent != mods_dir
+            {
+                parent_dirs.insert(parent.to_path_buf());
             }
+        }
+        for parent in parent_dirs {
+            _ = std::fs::create_dir_all(parent);
+        }
+
+        let copy_one = |mod_copy: PrelaunchModCopy| {
+            let target_path = mods_dir.join(&mod_copy.path);
             match mod_copy.source {
                 PrelaunchModCopySource::FromContentLibrary { hash } => {
                     let extension = mod_copy.path.extension();
-                    let path = crate::fs::create_content_library_path_osstrext(&content_library_dir, hash, extension);
+                    let path = crate::fs::create_content_library_path_osstrext(content_library_dir, hash, extension);
 
                     if !path.exists() {
                         log::error!("Unable to copy from content library because path doesn't exist: {:?}", path);
                     } else if let Err(err) = crate::fs::fastcopy(&path, &target_path, true, false) {
                         log::error!("Error copying mod from {:?} to {:?}:\n{:?}", path, target_path, err);
+                    }
+                },
+                PrelaunchModCopySource::FromOriginalMods => {
+                    // Never hard link: the game writes into the staged folder, and a shared link would
+                    // write through into the user's original mod.
+                    let src_path = original_mods_dir.join(&mod_copy.path);
+                    if src_path == target_path {
+                        // Already in place; fastcopy would delete the source before copying it.
+                    } else if let Err(err) = crate::fs::fastcopy(&src_path, &target_path, true, false) {
+                        log::error!("Error copying mod from {:?} to {:?}:\n{:?}", src_path, target_path, err);
                     }
                 },
                 PrelaunchModCopySource::FromBytes { bytes } => {
@@ -1266,6 +1471,13 @@ impl BackendState {
                 },
             }
             tracker.add_count(1);
+        };
+
+        if mod_copies.len() > 2 {
+            crate::ensure_rayon_pool();
+            mod_copies.into_par_iter().for_each(copy_one);
+        } else {
+            mod_copies.into_iter().for_each(copy_one);
         }
     }
 
@@ -1739,7 +1951,40 @@ enum PrelaunchModCopySource {
     FromContentLibrary {
         hash: [u8; 20]
     },
+    FromOriginalMods,
     FromBytes {
         bytes: Arc<[u8]>,
+    }
+}
+
+/// Compacts process heaps and hints the OS to release cold startup/idle pages from the working set.
+/// Hot UI pages stay resident or fault back instantaneously on interaction.
+fn trim_idle_memory() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Memory::{
+            GetProcessHeap, GetProcessHeaps, HEAP_FLAGS, HeapCompact, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+            SetProcessWorkingSetSizeEx,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+
+        let mut heaps = [HANDLE::default(); 32];
+        let count = GetProcessHeaps(&mut heaps) as usize;
+        if count > 0 {
+            for &heap in heaps.iter().take(count.min(heaps.len())) {
+                if !heap.is_invalid() {
+                    let _ = HeapCompact(heap, HEAP_FLAGS(0));
+                }
+            }
+        } else if let Ok(heap) = GetProcessHeap() {
+            let _ = HeapCompact(heap, HEAP_FLAGS(0));
+        }
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
     }
 }

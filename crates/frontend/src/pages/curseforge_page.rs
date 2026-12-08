@@ -41,7 +41,7 @@ pub struct CurseforgeSearchPage {
     last_search: Arc<str>,
     scroll_handle: UniformListScrollHandle,
     search_error: Option<SharedString>,
-    image_cache: Entity<RetainAllImageCache>,
+    image_cache: Entity<crate::png_render_cache::BoundedImageCache>,
     content_states: Option<ContentStates>,
 }
 
@@ -215,7 +215,7 @@ impl CurseforgeSearchPage {
             last_search: Arc::from(""),
             scroll_handle: UniformListScrollHandle::new(),
             search_error: None,
-            image_cache: RetainAllImageCache::new(cx),
+            image_cache: crate::png_render_cache::BoundedImageCache::new(96, cx),
             content_states,
         };
         page.load_more(cx);

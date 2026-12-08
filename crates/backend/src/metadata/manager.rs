@@ -270,18 +270,80 @@ impl MetadataManager {
 
     pub fn expire(&self) {
         let now = Instant::now();
+        let mut expired_any = false;
 
         for expiring in self.expiring.values() {
             let mut expiring = expiring.lock();
             while let Some((expires_at, _)) = expiring.front() {
                 if now > *expires_at {
-                    // todo: can we also delete the state entry to free up memory?
                     expiring.pop_front();
+                    expired_any = true;
                     continue;
                 }
                 break;
             }
         }
+
+        if expired_any {
+            self.prune_expired_states();
+        }
+    }
+
+    fn prune_expired_states(&self) {
+        fn prune_map<K, V>(map: &mut HashMap<K, MetaStateWrapper<V>>) {
+            map.retain(|_, state| {
+                if Arc::strong_count(state) > 1 {
+                    return true;
+                }
+                let guard = state.lock();
+                match &guard.load_state {
+                    MetaLoadState::Pending(_) | MetaLoadState::PendingOther(_) => true,
+                    MetaLoadState::Unloaded => false,
+                    MetaLoadState::Loaded(_) | MetaLoadState::Error(_) => {
+                        guard.keep_alive.as_ref().map(|h| h.is_alive()).unwrap_or(true)
+                    },
+                }
+            });
+        }
+
+        fn prune_singleton<V>(state: &MetaStateWrapper<V>) {
+            if Arc::strong_count(state) > 1 {
+                return;
+            }
+            let mut guard = state.lock();
+            let expired = matches!(guard.load_state, MetaLoadState::Loaded(_) | MetaLoadState::Error(_))
+                && !guard.keep_alive.as_ref().map(|h| h.is_alive()).unwrap_or(true);
+            if expired {
+                guard.load_state = MetaLoadState::Unloaded;
+                guard.keep_alive = None;
+            }
+        }
+
+        let mut states = self.states.lock();
+        prune_singleton(&states.minecraft_version_manifest);
+        prune_singleton(&states.mojang_java_runtimes);
+        prune_singleton(&states.fabric_loader_manifest);
+        prune_singleton(&states.neoforge_installer_maven_manifest);
+        prune_singleton(&states.forge_installer_maven_manifest);
+        prune_map(&mut states.fabric_launch);
+        prune_map(&mut states.version_info);
+        prune_map(&mut states.assets_index);
+        prune_map(&mut states.java_runtime_manifests);
+        prune_map(&mut states.modrinth_search);
+        prune_map(&mut states.modrinth_project_versions);
+        prune_map(&mut states.modrinth_project);
+        prune_map(&mut states.modrinth_projects);
+        prune_map(&mut states.modrinth_versions);
+        prune_map(&mut states.modrinth_changelogs);
+        prune_map(&mut states.modrinth_version_v2_updates);
+        prune_map(&mut states.modrinth_version_v3_updates);
+        prune_map(&mut states.modrinth_versions_from_hashes);
+        prune_map(&mut states.curseforge_search);
+        prune_map(&mut states.curseforge_get_mod_files);
+        prune_map(&mut states.curseforge_get_files);
+        prune_map(&mut states.curseforge_changelogs);
+        prune_map(&mut states.curseforge_fingerprints);
+        prune_map(&mut states.curseforge_projects);
     }
 
     fn create_expiry_keepalive(&self, duration: ExpirationDuration) -> KeepAliveNotifySignalHandle {
@@ -297,7 +359,7 @@ impl MetadataManager {
             return semaphore;
         }
 
-        let semaphore = Arc::new(Semaphore::new(8));
+        let semaphore = Arc::new(Semaphore::new(16));
         per_host_semaphore.insert(host.to_string(), semaphore.clone());
         semaphore
     }
@@ -313,7 +375,7 @@ impl MetadataManager {
 
             let cache_file = item.cache_file(self);
             let semaphore = self.get_semaphore(item.host());
-            wrapper.load_state = Self::inner_start_loading(&item, cache_file, semaphore, &self.http_client.client());
+            wrapper.load_state = Self::inner_start_loading(&item, cache_file, semaphore, &self.http_client.client(), false);
         }
     }
 
@@ -353,7 +415,7 @@ impl MetadataManager {
                 if wrapper.should_reload(force_reload) {
                     let cache_file = item.cache_file(self);
                     let semaphore = self.get_semaphore(item.host());
-                    wrapper.load_state = Self::inner_start_loading(item, cache_file, semaphore, &self.http_client.client());
+                    wrapper.load_state = Self::inner_start_loading(item, cache_file, semaphore, &self.http_client.client(), force_reload);
                 }
                 force_reload = false;
 
@@ -435,6 +497,7 @@ impl MetadataManager {
         cache_file: Option<impl AsRef<Path> + Send + Sync + 'static>,
         semaphore: Arc<Semaphore>,
         http_client: &reqwest::Client,
+        force_reload: bool,
     ) -> MetaLoadState<I::T> {
         log::debug!("Loading metadata {:?}", item);
 
@@ -448,12 +511,22 @@ impl MetadataManager {
             hex::decode_to_slice(sha1.as_str(), &mut expected_hash).ok()?;
             Some(expected_hash)
         });
+        let disk_cache_ttl = if force_reload { None } else { item.disk_cache_ttl() };
         let join_handle = tokio::task::spawn(async move {
             let mut file_fallback = None;
 
             if let Some(cache_file) = &cache_file {
                 let cache_file = cache_file.as_ref().to_owned();
                 let meta = tokio::task::spawn_blocking(move || {
+                    let is_fresh = if let Some(ttl) = disk_cache_ttl {
+                        std::fs::metadata(&cache_file)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|modified| modified.elapsed().ok())
+                            .is_some_and(|age| age <= ttl)
+                    } else {
+                        false
+                    };
                     let Ok(file) = std::fs::read(&cache_file) else {
                         return None;
                     };
@@ -476,7 +549,7 @@ impl MetadataManager {
                     let result = I::deserialize(&file);
                     match result {
                         Ok(meta) => {
-                            Some(meta)
+                            Some((meta, is_fresh))
                         },
                         Err(error) => {
                             log::warn!("Error parsing cached metadata file for {:?}, downloading file again... {}", cache_file, error);
@@ -484,8 +557,8 @@ impl MetadataManager {
                         },
                     }
                 }).await.unwrap();
-                if let Some(meta) = meta {
-                    if expected_hash.is_some() {
+                if let Some((meta, is_fresh)) = meta {
+                    if expected_hash.is_some() || is_fresh {
                         return Ok(Arc::new(meta));
                     } else {
                         file_fallback = Some(Arc::new(meta));
@@ -521,31 +594,39 @@ impl MetadataManager {
                 }
 
                 let bytes = response.bytes().await?;
-                let bytes = I::post_process_download(&bytes)?;
 
-                // We try to decode before checking the hash because it's a more
-                // useful error message to know that the content is invalid
-                let meta: I::T = I::deserialize(&bytes)?;
-
-                let correct_hash = if let Some(expected_hash) = &expected_hash {
-                    let mut hasher = Sha1::new();
-                    hasher.update(&bytes);
-                    let actual_hash = hasher.finalize();
-
-                    expected_hash == &*actual_hash
+                let (meta, processed_bytes): (I::T, Vec<u8>) = if bytes.len() > 32 * 1024 {
+                    tokio::task::spawn_blocking(move || -> Result<(I::T, Vec<u8>), MetaLoadError> {
+                        let processed = I::post_process_download(&bytes)?;
+                        let meta: I::T = I::deserialize(&processed)?;
+                        if let Some(expected_hash) = &expected_hash {
+                            let actual_hash = Sha1::digest(&*processed);
+                            if expected_hash != &*actual_hash {
+                                return Err(MetaLoadError::InvalidHash);
+                            }
+                        }
+                        Ok((meta, processed.into_owned()))
+                    })
+                    .await
+                    .map_err(MetaLoadError::from)??
                 } else {
-                    true
+                    let processed = I::post_process_download(&bytes)?;
+                    let meta: I::T = I::deserialize(&processed)?;
+                    if let Some(expected_hash) = &expected_hash {
+                        let actual_hash = Sha1::digest(&*processed);
+                        if expected_hash != &*actual_hash {
+                            return Err(MetaLoadError::InvalidHash);
+                        }
+                    }
+                    (meta, processed.into_owned())
                 };
 
-                if !correct_hash {
-                    return Err(MetaLoadError::InvalidHash);
-                }
-
                 if let Some(cache_file) = &cache_file {
-                    if let Some(parent) = cache_file.as_ref().parent() {
-                        let _ = tokio::fs::create_dir_all(parent).await;
-                    }
-                    let _ = tokio::fs::write(cache_file, bytes).await;
+                    let cache_path = cache_file.as_ref().to_owned();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = crate::fs::write_atomic(&cache_path, &processed_bytes);
+                    })
+                    .await;
                 }
 
                 Ok(Arc::new(meta))

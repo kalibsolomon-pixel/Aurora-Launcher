@@ -5,7 +5,11 @@ use std::{
 };
 
 use atomic_time::AtomicInstant;
-use gpui::{App, RenderImage};
+use futures::FutureExt;
+use gpui::{
+    App, AppContext, Asset, AssetLogger, Entity, ImageAssetLoader, ImageCache, ImageCacheError,
+    ImageCacheItem, RenderImage, Resource, Window, hash as gpui_hash,
+};
 use image::{imageops::FilterType, Frame};
 use intrusive_collections::{LinkedList, LinkedListLink, intrusive_adapter};
 use rustc_hash::FxHashMap;
@@ -44,67 +48,58 @@ intrusive_adapter!(CacheEntryAdapter = Rc<CacheEntry>: CacheEntry { link: Linked
 struct PngRenderCache {
     map: FxHashMap<(UniqueBytes, ImageTransformation), Rc<CacheEntry>>,
     expiring: LinkedList<CacheEntryAdapter>,
-    submitted_cleanup: bool,
 }
 
 impl gpui::Global for PngRenderCache {}
 
-const EXPIRY_SECONDS: u64 = 1;
+const EXPIRY_SECONDS: u64 = 60;
+const MAX_CACHE_ENTRIES: usize = 256;
 
 pub fn render(image: UniqueBytes, cx: &mut App) -> gpui::Img {
     render_with_transform(image, ImageTransformation::None, cx)
 }
 
 pub fn render_with_transform(image: UniqueBytes, transform: ImageTransformation, cx: &mut App) -> gpui::Img {
-    let cache = cx.default_global::<PngRenderCache>();
-
-    let result = if let Some(result) = cache.get_or_create(image, transform) {
-        gpui::img(result)
-    } else {
-        gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded("images/missing.png".into())))
+    let (result, evicted) = {
+        let cache = cx.default_global::<PngRenderCache>();
+        let (img, evicted) = cache.get_or_create(image, transform);
+        let result = if let Some(result) = img {
+            gpui::img(result)
+        } else {
+            gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded("images/missing.png".into())))
+        };
+        (result, evicted)
     };
 
-    if !cache.submitted_cleanup {
-        cache.submitted_cleanup = true;
-        cx.spawn(async |cx| {
-            let _ = cx.update_global(|cache: &mut PngRenderCache, cx| {
-                let now = Instant::now();
-                let mut cursor = cache.expiring.front_mut();
-                while let Some(entry) = cursor.get() {
-                    if now > entry.expiring.load(Ordering::Relaxed) {
-                        let entry = cursor.remove().expect("present");
-                        cache.map.remove(&(entry.source.clone(), entry.transform)).expect("present");
-
-                        debug_assert_eq!(Rc::strong_count(&entry), 1);
-
-                        if let Some(image) = &entry.value {
-                            cx.drop_image(image.clone(), None);
-                        }
-                    } else {
-                        break;
-                    }
+    if !evicted.is_empty() {
+        // Drop after this frame: an evicted image may already be painted earlier in the frame being built.
+        cx.spawn(async move |cx| {
+            let _ = cx.update(|cx| {
+                for image in evicted {
+                    cx.drop_image(image, None);
                 }
-                cache.submitted_cleanup = false;
             });
-        }).detach();
+        })
+        .detach();
     }
 
     result
 }
 
 impl PngRenderCache {
-    fn get_or_create(&mut self, image: UniqueBytes, transform: ImageTransformation) -> Option<Arc<RenderImage>> {
+    fn get_or_create(&mut self, image: UniqueBytes, transform: ImageTransformation) -> (Option<Arc<RenderImage>>, Vec<Arc<RenderImage>>) {
         let key = (image, transform);
+        let now = Instant::now();
 
         if let Some(result) = self.map.get(&key) {
-            // Update expiry
-            result.expiring.store(Instant::now() + Duration::from_secs(EXPIRY_SECONDS), Ordering::Relaxed);
+            // Update expiry and move to MRU back of linked list.
+            result.expiring.store(now + Duration::from_secs(EXPIRY_SECONDS), Ordering::Relaxed);
             unsafe {
                 self.expiring.cursor_mut_from_ptr(Rc::as_ptr(result)).remove();
             }
             self.expiring.push_back(result.clone());
 
-            return result.value.clone();
+            return (result.value.clone(), Vec::new());
         }
 
         let result = image::load_from_memory_with_format(&key.0, image::ImageFormat::Png).map(|mut image| {
@@ -115,7 +110,7 @@ impl PngRenderCache {
                     let old_height = image.height();
                     if old_width != width || old_height != height {
                         let filter = if old_width > width || old_height > height {
-                            FilterType::Lanczos3
+                            FilterType::Triangle
                         } else {
                             FilterType::Nearest
                         };
@@ -129,7 +124,7 @@ impl PngRenderCache {
                     let height = ((old_height as f64 * ratio).round() as u32).max(1);
                     if old_width != width || old_height != height {
                         let filter = if old_width > width || old_height > height {
-                            FilterType::Lanczos3
+                            FilterType::Triangle
                         } else {
                             FilterType::Nearest
                         };
@@ -164,12 +159,110 @@ impl PngRenderCache {
             link: LinkedListLink::new(),
             source: key.0.clone(),
             transform,
-            expiring: AtomicInstant::new(Instant::now() + Duration::from_secs(EXPIRY_SECONDS)),
+            expiring: AtomicInstant::new(now + Duration::from_secs(EXPIRY_SECONDS)),
             value: render_image.clone(),
         });
         self.map.insert(key, entry.clone());
         self.expiring.push_back(entry);
 
-        render_image
+        // Evict expired entries and enforce bounded LRU cap without spawning per-render tasks.
+        let mut evicted = Vec::new();
+        let mut cursor = self.expiring.front_mut();
+        while let Some(front) = cursor.get() {
+            if self.map.len() > MAX_CACHE_ENTRIES || now > front.expiring.load(Ordering::Relaxed) {
+                let removed = cursor.remove().expect("present");
+                self.map.remove(&(removed.source.clone(), removed.transform)).expect("present");
+                if let Some(image) = &removed.value {
+                    evicted.push(image.clone());
+                }
+            } else {
+                break;
+            }
+        }
+
+        (render_image, evicted)
+    }
+}
+
+/// Bounded LRU implementation of GPUI's `ImageCache` for remote image lists
+/// (Modrinth / CurseForge browse pages). Unlike GPUI's `RetainAllImageCache`,
+/// this evicts the least-recently-used textures from GPU memory once the entry
+/// cap is exceeded.
+pub struct BoundedImageCache {
+    entries: FxHashMap<u64, (u64, ImageCacheItem)>,
+    max_entries: usize,
+    tick: u64,
+}
+
+impl BoundedImageCache {
+    pub fn new(max_entries: usize, cx: &mut App) -> Entity<Self> {
+        let max_entries = max_entries.max(16);
+        let entity = cx.new(|_cx| Self {
+            entries: FxHashMap::default(),
+            max_entries,
+            tick: 0,
+        });
+        cx.observe_release(&entity, |cache, cx| {
+            for (_, (_, mut item)) in std::mem::take(&mut cache.entries) {
+                if let Some(Ok(image)) = item.get() {
+                    cx.drop_image(image, None);
+                }
+            }
+        })
+        .detach();
+        entity
+    }
+
+    fn evict_if_needed(&mut self, window: &mut Window, cx: &mut App) {
+        while self.entries.len() > self.max_entries {
+            let oldest_key = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(&key, _)| key);
+            let Some(key) = oldest_key else {
+                break;
+            };
+            if let Some((_, mut item)) = self.entries.remove(&key)
+                && let Some(Ok(image)) = item.get()
+            {
+                cx.drop_image(image, Some(window));
+            }
+        }
+    }
+}
+
+impl ImageCache for BoundedImageCache {
+    fn load(
+        &mut self,
+        source: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let hash = gpui_hash(source);
+
+        if let Some((last_used, item)) = self.entries.get_mut(&hash) {
+            *last_used = tick;
+            return item.get();
+        }
+
+        let fut = AssetLogger::<ImageAssetLoader>::load(source.clone(), cx);
+        let task = cx.background_executor().spawn(fut).shared();
+        self.entries.insert(hash, (tick, ImageCacheItem::Loading(task.clone())));
+        self.evict_if_needed(window, cx);
+
+        let entity = window.current_view();
+        window
+            .spawn(cx, async move |cx| {
+                _ = task.await;
+                cx.on_next_frame(move |_, cx| {
+                    cx.notify(entity);
+                });
+            })
+            .detach();
+
+        None
     }
 }

@@ -70,7 +70,10 @@ pub(crate) async fn select(
             continue;
         };
         let jar = cache.acquire(download_client, asset).await?;
-        let info = jar::inspect(&jar.path)?;
+        let jar_path = jar.path.clone();
+        let info = tokio::task::spawn_blocking(move || jar::inspect(&jar_path))
+            .await
+            .map_err(|_| invalid("Inspecting verified JAR metadata failed"))??;
         if info.id != release.product.mod_id() || info.version != release.version {
             return Err(invalid(format!(
                 "The verified {} {} JAR does not identify itself as that release",

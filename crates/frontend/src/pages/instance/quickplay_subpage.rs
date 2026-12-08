@@ -91,8 +91,8 @@ impl InstanceQuickplaySubpage {
             servers_serial: AtomicOptionSerial::default(),
             world_search,
             server_search,
-            showing_servers: false,
-            favourites_only: false,
+            showing_servers: InterfaceConfig::get(cx).instance_quick_play_showing_servers,
+            favourites_only: InterfaceConfig::get(cx).instance_quick_play_favourites_only,
             _subscriptions,
         }
     }
@@ -175,6 +175,7 @@ impl InstanceQuickplaySubpage {
             move |servers, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.showing_servers = servers;
+                    InterfaceConfig::get_mut(cx).instance_quick_play_showing_servers = servers;
                     cx.notify();
                 })
             },
@@ -264,10 +265,11 @@ impl InstanceQuickplaySubpage {
             let mut btn = Button::new("servers-favourites-filter")
                 .small()
                 .compact()
-                .icon(PandoraIcon::Star)
+                .icon(if self.favourites_only { PandoraIcon::StarFilled } else { PandoraIcon::Star })
                 .label(t::aurora::servers_favourites_only())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.favourites_only = !this.favourites_only;
+                    InterfaceConfig::get_mut(cx).instance_quick_play_favourites_only = this.favourites_only;
                     cx.notify();
                 }));
             if self.favourites_only {

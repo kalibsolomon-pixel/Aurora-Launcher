@@ -1,7 +1,12 @@
 //! Published GitHub releases of Aurora products. Only stable, published releases whose JAR assets carry a GitHub
 //! SHA-256 digest are eligible; anything else is skipped and never downloaded.
 
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 use serde::Deserialize;
 
@@ -95,19 +100,72 @@ struct GithubAsset {
     state: String,
 }
 
-/// Fetches the newest releases, newest first.
+const RELEASE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+struct CachedReleases {
+    fetched_at: Instant,
+    etag: Option<String>,
+    releases: Vec<Release>,
+}
+
+fn release_cache() -> &'static Mutex<HashMap<String, CachedReleases>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedReleases>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Fetches the newest releases, newest first. Uses an in-memory TTL + ETag cache to avoid
+/// redundant network round-trips and preserve GitHub API rate limits.
 pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result<Vec<Release>, Error> {
     let name = source.product.display_name();
     let unavailable = |what: &str| Error::Unavailable(format!("{what} {name} releases from GitHub"));
 
-    let mut response = client
+    // The releases are taken together with their ETag, so a 304 always has the body it validates even if the
+    // shared entry is evicted or replaced while the request is in flight.
+    let cached = {
+        let cache = release_cache().lock().unwrap();
+        match cache.get(&source.api_url) {
+            Some(entry) if entry.fetched_at.elapsed() < RELEASE_CACHE_TTL => return Ok(entry.releases.clone()),
+            Some(entry) => entry.etag.clone().map(|etag| (etag, entry.releases.clone())),
+            None => None,
+        }
+    };
+
+    let mut request = client
         .get(&source.api_url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(30));
+    if let Some((etag, _)) = &cached {
+        request = request.header("If-None-Match", etag);
+    }
+
+    let mut response = request
         .send()
         .await
         .map_err(|_| unavailable("Could not reach"))?;
+
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED
+        && let Some((etag, releases)) = cached
+    {
+        let mut cache = release_cache().lock().unwrap();
+        if cache.len() >= 16 && !cache.contains_key(&source.api_url) {
+            cache.clear();
+        }
+        // Refresh only an entry this response validates; a newer body fetched meanwhile is left alone.
+        match cache.get_mut(&source.api_url) {
+            Some(entry) if entry.etag.as_deref() != Some(etag.as_str()) => {},
+            Some(entry) => entry.fetched_at = Instant::now(),
+            None => {
+                cache.insert(source.api_url.clone(), CachedReleases {
+                    fetched_at: Instant::now(),
+                    etag: Some(etag),
+                    releases: releases.clone(),
+                });
+            },
+        }
+        return Ok(releases);
+    }
+
     if !response.status().is_success() {
         return Err(Error::Unavailable(format!(
             "GitHub answered HTTP {} for {name} releases",
@@ -117,14 +175,35 @@ pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result
     if response.content_length().is_some_and(|size| size > MAX_METADATA_BYTES as u64) {
         return Err(invalid(format!("{name} release metadata exceeds the size limit")));
     }
-    let mut bytes = Vec::new();
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let initial_cap = response
+        .content_length()
+        .map(|len| (len as usize).min(MAX_METADATA_BYTES))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable("Could not read"))? {
         if bytes.len() + chunk.len() > MAX_METADATA_BYTES {
             return Err(invalid(format!("{name} release metadata exceeds the size limit")));
         }
         bytes.extend_from_slice(&chunk);
     }
-    parse_releases(source, &bytes)
+    let releases = parse_releases(source, &bytes)?;
+    {
+        let mut cache = release_cache().lock().unwrap();
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert(source.api_url.clone(), CachedReleases {
+            fetched_at: Instant::now(),
+            etag,
+            releases: releases.clone(),
+        });
+    }
+    Ok(releases)
 }
 
 /// Parses GitHub's release list into eligible releases, newest first. Ineligible releases are skipped.
@@ -390,5 +469,85 @@ mod tests {
         assert!(parse_releases(&source, b"{}").is_err());
         let many: Vec<_> = (0..31).map(|i| release(&format!("v1.0.{i}"), vec![])).collect();
         assert!(parse_releases(&source, &serde_json::to_vec(&many).unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn caches_releases_within_ttl_and_handles_etag_304() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let source = Source::loopback(Product::Client, &base);
+        let repo = &source.repository_url;
+        let body = serde_json::to_vec(&vec![serde_json::json!({
+            "tag_name": "v4.1.0",
+            "html_url": format!("{repo}/releases/tag/v4.1.0"),
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-11-24T00:00:00Z",
+            "body": "Cached release",
+            "assets": [{
+                "name": "aurora-4.1.0-mc26.3.jar",
+                "browser_download_url": format!("{repo}/releases/download/v4.1.0/aurora-4.1.0-mc26.3.jar"),
+                "size": 1000,
+                "digest": format!("sha256:{}", "cd".repeat(32)),
+                "state": "uploaded",
+            }],
+        })])
+        .unwrap();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = Arc::clone(&hits);
+        let server_body = body.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).await.unwrap();
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let hit = server_hits.fetch_add(1, Ordering::SeqCst);
+                if hit == 0 {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"v410\"\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        server_body.len()
+                    );
+                    stream.write_all(header.as_bytes()).await.unwrap();
+                    stream.write_all(&server_body).await.unwrap();
+                } else {
+                    assert!(req_str.to_ascii_lowercase().contains("if-none-match: \"v410\""));
+                    stream
+                        .write_all(b"HTTP/1.1 304 Not Modified\r\nETag: \"v410\"\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1st call: fetches from server and populates cache with ETag.
+        let r1 = fetch_releases(&client, &source).await.unwrap();
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].version, "4.1.0");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 2nd call within TTL: served from memory with zero HTTP requests.
+        let r2 = fetch_releases(&client, &source).await.unwrap();
+        assert_eq!(r2.len(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Expire TTL and verify 3rd call sends If-None-Match and handles 304 Not Modified.
+        {
+            let mut cache = release_cache().lock().unwrap();
+            cache.get_mut(&source.api_url).unwrap().fetched_at = Instant::now() - RELEASE_CACHE_TTL - Duration::from_secs(1);
+        }
+        let r3 = fetch_releases(&client, &source).await.unwrap();
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].version, "4.1.0");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        server.await.unwrap();
     }
 }

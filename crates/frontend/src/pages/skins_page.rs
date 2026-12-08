@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use bridge::{message::{AccountCapesResult, AccountSkinResult, MessageToBackend, UrlOrFile}, modal_action::ModalAction};
-use futures::FutureExt;
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt, button::{Button, ButtonVariants}, h_flex, input::{Input, InputState}, notification::{Notification, NotificationType}, popover::Popover, scroll::ScrollableElement, skeleton::Skeleton, spinner::Spinner, v_flex}
@@ -68,7 +67,7 @@ impl SkinsPage {
             copy_skin_popover_open: false,
             copy_skin_input: cx.new(|cx| InputState::new(window, cx)),
             add_from_file_task: Task::ready(()),
-            favourites_only: false,
+            favourites_only: InterfaceConfig::get(cx).skins_favourites_only,
             library_source: None,
             active_source: None,
             skin_entries: Vec::new(),
@@ -500,7 +499,7 @@ impl Render for SkinsPage {
                                 }, |this| {
                                     this.bg(secondary)
                                         .hover(|style| style.bg(secondary_hover))
-                                        .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+                                        .child(bevel::overlay_glazed(Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, secondary))
                                 })
                                 .when(active, |this| {
                                     this.child(Icon::new(PandoraIcon::Check).absolute().right(SPACE_1).bottom(SPACE_1))
@@ -520,12 +519,12 @@ impl Render for SkinsPage {
                                 });
 
                             let uri: SharedUri = SharedString::new(cape.url.clone()).into();
-                            let bytes = cx.fetch_asset::<DataAssetLoader>(&Resource::Uri(uri)).0.now_or_never().flatten();
+                            let bytes = window.use_asset::<DataAssetLoader>(&Resource::Uri(uri), cx).flatten();
                             if let Some(bytes) = bytes {
                                 let cape_img = crate::png_render_cache::render_with_transform(bytes, TRANSFORM,  cx);
                                 button.child(cape_img)
                             } else {
-                                button.child(Skeleton::new().w(px(50.0)).h(px(80.0)).bg(secondary_skeleton))
+                                button.child(div().w(px(50.0)).h(px(80.0)).bg(secondary_skeleton))
                             }
                         });
 
@@ -574,7 +573,7 @@ impl Render for SkinsPage {
             )
             .child({
                 let mut btn = Button::new("toggle-skin-favourites")
-                    .icon(PandoraIcon::Star)
+                    .icon(PandoraIcon::favourite(self.favourites_only, cx))
                     .label(t::aurora::servers_favourites_only())
                     .tooltip(t::aurora::skins_favourites_only())
                     .small()
@@ -582,6 +581,7 @@ impl Render for SkinsPage {
                     .selected(self.favourites_only)
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.favourites_only = !page.favourites_only;
+                        InterfaceConfig::get_mut(cx).skins_favourites_only = page.favourites_only;
                         page.skin_order = None;
                         cx.notify();
                     }));
@@ -751,7 +751,7 @@ impl Render for SkinsPage {
                     .child(
                         Button::new(("fav-skin", i))
                             .selected(is_fav)
-                            .icon(PandoraIcon::Star)
+                            .icon(PandoraIcon::favourite(is_fav, cx))
                             .ghost()
                             .compact()
                             .small()

@@ -15,6 +15,7 @@ use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, Searcha
 
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
     SettingPage {
+        id: "appearance",
         title: t::aurora::customization,
         symbol: "palette",
         groups: vec![
@@ -68,6 +69,8 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                                 Button::new("open-theme-folder").icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
                                     let theme_folder = theme_folder.clone();
                                     move |_, window, cx| {
+                                        // The watcher is skipped at startup when there are no custom themes.
+                                        gpui_component::ThemeRegistry::ensure_watching(cx);
                                         crate::open_folder(&theme_folder, window, cx);
                                     }
                                 }).into_any_element()
@@ -169,7 +172,7 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
                 .cursor_pointer()
                 .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(*name).build(window, cx))
                 .on_click(move |_, _, cx| set_theme_color(SharedString::new_static(hex), cx))
-                .child(components::raised(div().size(CONTROL_SM).bg(color)))
+                .child(components::raised(div().size(CONTROL_SM).bg(color), cx))
         }))
         .into_any_element()
 }

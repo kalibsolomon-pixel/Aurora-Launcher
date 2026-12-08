@@ -75,7 +75,7 @@ struct MixinConfig {
 }
 
 pub fn inspect(path: &Path) -> Result<ModInfo, Error> {
-    let file = std::fs::File::open(path)?;
+    let file = std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(path)?);
     let mut archive = zip::ZipArchive::new(file).map_err(|_| invalid("The JAR is not a valid archive"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(invalid("The JAR has too many entries"));
@@ -183,7 +183,7 @@ struct InstalledFabricModJson {
 /// Reads Fabric metadata from an arbitrary installed mod JAR without rejecting missing mixin configs.
 /// Returns `None` for non-Fabric archives or unreadable files so user folders can be scanned safely.
 pub fn inspect_installed(path: &Path) -> Option<InstalledModInfo> {
-    let file = std::fs::File::open(path).ok()?;
+    let file = std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(path).ok()?);
     let mut archive = zip::ZipArchive::new(file).ok()?;
     if archive.len() > MAX_ENTRIES {
         return None;

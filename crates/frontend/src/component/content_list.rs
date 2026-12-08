@@ -1,9 +1,10 @@
-use std::{hash::{DefaultHasher, Hash, Hasher}, sync::{
-    Arc, atomic::{AtomicUsize, Ordering}
-}};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 use bridge::{
-    handle::BackendHandle, instance::{ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID, UNKNOWN_CONTENT_SUMMARY}, message::MessageToBackend, modal_action::ModalAction
+    handle::BackendHandle, instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID, UNKNOWN_CONTENT_SUMMARY}, message::MessageToBackend, modal_action::ModalAction
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -77,7 +78,8 @@ pub struct ContentListDelegate {
     content: Vec<InstanceContentSummary>,
     searched: Option<Vec<SummaryOrChild>>,
     children: Vec<Vec<ContentEntryChild>>,
-    expanded: Arc<AtomicUsize>,
+    content_folder: ContentFolder,
+    expanded: usize,
     confirming_delete: Arc<Mutex<FxHashSet<u64>>>,
     updating: Arc<Mutex<FxHashSet<u64>>>,
     last_query: SharedString,
@@ -95,6 +97,7 @@ impl ContentListDelegate {
         sort_key: InstanceContentSortKey,
         enabled_first: bool,
         updating: Arc<Mutex<FxHashSet<u64>>>,
+        content_folder: ContentFolder,
     ) -> Self {
         Self {
             id,
@@ -108,7 +111,8 @@ impl ContentListDelegate {
             content: Vec::new(),
             searched: None,
             children: Vec::new(),
-            expanded: Arc::new(AtomicUsize::new(0)),
+            content_folder,
+            expanded: 0,
             confirming_delete: Default::default(),
             updating,
             last_query: SharedString::new_static(""),
@@ -361,25 +365,41 @@ impl ContentListDelegate {
             });
 
         let expander = expand_index.map(|expand_index| {
-            let expand_icon = if self.expanded.load(Ordering::Relaxed) == expand_index {
+            let expand_icon = if self.expanded == expand_index {
                 PandoraIcon::ArrowDown
             } else {
                 PandoraIcon::ArrowRight
             };
 
-            let expand_control = Button::new(("expand", element_id)).icon(expand_icon).compact().small().on_click({
-                let expanded = self.expanded.clone();
-                move |_, _, _| {
-                    let value = expanded.load(Ordering::Relaxed);
-                    if value == expand_index {
-                        expanded.store(0, Ordering::Relaxed);
-                    } else {
-                        expanded.store(expand_index, Ordering::Relaxed);
+            let filename = summary.filename.clone();
+            Button::new(("expand", element_id))
+                .icon(expand_icon)
+                .compact()
+                .small()
+                .on_click(cx.listener(move |list, _, _, cx| {
+                    let delegate = list.delegate_mut();
+                    if !delegate.content.get(expand_index - 1).is_some_and(|item| item.filename == filename) {
+                        return;
                     }
-                }
-            });
+                    delegate.expanded = if delegate.expanded == expand_index { 0 } else { expand_index };
 
-            expand_control
+                    if let Some(instance) = delegate.data.instances.read(cx).entries.get(&delegate.id) {
+                        let name = instance.read(cx).name.clone();
+                        let folder = delegate.content_folder.folder_name();
+                        let expanded = &mut InterfaceConfig::get_mut(cx).instance_content_expanded;
+                        if delegate.expanded == 0 {
+                            if let Some(folders) = expanded.get_mut(&name) {
+                                folders.remove(folder);
+                                if folders.is_empty() {
+                                    expanded.remove(&name);
+                                }
+                            }
+                        } else {
+                            expanded.entry(name).or_default().insert(folder.to_owned(), filename.clone());
+                        }
+                    }
+                    cx.notify();
+                }))
         });
 
         let mut item_content = h_flex()
@@ -590,9 +610,7 @@ impl ContentListDelegate {
         ListItem::new(("item", element_id)).p_0().child(item_content)
     }
 
-    pub fn set_content(&mut self, new_content: &[InstanceContentSummary]) {
-        let last_mods_len = self.content.len();
-
+    pub fn set_content(&mut self, new_content: &[InstanceContentSummary], cx: &App) {
         struct Item {
             modification: InstanceContentSummary,
             children: Vec<ContentEntryChild>,
@@ -762,9 +780,20 @@ impl ContentListDelegate {
         self.children = children;
         self.searched = None;
         self.confirming_delete.lock().clear();
-        if last_mods_len != self.content.len() {
-            self.expanded.store(0, Ordering::Release);
-        }
+        self.expanded = self
+            .data
+            .instances
+            .read(cx)
+            .entries
+            .get(&self.id)
+            .and_then(|instance| InterfaceConfig::get(cx).instance_content_expanded.get(&instance.read(cx).name))
+            .and_then(|folders| folders.get(self.content_folder.folder_name()))
+            .and_then(|filename| {
+                self.content.iter().zip(&self.children).position(|(item, children)| {
+                    &item.filename == filename && !children.is_empty()
+                })
+            })
+            .map_or(0, |index| index + 1);
         let _ = self.actual_perform_search(&self.last_query.clone());
     }
 
@@ -844,7 +873,7 @@ impl ListDelegate for ContentListDelegate {
             return searched.len();
         }
 
-        let expanded = self.expanded.load(Ordering::Relaxed);
+        let expanded = self.expanded;
         if expanded > 0 {
             self.content.len() + self.children[expanded - 1].len()
         } else {
@@ -885,7 +914,7 @@ impl ListDelegate for ContentListDelegate {
             }
         }
 
-        let expanded = self.expanded.load(Ordering::Relaxed);
+        let expanded = self.expanded;
 
         if expanded > 0 && index >= expanded {
             if let Some(child) = self.children[expanded - 1].get(index-expanded) {

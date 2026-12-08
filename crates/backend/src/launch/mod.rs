@@ -1,5 +1,5 @@
 use std::{
-    borrow::Cow, cmp::Ordering, collections::{BTreeSet, HashMap, HashSet}, ffi::{OsStr, OsString}, fs::File, io::Write, path::{Path, PathBuf}, process::Stdio, sync::{Arc, OnceLock, atomic::AtomicBool}
+    borrow::Cow, cmp::Ordering, collections::{BTreeSet, HashMap, HashSet}, ffi::{OsStr, OsString}, fs::File, io::Write, path::{Path, PathBuf}, process::Stdio, sync::{Arc, OnceLock}, time::Duration
 };
 
 use bridge::{
@@ -8,11 +8,13 @@ use bridge::{
 #[cfg(windows)]
 use command::PandoraArg;
 use command::{PandoraChild, PandoraCommand, PandoraSandbox};
-use futures::{FutureExt, TryFutureExt};
+use futures::{FutureExt, StreamExt, TryFutureExt};
+use parking_lot::Mutex;
 use rand::seq::SliceRandom;
+use rayon::prelude::*;
 use rc_zip_sync::{ArchiveHandle, ReadZip, rc_zip::EntryKind};
 use regex::Regex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
     assets_index::AssetsIndex, fabric_launch::FabricLaunch, forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration, PerformanceMode}, java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest}, loader::Loader, maven::MavenCoordinate, version::{
         GameLibrary, GameLibraryArtifact, GameLibraryDownloads, GameLibraryExtractOptions, GameLogging, LaunchArgument, LaunchArgumentValue, MinecraftVersion, OsArch, OsName, PartialMinecraftVersion, Rule, RuleAction
@@ -83,6 +85,19 @@ pub enum AddVanillaJar {
     No,
 }
 
+pub struct PreparedLaunch {
+    version_info: Arc<MinecraftVersion>,
+    java_path: PathBuf,
+    natives_dir: PathBuf,
+    dot_minecraft_path: Arc<Path>,
+    instance_info: InstanceConfiguration,
+    assets_index_name: String,
+    classpath: Vec<PathBuf>,
+    log_configuration: Option<OsString>,
+    performance_arguments: Vec<String>,
+    rule_context: LaunchRuleContext,
+}
+
 impl Launcher {
     pub fn new(meta: Arc<MetadataManager>, directories: Arc<LauncherDirectories>, sender: FrontendHandle) -> Self {
         let launch_wrapper = launch_wrapper::create_wrapper(&directories.temp_dir).into();
@@ -94,24 +109,25 @@ impl Launcher {
         }
     }
 
-    pub async fn launch(
+    /// Prepares version metadata, Java runtime, assets, libraries, native extraction, and JVM
+    /// performance flags without requiring `MinecraftLoginInfo`, allowing callers to overlap
+    /// authentication and mod setup concurrently.
+    pub async fn prepare(
         &self,
         http_client: &reqwest::Client,
         dot_minecraft_path: Arc<Path>,
         instance_info: InstanceConfiguration,
         quick_play: Option<QuickPlayLaunch>,
-        login_info: MinecraftLoginInfo,
-        read_game_output: bool,
         launch_tracker: &ProgressTracker,
         modal_action: &ModalAction,
-    ) -> Result<PandoraChild, LaunchError> {
-        log::info!("Launching {:?}", dot_minecraft_path);
+    ) -> Result<PreparedLaunch, LaunchError> {
+        log::info!("Preparing launch for {:?}", dot_minecraft_path);
 
         launch_tracker.set_total(6);
 
         log::debug!("Creating launch version");
 
-        let (version_info, add_vanilla_jar) = tokio::select! {
+        let (version_info, add_vanilla_jar, preloaded_java_path) = tokio::select! {
             result = self.create_launch_version(http_client, modal_action, launch_tracker, &instance_info) => result?,
             _ = modal_action.request_cancel.cancelled() => {
                 self.sender.send(MessageToFrontend::CloseModal);
@@ -151,14 +167,22 @@ impl Launcher {
             });
         }
 
-        let mojang_java_binary_future = self.load_mojang_java_binary(
-            &self.meta,
-            http_client,
-            &instance_info,
-            &version_info,
-            modal_action,
-            launch_tracker,
-        );
+        let mojang_java_binary_future = async {
+            if let Some(java_path) = preloaded_java_path {
+                launch_tracker.add_count(1);
+                Ok(java_path)
+            } else {
+                self.load_mojang_java_binary(
+                    &self.meta,
+                    http_client,
+                    &instance_info,
+                    &version_info,
+                    modal_action,
+                    launch_tracker,
+                )
+                .await
+            }
+        };
         let load_assets_future =
             self.load_assets(&self.meta, http_client, &dot_minecraft_path, &version_info, modal_action, launch_tracker);
         let load_libraries_future =
@@ -183,50 +207,78 @@ impl Launcher {
         };
 
         launch_tracker.add_count(1);
+        crate::verify_cache::flush_if_dirty_background();
 
-        let mut classpath = Vec::new();
+        let mut classpath = Vec::with_capacity(library_paths.len());
+        let mut native_jars = Vec::new();
         for (raw_path, library_path) in library_paths {
             if let Some(extract_options) = natives_to_extract.get(&raw_path) {
-                let Ok(file) = std::fs::File::open(library_path) else {
-                    continue;
-                };
-                let Ok(archive) = file.read_zip() else {
-                    continue;
-                };
-                for file in archive.entries() {
-                    let Some(path) = SafePath::new(&file.name) else {
-                        continue;
-                    };
-
-                    if let Some(exclude) = &extract_options.exclude {
-                        let mut skip = false;
-                        for to_exclude in exclude.iter() {
-                            if path.starts_with(to_exclude) {
-                                skip = true;
-                                break;
-                            }
-                        }
-                        if skip {
-                            continue;
-                        }
-                    }
-
-                    let output_path = path.to_path(&natives_dir);
-                    match file.kind() {
-                        rc_zip_sync::rc_zip::EntryKind::Directory => {
-                            let _ = std::fs::create_dir(output_path);
-                        },
-                        rc_zip_sync::rc_zip::EntryKind::File => {
-                            let Ok(mut outfile) = std::fs::File::create(&output_path) else {
-                                continue;
-                            };
-                            let _ = std::io::copy(&mut file.reader(), &mut outfile);
-                        },
-                        rc_zip_sync::rc_zip::EntryKind::Symlink => {},
-                    }
-                }
+                native_jars.push((library_path, extract_options.clone()));
             } else {
                 classpath.push(library_path);
+            }
+        }
+
+        if !native_jars.is_empty() {
+            let natives_dir_for_extract = natives_dir.clone();
+            let extracted_marker = natives_dir_for_extract.join(".aurora_extracted");
+            if !extracted_marker.is_file() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    // Only a complete extraction may be marked, otherwise a transient failure would be reused.
+                    let mut complete = true;
+                    for (library_path, extract_options) in native_jars {
+                        let Ok(file) = std::fs::File::open(library_path) else {
+                            complete = false;
+                            continue;
+                        };
+                        let Ok(archive) = file.read_zip() else {
+                            complete = false;
+                            continue;
+                        };
+                        for file in archive.entries() {
+                            let Some(path) = SafePath::new(&file.name) else {
+                                continue;
+                            };
+
+                            if let Some(exclude) = &extract_options.exclude {
+                                let mut skip = false;
+                                for to_exclude in exclude.iter() {
+                                    if path.starts_with(to_exclude) {
+                                        skip = true;
+                                        break;
+                                    }
+                                }
+                                if skip {
+                                    continue;
+                                }
+                            }
+
+                            let output_path = path.to_path(&natives_dir_for_extract);
+                            match file.kind() {
+                                rc_zip_sync::rc_zip::EntryKind::Directory => {
+                                    let _ = std::fs::create_dir_all(output_path);
+                                },
+                                rc_zip_sync::rc_zip::EntryKind::File => {
+                                    if let Some(parent) = output_path.parent() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                    let Ok(mut outfile) = std::fs::File::create(&output_path) else {
+                                        complete = false;
+                                        continue;
+                                    };
+                                    if std::io::copy(&mut file.reader(), &mut outfile).is_err() {
+                                        complete = false;
+                                    }
+                                },
+                                rc_zip_sync::rc_zip::EntryKind::Symlink => {},
+                            }
+                        }
+                    }
+                    if complete {
+                        let _ = std::fs::write(&extracted_marker, b"1");
+                    }
+                })
+                .await;
             }
         }
 
@@ -245,22 +297,44 @@ impl Launcher {
             Vec::new()
         };
 
-        let launch_context = LaunchContext {
-            launch_wrapper_path: self.launch_wrapper.clone(),
+        Ok(PreparedLaunch {
+            version_info,
             java_path,
             natives_dir,
-            libraries_dir: self.directories.libraries_dir.clone(),
-            synced_dir: self.directories.synced_dir.clone(),
-            game_dir: dot_minecraft_path,
-            log_configs_dir: self.directories.log_configs_dir.clone(),
-            sandbox_dir: self.directories.sandbox_dir.clone(),
-            configuration: instance_info,
-            assets_root: self.directories.assets_root_dir.clone(),
+            dot_minecraft_path,
+            instance_info,
             assets_index_name,
             classpath,
             log_configuration,
             performance_arguments,
             rule_context: launch_rule_context,
+        })
+    }
+
+    pub async fn spawn_prepared(
+        &self,
+        prepared: PreparedLaunch,
+        login_info: MinecraftLoginInfo,
+        read_game_output: bool,
+        launch_tracker: &ProgressTracker,
+        modal_action: &ModalAction,
+    ) -> Result<PandoraChild, LaunchError> {
+        let launch_context = LaunchContext {
+            launch_wrapper_path: self.launch_wrapper.clone(),
+            java_path: prepared.java_path,
+            natives_dir: prepared.natives_dir,
+            libraries_dir: self.directories.libraries_dir.clone(),
+            synced_dir: self.directories.synced_dir.clone(),
+            game_dir: prepared.dot_minecraft_path,
+            log_configs_dir: self.directories.log_configs_dir.clone(),
+            sandbox_dir: self.directories.sandbox_dir.clone(),
+            configuration: prepared.instance_info,
+            assets_root: self.directories.assets_root_dir.clone(),
+            assets_index_name: prepared.assets_index_name,
+            classpath: prepared.classpath,
+            log_configuration: prepared.log_configuration,
+            performance_arguments: prepared.performance_arguments,
+            rule_context: prepared.rule_context,
             login_info,
         };
 
@@ -270,11 +344,28 @@ impl Launcher {
         }
 
         log::info!("Launching game process");
-        let child = launch_context.launch(&version_info, read_game_output).await?;
+        let child = launch_context.launch(&prepared.version_info, read_game_output).await?;
 
         launch_tracker.add_count(1);
 
         Ok(child)
+    }
+
+    pub async fn launch(
+        &self,
+        http_client: &reqwest::Client,
+        dot_minecraft_path: Arc<Path>,
+        instance_info: InstanceConfiguration,
+        quick_play: Option<QuickPlayLaunch>,
+        login_info: MinecraftLoginInfo,
+        read_game_output: bool,
+        launch_tracker: &ProgressTracker,
+        modal_action: &ModalAction,
+    ) -> Result<PandoraChild, LaunchError> {
+        let prepared = self
+            .prepare(http_client, dot_minecraft_path, instance_info, quick_play, launch_tracker, modal_action)
+            .await?;
+        self.spawn_prepared(prepared, login_info, read_game_output, launch_tracker, modal_action).await
     }
 
     async fn create_launch_version(
@@ -283,7 +374,7 @@ impl Launcher {
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
         instance_info: &InstanceConfiguration,
-    ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar), LaunchError> {
+    ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar, Option<PathBuf>), LaunchError> {
         match instance_info.loader {
             Loader::Vanilla => {
                 launch_tracker.add_total(1);
@@ -296,7 +387,7 @@ impl Launcher {
                     return Err(LaunchError::CantFindVersion(instance_info.minecraft_version.as_str()));
                 };
 
-                Ok((self.meta.fetch(MinecraftVersionMetadataItem(version)).await?, AddVanillaJar::Yes))
+                Ok((self.meta.fetch(MinecraftVersionMetadataItem(version)).await?, AddVanillaJar::Yes, None))
             },
             Loader::Fabric => {
                 launch_tracker.add_total(4);
@@ -426,7 +517,7 @@ impl Launcher {
 
                 version.main_class = fabric_launch.launcher_meta.main_class.client;
 
-                Ok((Arc::new(version), AddVanillaJar::Yes))
+                Ok((Arc::new(version), AddVanillaJar::Yes, None))
             },
             Loader::Forge => {
                 launch_tracker.add_total(7);
@@ -493,7 +584,7 @@ impl Launcher {
         installer_path: &'static str,
         installer_url: &'static str,
         check_mirrors: bool,
-    ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar), LaunchError> {
+    ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar, Option<PathBuf>), LaunchError> {
         launch_tracker.add_count(1);
 
         let Some(version_link) = minecraft_versions.versions.iter().find(|v| v.id == instance_info.minecraft_version) else {
@@ -559,15 +650,16 @@ impl Launcher {
         if install_profile.is_err() {
             if let Ok(install_profile_legacy) = serde_json::from_slice(&install_profile_bytes) {
                 launch_tracker.add_count(1);
-                let ret = self.create_forgelike_install_version_legacy(install_profile_legacy, installer_zip,
-                    base_version, http_client, modal_action, launch_tracker, instance_info, check_mirrors).await;
-                return ret;
+                let (ver, add_vanilla) = self.create_forgelike_install_version_legacy(install_profile_legacy, installer_zip,
+                    base_version, http_client, modal_action, launch_tracker, instance_info, check_mirrors).await?;
+                return Ok((ver, add_vanilla, Some(java_load_result)));
             }
         }
 
-        self.create_forgelike_install_version_modern(install_profile?, installer_zip,
+        let (ver, add_vanilla) = self.create_forgelike_install_version_modern(install_profile?, installer_zip,
             installer_path, minecraft_jar_path, &java_load_result, base_version, http_client,
-            modal_action, launch_tracker, instance_info, check_mirrors).await
+            modal_action, launch_tracker, instance_info, check_mirrors).await?;
+        Ok((ver, add_vanilla, Some(java_load_result)))
     }
 
     async fn create_forgelike_install_version_modern(
@@ -608,17 +700,19 @@ impl Launcher {
                 let Some(safe) = SafePath::new(path) else {
                     continue;
                 };
+                let path_in_library = safe.to_path(&self.directories.libraries_dir);
+                if path_in_library.metadata().is_ok_and(|meta| meta.len() == entry.uncompressed_size) {
+                    continue;
+                }
                 let Ok(bytes) = entry.bytes() else {
                     continue;
                 };
-
-                let path_in_library = safe.to_path(&self.directories.libraries_dir);
 
                 if let Some(parent) = path_in_library.parent() {
                     _ = std::fs::create_dir_all(parent);
                 }
 
-                _ = crate::fs::write_safe(&path_in_library, &bytes);
+                _ = crate::fs::write_atomic(&path_in_library, &bytes);
             }
         }
 
@@ -645,14 +739,14 @@ impl Launcher {
                 if let Some(sha1) = &artifact.sha1 {
                     let mut expected_hash = [0u8; 20];
                     if hex::decode_to_slice(sha1.as_str(), &mut expected_hash).is_ok() {
-                        if crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false) {
+                        if crate::verify_cache::check_verified_sha1(&path, expected_hash, artifact.size.map(u64::from)) {
                             return None;
                         }
                     };
                 }
 
                 if let Ok(bytes) = builtin.bytes() {
-                    _ = crate::fs::write_safe(&path, &bytes);
+                    _ = crate::fs::write_atomic(&path, &bytes);
                 } else {
                     log::warn!("Unable to copy {} from zip", artifact.path);
                 }
@@ -701,7 +795,9 @@ impl Launcher {
                 };
                 if let Some(target) = SafePath::new(file_name) {
                     let target = target.to_path(&forge_temp);
-                    crate::fs::write_safe(&target, &file.bytes()?)?;
+                    if !target.metadata().is_ok_and(|meta| meta.len() == file.uncompressed_size) {
+                        crate::fs::write_atomic(&target, &file.bytes()?)?;
+                    }
                     data.insert(key, target.into_os_string());
                 } else {
                     log::error!("Unable to extract {}", file_name);
@@ -808,8 +904,12 @@ impl Launcher {
                 command.arg(expanded);
             }
 
-            let mut child = command.spawn()?;
-            let exit_code = child.wait()?;
+            let exit_code = tokio::task::spawn_blocking(move || -> std::io::Result<std::process::ExitStatus> {
+                let mut child = command.spawn()?;
+                child.wait()
+            })
+            .await
+            .map_err(std::io::Error::other)??;
 
             if !exit_code.success() {
                 return Err(LaunchError::ForgePostProcessorError);
@@ -1011,12 +1111,11 @@ impl Launcher {
         }
 
         let runtime_component_dir = self.directories.runtime_base_dir.join(jre_component).join(platform);
+        let fresh_install = !runtime_component_dir.exists();
         let _ = std::fs::create_dir_all(&runtime_component_dir);
         let Ok(runtime_component_dir) = runtime_component_dir.canonicalize() else {
             return Err(LoadJavaRuntimeError::InvalidComponentPath);
         };
-
-        let fresh_install = !runtime_component_dir.exists();
 
         let runtime = meta.fetch(MojangJavaRuntimeComponentMetadataItem {
             url: runtime_component.manifest.url,
@@ -1128,8 +1227,9 @@ impl Launcher {
 
         let valid_hash_on_disk = {
             let path = path.clone();
+            let expected_size = Some(client.file.size as u64);
             tokio::task::spawn_blocking(move || {
-                crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false)
+                crate::verify_cache::check_verified_sha1(&path, expected_hash, expected_size)
             }).await.unwrap()
         };
 
@@ -1137,42 +1237,38 @@ impl Launcher {
             return Some(expand_logging_argument(client.argument.as_str(), &path));
         }
 
-        let Ok(response) = http_client.get(client.file.url.as_str()).send().await else {
-            log::error!("Failed to make request to download log configuration");
-            return None;
-        };
-        let Ok(bytes) = response.bytes().await else {
+        let Ok(bytes) = download_bytes_with_retry(http_client, client.file.url.as_str()).await else {
             log::error!("Failed to download log configuration");
             return None;
         };
-        let bytes = Arc::new(bytes);
 
         if bytes.len() != client.file.size as usize {
             log::error!("Rejecting log configuration because invalid size");
             return None;
         }
 
-        let correct_hash = {
-            let bytes = Arc::clone(&bytes);
-
-            tokio::task::spawn_blocking(move || {
-                let mut hasher = Sha1::new();
-                hasher.update(&*bytes);
-                let actual_hash = hasher.finalize();
-
-                expected_hash == *actual_hash
-            }).await.unwrap()
-        };
-
-        if !correct_hash {
+        let actual_hash = Sha1::digest(&bytes);
+        if expected_hash != *actual_hash {
             log::error!("Log configuration has incorrect hash");
             return None;
         }
 
-        let Ok(_) = tokio::fs::write(path.clone(), &*bytes).await else {
+        let write_path = path.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            let res = std::fs::write(&write_path, &bytes);
+            if res.is_ok() {
+                crate::verify_cache::record_verified_sha1(&write_path, expected_hash);
+            }
+            res
+        })
+        .await
+        .ok()
+        .and_then(Result::ok);
+
+        if written.is_none() {
             log::error!("Failed to write log configuration to disk");
             return None;
-        };
+        }
 
         Some(expand_logging_argument(client.argument.as_str(), &path))
     }
@@ -1195,7 +1291,7 @@ impl Launcher {
                     return false;
                 };
 
-                if !crate::fs::check_sha1_hash(Path::new(&key), expected_hash).unwrap_or(false) {
+                if !crate::verify_cache::check_verified_sha1(Path::new(&key), expected_hash, None) {
                     return false;
                 }
             }
@@ -1332,8 +1428,49 @@ impl Launcher {
     }
 }
 
-/// Asks a Java binary for its major version through the launch wrapper.
+/// Parses `JAVA_VERSION="21.0.7"` or `JAVA_VERSION="1.8.0_402"` from a JDK/JRE's `release` file.
+fn parse_java_release_major(content: &str) -> Option<u32> {
+    for line in content.lines() {
+        let Some(rest) = line.strip_prefix("JAVA_VERSION=") else {
+            continue;
+        };
+        let trimmed = rest.trim().trim_matches('"').trim_matches('\'');
+        let version = trimmed.strip_prefix("1.").unwrap_or(trimmed);
+        let major_str = version.split(['.', '_', '-', '+']).next()?;
+        if let Ok(major) = major_str.parse::<u32>() && (6..=99).contains(&major) {
+            return Some(major);
+        }
+    }
+    None
+}
+
+/// Fast-path reading `<java_home>/release` next to `bin/java` so we don't spawn a JVM subprocess on every launch.
+fn java_major_from_release_file(binary: &Path) -> Option<u32> {
+    let bin_dir = binary.parent()?;
+    let java_home = bin_dir.parent()?;
+    let release_path = java_home.join("release");
+    let content = std::fs::read_to_string(release_path).ok()?;
+    parse_java_release_major(&content)
+}
+
+/// Asks a Java binary for its major version, checking `<java_home>/release` and an in-memory
+/// stat cache before falling back to spawning the launch wrapper subprocess.
 fn java_major_version(launch_wrapper: &Path, binary: &Path) -> Option<u32> {
+    if let Some(major) = java_major_from_release_file(binary) {
+        return Some(major);
+    }
+
+    static CACHE: OnceLock<Mutex<FxHashMap<(PathBuf, u64, u64), u32>>> = OnceLock::new();
+    let stat_key = std::fs::metadata(binary).ok().and_then(|meta| {
+        let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Some((binary.to_path_buf(), meta.len(), mtime))
+    });
+    if let Some(key) = &stat_key
+        && let Some(&cached) = CACHE.get_or_init(Default::default).lock().get(key)
+    {
+        return Some(cached);
+    }
+
     let mut command = std::process::Command::new(binary);
     command.arg("-jar");
     command.arg(launch_wrapper.as_os_str().to_os_string());
@@ -1357,7 +1494,60 @@ fn java_major_version(launch_wrapper: &Path, binary: &Path) -> Option<u32> {
     if output.starts_with("1.") {
         output = &output[2..];
     }
-    output.parse().ok()
+    let major = output.parse().ok()?;
+    if let Some(key) = stat_key {
+        CACHE.get_or_init(Default::default).lock().insert(key, major);
+    }
+    Some(major)
+}
+
+/// Downloads bytes from `url` with HTTP status validation and bounded exponential-backoff retry
+/// on transient network, 429, or 5xx errors.
+async fn download_bytes_with_retry(http_client: &reqwest::Client, url: &str) -> Result<bytes::Bytes, reqwest::Error> {
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        match http_client.get(url).send().await {
+            Ok(response) => {
+                let status = response.status();
+                if status.is_success() {
+                    match response.bytes().await {
+                        Ok(bytes) => return Ok(bytes),
+                        Err(err) if attempt < MAX_ATTEMPTS => {
+                            log::debug!("Retrying body read for {url} (attempt {attempt}): {err}");
+                        },
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+                    let retry_after = response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .map(|secs| Duration::from_secs(secs.min(3)));
+                    let err = match response.error_for_status() {
+                        Err(err) => err,
+                        // 1xx/3xx (such as an unfollowed redirect) aren't errors to reqwest. Return the body
+                        // as before; the caller's hash check rejects it.
+                        Ok(response) => return response.bytes().await,
+                    };
+                    if !retryable || attempt >= MAX_ATTEMPTS {
+                        return Err(err);
+                    }
+                    let delay = retry_after.unwrap_or_else(|| Duration::from_millis(150 * u64::from(attempt) * u64::from(attempt)));
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+            },
+            Err(err) if attempt < MAX_ATTEMPTS => {
+                log::debug!("Retrying request for {url} (attempt {attempt}): {err}");
+            },
+            Err(err) => return Err(err),
+        }
+        tokio::time::sleep(Duration::from_millis(150 * u64::from(attempt) * u64::from(attempt))).await;
+    }
 }
 
 fn expand_logging_argument(argument: &str, path: &Path) -> OsString {
@@ -1439,6 +1629,10 @@ pub enum LoadJavaRuntimeError {
     UnableToFindExternalBinary(u32, Vec<u32>),
 }
 
+const JAVA_DOWNLOAD_CONCURRENCY: usize = 24;
+const ASSET_DOWNLOAD_CONCURRENCY: usize = 48;
+const LIBRARY_DOWNLOAD_CONCURRENCY: usize = 24;
+
 async fn do_java_runtime_load(
     http_client: &reqwest::Client,
     runtime_component_dir: PathBuf,
@@ -1446,16 +1640,21 @@ async fn do_java_runtime_load(
     runtime: Arc<JavaRuntimeComponentManifest>,
     java_runtime_tracker: &ProgressTracker,
 ) -> Result<PathBuf, LoadJavaRuntimeError> {
+    struct JavaFileWork {
+        path: PathBuf,
+        #[cfg(unix)]
+        executable: bool,
+        expected_hash: [u8; 20],
+        raw_size: u64,
+        download_url: Ustr,
+        download_size: usize,
+        lzma: bool,
+    }
+
     let mut links = HashMap::new();
-
-    // Limit max concurrent connections to 8 to avoid ratelimiting issues
-    let download_semaphore = tokio::sync::Semaphore::new(8);
-    let disk_semaphore = tokio::sync::Semaphore::new(32);
-    let started_downloading = AtomicBool::new(fresh_install);
-
-    let mut tasks = Vec::new();
-
-    let mut total_size = 0;
+    let mut dirs_to_create = Vec::new();
+    let mut files = Vec::with_capacity(runtime.files.len());
+    let mut total_size = 0u64;
 
     for (filename, contents) in &runtime.files {
         if !path_is_normal(filename) {
@@ -1466,119 +1665,33 @@ async fn do_java_runtime_load(
 
         match contents {
             JavaRuntimeComponentFile::Directory => {
-                let _ = std::fs::create_dir(path);
+                dirs_to_create.push(path);
             },
-            JavaRuntimeComponentFile::File { executable, downloads } => {
+            JavaRuntimeComponentFile::File { executable: _executable, downloads } => {
                 let mut expected_hash = [0u8; 20];
                 let Ok(_) = hex::decode_to_slice(downloads.raw.sha1.as_str(), &mut expected_hash) else {
                     return Err(LoadJavaRuntimeError::InvalidHash(downloads.raw.sha1));
                 };
 
-                total_size += downloads.raw.size;
+                let raw_size = u64::from(downloads.raw.size);
+                total_size += raw_size;
 
-                let started_downloading = &started_downloading;
-                let download_semaphore = &download_semaphore;
-                let disk_semaphore = &disk_semaphore;
-
-                let task = async move {
-                    let valid_hash_on_disk = {
-                        let path = path.clone();
-                        let permit = disk_semaphore.acquire().await.unwrap();
-                        let result = tokio::task::spawn_blocking(move || {
-                            crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false)
-                        }).await.unwrap();
-                        drop(permit);
-                        result
-                    };
-
-                    if valid_hash_on_disk {
-                        java_runtime_tracker.add_count(downloads.raw.size as usize);
-                        return Ok(());
-                    }
-
-                    let was_downloading = started_downloading.swap(true, std::sync::atomic::Ordering::Relaxed);
-                    if !was_downloading {
-                        java_runtime_tracker.set_title(Arc::from("Downloading Java Runtime"));
-                    }
-
-                    let (lzma, size, download) = if let Some(lzma) = &downloads.lzma {
-                        (true, lzma.size as usize, lzma)
-                    } else {
-                        (false, downloads.raw.size as usize, &downloads.raw)
-                    };
-
-                    let permit = download_semaphore.acquire().await.unwrap();
-                    let response = http_client.get(download.url.as_str()).send().await?;
-                    let bytes = response.bytes().await?;
-                    drop(permit);
-
-                    if bytes.len() != size {
-                        return Err(LoadJavaRuntimeError::WrongResponseSize(size, bytes.len()));
-                    }
-
-                    let decompressed_or_raw = if lzma {
-                        let result = tokio::task::spawn_blocking(move || {
-                            let mut output = Vec::new();
-                            lzma_rs::lzma_decompress(&mut std::io::Cursor::new(bytes), &mut output)?;
-                            Ok(output)
-                        }).await.unwrap();
-
-                        match result {
-                            Ok(decompressed) => Ok(decompressed),
-                            Err(lzma_error) => {
-                                return Err(LoadJavaRuntimeError::Lzma(lzma_error));
-                            },
-                        }
-                    } else {
-                        Err(bytes)
-                    };
-
-                    let decompressed_or_raw = Arc::new(decompressed_or_raw);
-
-                    let bytes = match &*decompressed_or_raw {
-                        Ok(vec) => vec.as_slice(),
-                        Err(bytes) => bytes,
-                    };
-
-                    if bytes.len() != downloads.raw.size as usize {
-                        return Err(LoadJavaRuntimeError::WrongRawSize);
-                    }
-
-                    let valid_hash = {
-                        let decompressed_or_raw = Arc::clone(&decompressed_or_raw);
-                        tokio::task::spawn_blocking(move || {
-                            let bytes = match &*decompressed_or_raw {
-                                Ok(vec) => vec.as_slice(),
-                                Err(bytes) => bytes,
-                            };
-
-                            let mut hasher = Sha1::new();
-                            hasher.update(bytes);
-                            let actual_hash = hasher.finalize();
-
-                            expected_hash == *actual_hash
-                        }).await.unwrap()
-                    };
-
-                    if !valid_hash {
-                        return Err(LoadJavaRuntimeError::WrongHash);
-                    }
-
-                    if let Some(parent) = path.parent() {
-                        _ = std::fs::create_dir_all(parent);
-                    }
-                    tokio::fs::write(&path, bytes).await?;
-
-                    #[cfg(unix)]
-                    if *executable {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).await;
-                    }
-
-                    java_runtime_tracker.add_count(downloads.raw.size as usize);
-                    Ok(())
+                let (lzma, download_size, download_url) = if let Some(lzma) = &downloads.lzma {
+                    (true, lzma.size as usize, lzma.url)
+                } else {
+                    (false, downloads.raw.size as usize, downloads.raw.url)
                 };
-                tasks.push(task);
+
+                files.push(JavaFileWork {
+                    path,
+                    #[cfg(unix)]
+                    executable: *_executable,
+                    expected_hash,
+                    raw_size,
+                    download_url,
+                    download_size,
+                    lzma,
+                });
             },
             JavaRuntimeComponentFile::Link { target } => {
                 links.insert(path, target.clone());
@@ -1587,23 +1700,134 @@ async fn do_java_runtime_load(
     }
     java_runtime_tracker.set_total(total_size as usize);
 
-    futures::future::try_join_all(tasks).await?;
+    // Single batched parallel verification pass on blocking workers instead of spawning hundreds of futures.
+    let (missing, verified_bytes) = tokio::task::spawn_blocking(move || {
+        for dir in dirs_to_create {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if fresh_install {
+            return (files, 0u64);
+        }
+        crate::ensure_rayon_pool();
+        let verified_sum = std::sync::atomic::AtomicU64::new(0);
+        let missing: Vec<JavaFileWork> = files
+            .into_par_iter()
+            .filter(|work| {
+                if crate::verify_cache::check_verified_sha1(&work.path, work.expected_hash, Some(work.raw_size)) {
+                    verified_sum.fetch_add(work.raw_size, std::sync::atomic::Ordering::Relaxed);
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        (missing, verified_sum.into_inner())
+    })
+    .await
+    .map_err(std::io::Error::other)?;
 
-    for (path, target) in links {
-        if let Some(parent) = path.parent()
-            && let Ok(absolute_target) = parent.join(target).canonicalize()
-            && absolute_target.starts_with(&runtime_component_dir)
-        {
-            #[cfg(unix)]
-            let _ = std::os::unix::fs::symlink(absolute_target, path);
+    if verified_bytes > 0 {
+        java_runtime_tracker.add_count(verified_bytes as usize);
+    }
 
-            #[cfg(windows)]
-            if absolute_target.is_dir() {
-                let _ = std::os::windows::fs::symlink_dir(absolute_target, path);
-            } else {
-                let _ = std::os::windows::fs::symlink_file(absolute_target, path);
+    if !missing.is_empty() {
+        java_runtime_tracker.set_title(Arc::from("Downloading Java Runtime"));
+
+        // Pre-create all unique parent directories once before streaming downloads.
+        let mut parent_dirs: FxHashSet<PathBuf> = FxHashSet::default();
+        for work in &missing {
+            if let Some(parent) = work.path.parent() {
+                parent_dirs.insert(parent.to_path_buf());
             }
         }
+        tokio::task::spawn_blocking(move || {
+            for parent in parent_dirs {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+
+        let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
+            let bytes = download_bytes_with_retry(http_client, work.download_url.as_str()).await?;
+            if bytes.len() != work.download_size {
+                return Err(LoadJavaRuntimeError::WrongResponseSize(work.download_size, bytes.len()));
+            }
+
+            let raw_size = work.raw_size as usize;
+            let expected_hash = work.expected_hash;
+            let lzma = work.lzma;
+            let path = work.path;
+            #[cfg(unix)]
+            let executable = work.executable;
+
+            // Fuse decompression, SHA-1 verification, and buffered write into one blocking pass.
+            tokio::task::spawn_blocking(move || -> Result<(), LoadJavaRuntimeError> {
+                let decompressed;
+                let raw_bytes: &[u8] = if lzma {
+                    let mut output = Vec::with_capacity(raw_size);
+                    lzma_rs::lzma_decompress(&mut std::io::Cursor::new(&bytes), &mut output)?;
+                    decompressed = output;
+                    &decompressed
+                } else {
+                    &bytes
+                };
+
+                if raw_bytes.len() != raw_size {
+                    return Err(LoadJavaRuntimeError::WrongRawSize);
+                }
+
+                let actual_hash = Sha1::digest(raw_bytes);
+                if expected_hash != *actual_hash {
+                    return Err(LoadJavaRuntimeError::WrongHash);
+                }
+
+                std::fs::write(&path, raw_bytes)?;
+
+                #[cfg(unix)]
+                if executable {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                }
+
+                crate::verify_cache::record_verified_sha1(&path, expected_hash);
+                Ok(())
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+
+            java_runtime_tracker.add_count(raw_size);
+            Ok(())
+        }))
+        .buffer_unordered(JAVA_DOWNLOAD_CONCURRENCY);
+
+        while let Some(res) = stream.next().await {
+            res?;
+        }
+    }
+
+    if !links.is_empty() {
+        let runtime_component_dir_clone = runtime_component_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            for (path, target) in links {
+                if let Some(parent) = path.parent()
+                    && let Ok(absolute_target) = parent.join(target).canonicalize()
+                    && absolute_target.starts_with(&runtime_component_dir_clone)
+                {
+                    #[cfg(unix)]
+                    let _ = std::os::unix::fs::symlink(absolute_target, path);
+
+                    #[cfg(windows)]
+                    if absolute_target.is_dir() {
+                        let _ = std::os::windows::fs::symlink_dir(absolute_target, path);
+                    } else {
+                        let _ = std::os::windows::fs::symlink_file(absolute_target, path);
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)?;
     }
 
     let bin_java = runtime_component_dir.join("bin/java");
@@ -1651,91 +1875,142 @@ async fn do_asset_objects_load(
     assets_objects_dir: Arc<Path>,
     assets_tracker: &ProgressTracker,
 ) -> Result<(), LoadAssetObjectsError> {
-    // Limit max concurrent connections to 8 to avoid ratelimiting issues
-    let download_semaphore = tokio::sync::Semaphore::new(8);
-    let disk_semaphore = tokio::sync::Semaphore::new(32);
-    let started_downloading = AtomicBool::new(false);
+    struct AssetWork {
+        hash_str: Ustr,
+        expected_hash: [u8; 20],
+        size: u64,
+        path: PathBuf,
+    }
 
-    let mut total_size = 0;
-
-    let mut tasks = Vec::new();
-
-    let _ = std::fs::create_dir_all(&assets_objects_dir);
+    let mut work_items = Vec::with_capacity(assets_index.objects.len());
+    let mut total_size = 0u64;
+    let mut seen_hashes = FxHashSet::with_capacity_and_hasher(assets_index.objects.len(), Default::default());
 
     for (_, asset) in &assets_index.objects {
         let mut expected_hash = [0u8; 20];
         let Ok(_) = hex::decode_to_slice(asset.hash.as_str(), &mut expected_hash) else {
             return Err(LoadAssetObjectsError::InvalidHash(asset.hash));
         };
-
-        let mut path = assets_objects_dir.join(&asset.hash[..2]);
-        let _ = std::fs::create_dir(&path);
-        path.push(asset.hash.as_str());
-
-        total_size += asset.size;
-
-        let started_downloading = &started_downloading;
-        let download_semaphore = &download_semaphore;
-        let disk_semaphore = &disk_semaphore;
-
-        let url = format!("https://resources.download.minecraft.net/{}/{}", &asset.hash[..2], &asset.hash);
-
-        let task = async move {
-            let valid_hash_on_disk = {
-                let path = path.clone();
-                let permit = disk_semaphore.acquire().await.unwrap();
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false)
-                }).await.unwrap();
-                drop(permit);
-                result
-            };
-
-            if valid_hash_on_disk {
-                assets_tracker.add_count(asset.size as usize);
-                return Ok(());
-            }
-
-            let was_downloading = started_downloading.swap(true, std::sync::atomic::Ordering::Relaxed);
-            if !was_downloading {
-                assets_tracker.set_title(Arc::from("Downloading game assets"));
-            }
-
-            let permit = download_semaphore.acquire().await.unwrap();
-            let response = http_client.get(&url).send().await?;
-            let bytes = Arc::new(response.bytes().await?);
-            drop(permit);
-
-            if bytes.len() != asset.size as usize {
-                return Err(LoadAssetObjectsError::WrongResponseSize(asset.size as usize, bytes.len()));
-            }
-
-            let correct_hash = {
-                let bytes = Arc::clone(&bytes);
-
-                tokio::task::spawn_blocking(move || {
-                    let mut hasher = Sha1::new();
-                    hasher.update(&*bytes);
-                    let actual_hash = hasher.finalize();
-
-                    expected_hash == *actual_hash
-                }).await.unwrap()
-            };
-
-            if !correct_hash {
-                return Err(LoadAssetObjectsError::WrongHash);
-            }
-
-            tokio::fs::write(path.clone(), &*bytes).await?;
+        let asset_size = u64::from(asset.size);
+        total_size += asset_size;
+        if !seen_hashes.insert(expected_hash) {
+            // Multiple logical asset paths can share the same content-addressed object hash;
+            // still account for its tracker weight once verified.
             assets_tracker.add_count(asset.size as usize);
-            Ok(())
-        };
-        tasks.push(task);
+            continue;
+        }
+        let mut path = assets_objects_dir.join(&asset.hash[..2]);
+        path.push(asset.hash.as_str());
+        work_items.push(AssetWork {
+            hash_str: asset.hash,
+            expected_hash,
+            size: asset_size,
+            path,
+        });
     }
 
     assets_tracker.set_total(total_size as usize);
 
-    futures::future::try_join_all(tasks).await?;
+    // Verify all ~4,000 objects in a single parallel blocking pass using stat-validated cache.
+    let (missing, verified_bytes) = tokio::task::spawn_blocking(move || {
+        crate::ensure_rayon_pool();
+        let verified_sum = std::sync::atomic::AtomicU64::new(0);
+        let missing: Vec<AssetWork> = work_items
+            .into_par_iter()
+            .filter(|work| {
+                if crate::verify_cache::check_verified_sha1(&work.path, work.expected_hash, Some(work.size)) {
+                    verified_sum.fetch_add(work.size, std::sync::atomic::Ordering::Relaxed);
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        (missing, verified_sum.into_inner())
+    })
+    .await
+    .map_err(std::io::Error::other)?;
+
+    if verified_bytes > 0 {
+        assets_tracker.add_count(verified_bytes as usize);
+    }
+
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    assets_tracker.set_title(Arc::from("Downloading game assets"));
+
+    // Lazily create only the needed hex bucket directories (at most 256, never 4,000 syscalls).
+    let mut bucket_created = [false; 256];
+    let mut buckets_to_create = Vec::new();
+    for work in &missing {
+        let idx = work.expected_hash[0] as usize;
+        if !bucket_created[idx] {
+            bucket_created[idx] = true;
+            buckets_to_create.push(assets_objects_dir.join(&work.hash_str[..2]));
+        }
+    }
+    let root_for_dirs = Arc::clone(&assets_objects_dir);
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::create_dir_all(&root_for_dirs);
+        for bucket in buckets_to_create {
+            let _ = std::fs::create_dir(&bucket);
+        }
+    })
+    .await
+    .map_err(std::io::Error::other)?;
+
+    let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
+        let url = format!(
+            "https://resources.download.minecraft.net/{}/{}",
+            &work.hash_str[..2],
+            &work.hash_str
+        );
+        let bytes = download_bytes_with_retry(http_client, &url).await?;
+        if bytes.len() != work.size as usize {
+            return Err(LoadAssetObjectsError::WrongResponseSize(work.size as usize, bytes.len()));
+        }
+
+        let expected_hash = work.expected_hash;
+        let path = work.path;
+        let size = work.size as usize;
+
+        if bytes.len() < 64 * 1024 {
+            // Tiny assets hash in <15 microseconds inline, avoiding an extra blocking hop.
+            let actual_hash = Sha1::digest(&bytes);
+            if expected_hash != *actual_hash {
+                return Err(LoadAssetObjectsError::WrongHash);
+            }
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                std::fs::write(&path, &bytes)?;
+                crate::verify_cache::record_verified_sha1(&path, expected_hash);
+                Ok(())
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+        } else {
+            tokio::task::spawn_blocking(move || -> Result<(), LoadAssetObjectsError> {
+                let actual_hash = Sha1::digest(&bytes);
+                if expected_hash != *actual_hash {
+                    return Err(LoadAssetObjectsError::WrongHash);
+                }
+                std::fs::write(&path, &bytes)?;
+                crate::verify_cache::record_verified_sha1(&path, expected_hash);
+                Ok(())
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+        }
+
+        assets_tracker.add_count(size);
+        Ok(())
+    }))
+    .buffer_unordered(ASSET_DOWNLOAD_CONCURRENCY);
+
+    while let Some(res) = stream.next().await {
+        res?;
+    }
 
     Ok(())
 }
@@ -1762,16 +2037,18 @@ async fn do_libraries_load(
     libraries_dir: Arc<Path>,
     libraries_tracker: &ProgressTracker,
 ) -> Result<Vec<(Ustr, PathBuf)>, LoadLibrariesError> {
-    // Limit max concurrent connections to 8 to avoid ratelimiting issues
-    let download_semaphore = tokio::sync::Semaphore::new(8);
-    let disk_semaphore = tokio::sync::Semaphore::new(32);
-    let started_downloading = AtomicBool::new(false);
+    struct LibraryWork {
+        raw_path: Ustr,
+        artifact_path: PathBuf,
+        url: Ustr,
+        expected_hash: Option<[u8; 20]>,
+        expected_size: Option<u64>,
+        tracker_size: usize,
+    }
 
-    let mut total_size = 0;
-
-    let mut tasks = Vec::new();
-
-    let _ = std::fs::create_dir_all(&libraries_dir);
+    let mut total_size = 0usize;
+    let mut results = Vec::with_capacity(artifacts.len());
+    let mut work_items = Vec::with_capacity(artifacts.len());
 
     for artifact in artifacts {
         let expected_hash = if let Some(sha1) = &artifact.sha1 {
@@ -1789,80 +2066,112 @@ async fn do_libraries_load(
         }
 
         let artifact_path = libraries_dir.join(artifact.path.as_str());
-        let Some(artifact_path_parent) = artifact_path.parent() else {
+        if artifact_path.parent().is_none() {
             return Err(LoadLibrariesError::IllegalLibraryPath(artifact.path));
-        };
-        let _ = std::fs::create_dir_all(artifact_path_parent);
+        }
 
-        let tracker_size = artifact.size.unwrap_or(1000000);
+        let tracker_size = artifact.size.unwrap_or(1_000_000) as usize;
         total_size += tracker_size;
+        results.push((artifact.path, artifact_path.clone()));
+        work_items.push(LibraryWork {
+            raw_path: artifact.path,
+            artifact_path,
+            url: artifact.url,
+            expected_hash,
+            expected_size: artifact.size.map(u64::from),
+            tracker_size,
+        });
+    }
 
-        let started_downloading = &started_downloading;
-        let download_semaphore = &download_semaphore;
-        let disk_semaphore = &disk_semaphore;
+    libraries_tracker.set_total(total_size);
 
-        let task = async move {
-            let valid_hash_on_disk = if let Some(expected_hash) = expected_hash {
-                let artifact_path = artifact_path.clone();
-                let permit = disk_semaphore.acquire().await.unwrap();
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::fs::check_sha1_hash(&artifact_path, expected_hash).unwrap_or(false)
-                }).await.unwrap();
-                drop(permit);
-                result
-            } else {
-                artifact_path.exists()
-            };
-
-            if valid_hash_on_disk {
-                libraries_tracker.add_count(tracker_size as usize);
-                return Ok((artifact.path, artifact_path));
-            }
-
-            let was_downloading = started_downloading.swap(true, std::sync::atomic::Ordering::Relaxed);
-            if !was_downloading {
-                libraries_tracker.set_title(Arc::from("Downloading game libraries"));
-            }
-
-            let permit = download_semaphore.acquire().await.unwrap();
-            let response = http_client.get(artifact.url.as_str()).send().await?;
-            let bytes = Arc::new(response.bytes().await?);
-            drop(permit);
-
-            if let Some(artifact_size) = artifact.size && bytes.len() != artifact_size as usize {
-                return Err(LoadLibrariesError::WrongResponseSize(artifact_size as usize, bytes.len()));
-            }
-
-            let correct_hash = {
-                if let Some(expected_hash) = expected_hash {
-                    let bytes = Arc::clone(&bytes);
-
-                    tokio::task::spawn_blocking(move || {
-                        let mut hasher = Sha1::new();
-                        hasher.update(&*bytes);
-                        let actual_hash = hasher.finalize();
-
-                        expected_hash == *actual_hash
-                    }).await.unwrap()
+    // Parallel verification pass over all libraries using stat-validated cache.
+    let (missing, verified_bytes) = tokio::task::spawn_blocking(move || {
+        crate::ensure_rayon_pool();
+        let verified_sum = std::sync::atomic::AtomicUsize::new(0);
+        let missing: Vec<LibraryWork> = work_items
+            .into_par_iter()
+            .filter(|work| {
+                let valid = if let Some(expected_hash) = work.expected_hash {
+                    crate::verify_cache::check_verified_sha1(&work.artifact_path, expected_hash, work.expected_size)
+                } else {
+                    work.artifact_path.is_file()
+                };
+                if valid {
+                    verified_sum.fetch_add(work.tracker_size, std::sync::atomic::Ordering::Relaxed);
+                    false
                 } else {
                     true
                 }
-            };
+            })
+            .collect();
+        (missing, verified_sum.into_inner())
+    })
+    .await
+    .map_err(std::io::Error::other)?;
 
-            if !correct_hash {
-                return Err(LoadLibrariesError::WrongHash);
-            }
-
-            tokio::fs::write(artifact_path.clone(), &*bytes).await?;
-            libraries_tracker.add_count(tracker_size as usize);
-            Ok((artifact.path, artifact_path))
-        };
-        tasks.push(task);
+    if verified_bytes > 0 {
+        libraries_tracker.add_count(verified_bytes);
     }
 
-    libraries_tracker.set_total(total_size as usize);
+    if !missing.is_empty() {
+        libraries_tracker.set_title(Arc::from("Downloading game libraries"));
 
-    futures::future::try_join_all(tasks).await
+        let mut parents: FxHashSet<PathBuf> = FxHashSet::default();
+        for work in &missing {
+            if let Some(parent) = work.artifact_path.parent() {
+                parents.insert(parent.to_path_buf());
+            }
+        }
+        let lib_root = Arc::clone(&libraries_dir);
+        tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&lib_root);
+            for parent in parents {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+
+        let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
+            let _ = work.raw_path;
+            let bytes = download_bytes_with_retry(http_client, work.url.as_str()).await?;
+
+            if let Some(expected_size) = work.expected_size && bytes.len() != expected_size as usize {
+                return Err(LoadLibrariesError::WrongResponseSize(expected_size as usize, bytes.len()));
+            }
+
+            let expected_hash = work.expected_hash;
+            let artifact_path = work.artifact_path;
+            let tracker_size = work.tracker_size;
+
+            tokio::task::spawn_blocking(move || -> Result<(), LoadLibrariesError> {
+                if let Some(expected_hash) = expected_hash {
+                    let actual_hash = Sha1::digest(&bytes);
+                    if expected_hash != *actual_hash {
+                        return Err(LoadLibrariesError::WrongHash);
+                    }
+                    std::fs::write(&artifact_path, &bytes)?;
+                    crate::verify_cache::record_verified_sha1(&artifact_path, expected_hash);
+                } else {
+                    std::fs::write(&artifact_path, &bytes)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+
+            libraries_tracker.add_count(tracker_size);
+            Ok(())
+        }))
+        .buffer_unordered(LIBRARY_DOWNLOAD_CONCURRENCY);
+
+        while let Some(res) = stream.next().await {
+            res?;
+        }
+    }
+
+    Ok(results)
 }
 
 pub enum ArgumentExpansionKey {
@@ -2152,6 +2461,139 @@ mod performance_tests {
         assert!(performance_arguments(&configuration(Some(4096), ""), None, Some(16384)).is_empty());
         assert!(performance_arguments(&configuration(Some(4096), ""), Some(8), Some(16384)).is_empty());
         assert!(performance_arguments(&configuration(Some(4096), ""), Some(21), None).is_empty());
+    }
+
+    #[test]
+    fn parses_java_release_major_versions() {
+        use super::parse_java_release_major;
+
+        assert_eq!(parse_java_release_major("JAVA_VERSION=\"1.8.0_402\"\n"), Some(8));
+        assert_eq!(parse_java_release_major("IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"17.0.12\"\n"), Some(17));
+        assert_eq!(parse_java_release_major("JAVA_VERSION=\"21.0.7\"\r\n"), Some(21));
+        assert_eq!(parse_java_release_major("JAVA_VERSION=\"25\"\n"), Some(25));
+        assert_eq!(parse_java_release_major("JAVA_VERSION=\"\"\n"), None);
+        assert_eq!(parse_java_release_major("NO_VERSION_HERE=1\n"), None);
+    }
+
+    #[tokio::test]
+    async fn download_bytes_with_retry_recovers_from_503() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let server_attempts = Arc::clone(&attempts);
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req).await;
+                let attempt = server_attempts.fetch_add(1, Ordering::SeqCst);
+                let resp = if attempt == 0 {
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice()
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world".as_slice()
+                };
+                stream.write_all(resp).await.unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/asset.bin");
+        let body = super::download_bytes_with_retry(&client, &url).await.unwrap();
+        assert_eq!(body.as_ref(), b"hello world");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn bench_download_concurrency_loopback() {
+        use futures::{StreamExt, TryStreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = vec![b'A'; 8 * 1024];
+        let payload_len = payload.len();
+
+        let server = tokio::spawn(async move {
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {payload_len}\r\nConnection: keep-alive\r\n\r\n"
+            );
+            let mut response = Vec::with_capacity(header.len() + payload_len);
+            response.extend_from_slice(header.as_bytes());
+            response.extend_from_slice(&payload);
+            let response = std::sync::Arc::new(response);
+
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let response = std::sync::Arc::clone(&response);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let Ok(n) = stream.read(&mut buf).await else { break };
+                        if n == 0 {
+                            break;
+                        }
+                        // Simulate realistic 8ms CDN RTT per asset request.
+                        tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+                        if stream.write_all(&response).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let urls: Vec<String> = (0..240).map(|i| format!("http://{addr}/asset/{i}")).collect();
+
+        // Baseline: old 8-way concurrency, default reqwest client.
+        let old_client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let t0 = std::time::Instant::now();
+        let old_total: usize = futures::stream::iter(urls.iter().cloned())
+            .map(|url| {
+                let c = old_client.clone();
+                async move {
+                    let b = c.get(url).send().await?.bytes().await?;
+                    Ok::<usize, reqwest::Error>(b.len())
+                }
+            })
+            .buffer_unordered(8)
+            .try_fold(0usize, |acc, n| async move { Ok(acc + n) })
+            .await
+            .unwrap();
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // Optimized: 48-way concurrency + tuned keep-alive / nodelay / pool_max_idle_per_host(32).
+        let new_client = reqwest::Client::builder()
+            .no_proxy()
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(32)
+            .build()
+            .unwrap();
+        let t1 = std::time::Instant::now();
+        let new_total: usize = futures::stream::iter(urls.iter().cloned())
+            .map(|url| {
+                let c = new_client.clone();
+                async move {
+                    let b = super::download_bytes_with_retry(&c, &url).await?;
+                    Ok::<usize, reqwest::Error>(b.len())
+                }
+            })
+            .buffer_unordered(48)
+            .try_fold(0usize, |acc, n| async move { Ok(acc + n) })
+            .await
+            .unwrap();
+        let new_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        server.abort();
+        assert_eq!(old_total, new_total);
+        println!(
+            "BENCH downloads (240x8KiB @ 8ms RTT): baseline_8way={old_ms:.1}ms optimized_48way={new_ms:.1}ms speedup={:.2}x",
+            old_ms / new_ms.max(0.001)
+        );
     }
 }
 

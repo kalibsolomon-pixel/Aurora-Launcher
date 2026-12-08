@@ -542,7 +542,12 @@ where
                                 }),
                         )
                         .when(bevel && self.state.appearance, |this| {
-                            this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_SM))
+                            this.child(crate::bevel::overlay_glazed(
+                                crate::bevel::Bevel::Raised,
+                                crate::bevel::BAND_SM,
+                                crate::bevel::Glaze::Satin,
+                                cx.theme().secondary,
+                            ))
                         }),
                 )
                 .when(self.state.open, |this| {
@@ -570,7 +575,12 @@ where
                                         .paddings(Edges::all(px(4.))),
                                 )
                                 .when(bevel, |this| {
-                                    this.child(crate::bevel::overlay(crate::bevel::Bevel::Raised, crate::bevel::BAND_MD))
+                                    this.child(crate::bevel::overlay_glazed(
+                                        crate::bevel::Bevel::Raised,
+                                        crate::bevel::BAND_MD,
+                                        crate::bevel::Glaze::Satin,
+                                        cx.theme().popover,
+                                    ))
                                 })
                                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                                     this.escape(&Cancel, window, cx);

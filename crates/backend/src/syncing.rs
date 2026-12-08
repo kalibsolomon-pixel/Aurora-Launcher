@@ -132,8 +132,13 @@ fn sync_file(file: &str, store: &Path, dot_minecraft: &Path, member_dirs: &[Arc<
         let fallback = store.join("fallback_options.txt");
         let target = dot_minecraft.join("options.txt");
         let combined = create_combined_options_txt(&fallback, &target, member_dirs);
-        _ = crate::fs::write_safe(&fallback, combined.as_bytes());
-        _ = crate::fs::write_safe(&target, combined.as_bytes());
+        let bytes = combined.as_bytes();
+        if std::fs::read(&fallback).ok().as_deref() != Some(bytes) {
+            _ = crate::fs::write_atomic(&fallback, bytes);
+        }
+        if std::fs::read(&target).ok().as_deref() != Some(bytes) {
+            _ = crate::fs::write_atomic(&target, bytes);
+        }
     } else if let Some(path) = SafePath::new(file) {
         if let Some(latest) = find_latest(&path, member_dirs) {
             let target = path.to_path(dot_minecraft);

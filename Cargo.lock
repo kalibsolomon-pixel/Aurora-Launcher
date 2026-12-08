@@ -395,6 +395,7 @@ dependencies = [
  "compression-core",
  "futures-io",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -598,8 +599,9 @@ dependencies = [
 
 [[package]]
 name = "aurora"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
+ "bytes",
  "hex",
  "log",
  "reqwest",
@@ -616,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "auth"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "httparse",
@@ -710,13 +712,14 @@ dependencies = [
 
 [[package]]
 name = "backend"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "aurora",
  "auth",
  "base64",
  "bridge",
+ "bytes",
  "chrono",
  "command",
  "crc32fast",
@@ -966,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "atomic-time",
  "atomic_enum",
@@ -1406,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "command"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "directories",
  "junction",
@@ -2635,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "atomic-time",
@@ -3129,6 +3132,7 @@ dependencies = [
  "gpui-component-macros",
  "gpui_macros",
  "html5ever",
+ "image",
  "instant",
  "itertools 0.13.0",
  "log",
@@ -5023,7 +5027,7 @@ dependencies = [
 
 [[package]]
 name = "nbt"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -5915,7 +5919,7 @@ dependencies = [
 
 [[package]]
 name = "pandora_launcher"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "backend",
  "backtrace",
@@ -7336,7 +7340,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "enum-map",
@@ -8154,7 +8158,7 @@ dependencies = [
 
 [[package]]
 name = "symbols"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "gpui",
 ]
@@ -8287,7 +8291,7 @@ dependencies = [
 
 [[package]]
 name = "t"
-version = "5.3.1"
+version = "3.0.0"
 dependencies = [
  "indexmap 2.14.0",
  "serde",
@@ -8744,12 +8748,17 @@ version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
+ "async-compression",
  "bitflags 2.13.1",
  "bytes",
+ "futures-core",
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",

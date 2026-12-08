@@ -38,9 +38,24 @@ mod skin_manager;
 mod storage;
 mod syncing;
 mod update;
+mod verify_cache;
 mod world_backups;
 
 pub const KNOWN_SHADER_MODS: &[&'static str] = &["iris", "oculus", "optifine"];
+
+/// Lazily initializes Rayon's global thread pool with a bounded thread count (2-3)
+/// so idle startup never spawns Rayon worker threads until a parallel workload runs.
+pub(crate) fn ensure_rayon_pool() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let threads = cpus.clamp(2, 3);
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("aurora-worker-{i}"))
+            .build_global();
+    });
+}
 
 pub fn join_windows_shell(args: &[&str]) -> String {
     let mut string = String::new();

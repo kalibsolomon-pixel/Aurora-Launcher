@@ -5,7 +5,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::UNIX_EPOCH,
 };
 
 use crate::{
@@ -51,6 +53,50 @@ pub struct ModConflict {
     pub reason: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ModStatKey {
+    path: PathBuf,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+fn mod_inspect_cache() -> &'static Mutex<HashMap<ModStatKey, Option<InstalledModInfo>>> {
+    static CACHE: OnceLock<Mutex<HashMap<ModStatKey, Option<InstalledModInfo>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn inspect_installed_cached(path: &Path, meta: &std::fs::Metadata) -> Option<InstalledModInfo> {
+    let key = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .map(|d| ModStatKey {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            mtime_secs: d.as_secs(),
+            mtime_nanos: d.subsec_nanos(),
+        });
+
+    if let Some(key) = &key
+        && let Ok(cache) = mod_inspect_cache().lock()
+        && let Some(cached) = cache.get(key)
+    {
+        return cached.clone();
+    }
+
+    let parsed = jar::inspect_installed(path);
+    if let Some(key) = key
+        && let Ok(mut cache) = mod_inspect_cache().lock()
+    {
+        if cache.len() >= 2048 {
+            cache.clear();
+        }
+        cache.insert(key, parsed.clone());
+    }
+    parsed
+}
+
 /// Scans an instance's `mods/` folder for Fabric mod JARs (`.jar` and `.jar.disabled`).
 ///
 /// Only regular files are inspected (never directories or symlinks). Results are sorted by file name.
@@ -78,7 +124,7 @@ pub fn scan_mods_dir(mods_dir: &Path) -> Vec<InstalledModEntry> {
         } else {
             continue;
         };
-        if let Some(info) = jar::inspect_installed(&path) {
+        if let Some(info) = inspect_installed_cached(&path, &meta) {
             mods.push(InstalledModEntry {
                 file_name: file_name.to_owned(),
                 enabled,

@@ -138,33 +138,79 @@ async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 
             .collect()
     };
 
-    std::fs::create_dir_all(artwork_dir).map_err(|error| error.to_string())?;
+    let artwork_dir_owned = artwork_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || std::fs::create_dir_all(&artwork_dir_owned))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|error| error.to_string())?;
+
     let client = backend.http_client_provider.redirecting();
-    let mut found = false;
-    for hash in hashes {
+
+    // Group hashes by unique HTTPS icon URL so duplicate icons are downloaded & normalized once.
+    let mut url_to_hashes: rustc_hash::FxHashMap<Arc<str>, Vec<[u8; 20]>> = Default::default();
+    let mut missing_hashes: Vec<[u8; 20]> = Vec::new();
+    for &hash in hashes {
         let hex = hex::encode(hash);
         let icon_url = versions
             .0
             .get(hex.as_str())
             .and_then(Option::as_ref)
             .and_then(|version| icons.get(&version.project_id));
-        let icon = match icon_url {
-            Some(url) if url.starts_with("https://") => download_icon(&client, url).await,
-            _ => None,
-        };
-        match icon {
-            Some(icon) => {
-                if crate::fs::write_safe(&artwork_dir.join(format!("{hex}.png")), &icon).is_ok() {
-                    _ = std::fs::remove_file(missing_marker(artwork_dir, hash));
-                    found = true;
-                }
+        match icon_url {
+            Some(url) if url.starts_with("https://") => {
+                url_to_hashes.entry(url.clone()).or_default().push(hash);
             },
-            None => {
-                _ = crate::fs::write_safe(&missing_marker(artwork_dir, hash), b"");
-            },
+            _ => missing_hashes.push(hash),
         }
     }
-    Ok(found)
+
+    use futures::StreamExt;
+    let artwork_dir_arc: Arc<Path> = Arc::from(artwork_dir);
+    let results: Vec<bool> = futures::stream::iter(url_to_hashes.into_iter())
+        .map(|(url, group_hashes)| {
+            let client = client.clone();
+            let artwork_dir = Arc::clone(&artwork_dir_arc);
+            async move {
+                let icon = download_icon(&client, &url).await;
+                tokio::task::spawn_blocking(move || {
+                    let mut group_found = false;
+                    match icon {
+                        Some(icon) => {
+                            for hash in group_hashes {
+                                let hex = hex::encode(hash);
+                                if crate::fs::write_atomic(&artwork_dir.join(format!("{hex}.png")), &icon).is_ok() {
+                                    _ = std::fs::remove_file(missing_marker(&artwork_dir, &hash));
+                                    group_found = true;
+                                }
+                            }
+                        },
+                        None => {
+                            for hash in group_hashes {
+                                _ = crate::fs::write_atomic(&missing_marker(&artwork_dir, &hash), b"");
+                            }
+                        },
+                    }
+                    group_found
+                })
+                .await
+                .unwrap_or(false)
+            }
+        })
+        .buffer_unordered(12)
+        .collect()
+        .await;
+
+    if !missing_hashes.is_empty() {
+        let artwork_dir = Arc::clone(&artwork_dir_arc);
+        let _ = tokio::task::spawn_blocking(move || {
+            for hash in missing_hashes {
+                _ = crate::fs::write_atomic(&missing_marker(&artwork_dir, &hash), b"");
+            }
+        })
+        .await;
+    }
+
+    Ok(results.into_iter().any(|found| found))
 }
 
 /// Downloads an icon and normalises it to the 64×64 PNG bundled icons use. Anything that is not a decodable image
@@ -178,5 +224,8 @@ async fn download_icon(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     if bytes.len() > MAX_ICON_BYTES {
         return None;
     }
-    crate::mod_metadata::load_icon_bytes(&bytes).map(|icon| icon.to_vec())
+    tokio::task::spawn_blocking(move || crate::mod_metadata::load_icon_bytes(&bytes).map(|icon| icon.to_vec()))
+        .await
+        .ok()
+        .flatten()
 }

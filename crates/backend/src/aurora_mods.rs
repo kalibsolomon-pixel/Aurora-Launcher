@@ -139,7 +139,18 @@ impl BackendState {
             fabric_api: None,
         };
 
-        let client = match self.find_aurora_release(Product::Client, &environment, None, modal_action).await? {
+        let (client_result, ephemera_result) = if include_ephemera {
+            let (client_res, ephemera_res) = futures::future::join(
+                self.find_aurora_release(Product::Client, &environment, None, modal_action),
+                self.find_aurora_release(Product::Ephemera, &environment, None, modal_action),
+            )
+            .await;
+            (client_res, Some(ephemera_res))
+        } else {
+            (self.find_aurora_release(Product::Client, &environment, None, modal_action).await, None)
+        };
+
+        let client = match client_result? {
             Discovery::Found(candidate) => candidate,
             other => return Err(unavailable_message(Product::Client, &minecraft, other)),
         };
@@ -150,8 +161,8 @@ impl BackendState {
         ];
 
         let mut keep_hashes = vec![client.jar.sha256];
-        if include_ephemera {
-            match self.find_aurora_release(Product::Ephemera, &environment, None, modal_action).await {
+        if let Some(ephemera_result) = ephemera_result {
+            match ephemera_result {
                 Ok(Discovery::Found(ephemera)) => {
                     keep_hashes.push(ephemera.jar.sha256);
                     files.push(managed_install(&ephemera)?);

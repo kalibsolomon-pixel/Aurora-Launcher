@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, ops::Range, sync::{Arc, atomic::AtomicBool}, time::Duration};
+use std::{collections::BTreeSet, ops::Range, sync::Arc, time::Duration};
 
 use bridge::{install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget}, instance::{ContentFolder, ContentUpdateStatus, InstanceContentID, InstanceID}, message::MessageToBackend, meta::MetadataRequest, modal_action::ModalAction};
 use enumset::EnumSet;
@@ -14,7 +14,7 @@ use ustr::Ustr;
 use strum::IntoEnumIterator;
 
 use crate::{
-    aurora_ui::{components, tokens::{ICON_HERO, SCROLLBAR_GUTTER, SPACE_1, SPACE_2, SPACE_3}},
+    aurora_ui::{components, tokens::{CONTROL_MD, ICON_HERO, SCROLLBAR_GUTTER, SPACE_1, SPACE_2, SPACE_3}},
     component::error_alert::ErrorAlert, entity::{
         DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, ui, format_downloads
@@ -36,15 +36,15 @@ pub struct ModrinthSearchPage {
     filter_loaders: EnumSet<Loader>,
     filter_categories: BTreeSet<&'static str>,
     sort_option: ModrinthSearchIndex,
-    show_categories: Arc<AtomicBool>,
-    show_sort_options: Arc<AtomicBool>,
+    show_categories: bool,
+    show_sort_options: bool,
     can_install_latest: bool,
     specific_installed_content_by_project: enum_map::EnumMap<ContentFolder, FxHashMap<Arc<str>, Vec<InstalledContent>>>,
     all_installed_content_by_project: FxHashMap<Arc<str>, Vec<InstalledContent>>,
     last_search: Arc<str>,
     scroll_handle: UniformListScrollHandle,
     search_error: Option<SharedString>,
-    image_cache: Entity<RetainAllImageCache>,
+    image_cache: Entity<crate::png_render_cache::BoundedImageCache>,
     content_states: Option<ContentStates>
 }
 
@@ -200,6 +200,12 @@ impl ModrinthSearchPage {
 
         let _search_input_subscription = cx.subscribe_in(&search_state, window, Self::on_search_input_event);
 
+        let config = InterfaceConfig::get(cx);
+        let filter_categories = categories_for(config.modrinth_page_project_type)
+            .iter()
+            .copied()
+            .filter(|category| config.modrinth_filter_categories.contains(*category))
+            .collect();
         let mut page = Self {
             data: data.clone(),
             hits: Vec::new(),
@@ -213,18 +219,23 @@ impl ModrinthSearchPage {
             _search_input_subscription,
             _delayed_clear_task: Task::ready(()),
             _meta_reload_task: Task::ready(()),
-            filter_loaders: Default::default(),
-            filter_categories: Default::default(),
-            sort_option: ModrinthSearchIndex::default(),
-            show_categories: Arc::new(AtomicBool::new(false)),
-            show_sort_options: Arc::new(AtomicBool::new(false)),
+            filter_loaders: config
+                .modrinth_filter_loaders
+                .iter()
+                .copied()
+                .filter(|loader| *loader != Loader::Vanilla)
+                .collect(),
+            filter_categories,
+            sort_option: config.modrinth_sort_option,
+            show_categories: config.modrinth_show_categories,
+            show_sort_options: config.modrinth_show_sort_options,
             can_install_latest,
             specific_installed_content_by_project,
             all_installed_content_by_project,
             last_search: Arc::from(""),
             scroll_handle: UniformListScrollHandle::new(),
             search_error: None,
-            image_cache: RetainAllImageCache::new(cx),
+            image_cache: crate::png_render_cache::BoundedImageCache::new(96, cx),
             content_states,
         };
         page.load_more(cx);
@@ -258,7 +269,9 @@ impl ModrinthSearchPage {
         if InterfaceConfig::get(cx).modrinth_page_project_type == project_type {
             return;
         }
-        InterfaceConfig::get_mut(cx).modrinth_page_project_type = project_type;
+        let config = InterfaceConfig::get_mut(cx);
+        config.modrinth_page_project_type = project_type;
+        config.modrinth_filter_categories.clear();
         self.filter_categories.clear();
         self.search_state.update(cx, |state, cx| {
             let placeholder = match project_type {
@@ -278,6 +291,7 @@ impl ModrinthSearchPage {
             return;
         }
         self.filter_loaders = loaders;
+        InterfaceConfig::get_mut(cx).modrinth_filter_loaders = loaders.iter().collect();
         self.reload(cx);
     }
 
@@ -285,6 +299,7 @@ impl ModrinthSearchPage {
         if self.filter_categories == categories {
             return;
         }
+        InterfaceConfig::get_mut(cx).modrinth_filter_categories = categories.iter().map(|&category| category.to_owned()).collect();
         self.filter_categories = categories;
         self.reload(cx);
     }
@@ -294,6 +309,7 @@ impl ModrinthSearchPage {
             return;
         }
         self.sort_option = sort_option;
+        InterfaceConfig::get_mut(cx).modrinth_sort_option = sort_option;
         self.reload(cx);
     }
 
@@ -498,7 +514,14 @@ impl ModrinthSearchPage {
                     && !icon_url.is_empty()
                 {
                     gpui::img(SharedUri::from(icon_url))
-                        .with_fallback(|| Skeleton::new().rounded_lg().size_16().into_any_element())
+                        .with_fallback(|| {
+                            gpui::img(ImageSource::Resource(Resource::Embedded(
+                                "images/default_mod.png".into(),
+                            )))
+                            .rounded_lg()
+                            .size_16()
+                            .into_any_element()
+                        })
                 } else {
                     gpui::img(ImageSource::Resource(Resource::Embedded(
                         "images/default_mod.png".into(),
@@ -931,6 +954,7 @@ impl Render for ModrinthSearchPage {
                 let mut button = Button::new(id)
                     .small()
                     .compact()
+                    .h(CONTROL_MD)
                     .selected(selected)
                     .when(selected, |this| this.icon(PandoraIcon::Check))
                     .label(label)
@@ -953,13 +977,7 @@ impl Render for ModrinthSearchPage {
             None
         };
 
-        let categories = match filter_project_type {
-            ModrinthProjectType::Mod => FILTER_MOD_CATEGORIES,
-            ModrinthProjectType::Modpack => FILTER_MODPACK_CATEGORIES,
-            ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
-            ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
-            ModrinthProjectType::Other => &[],
-        };
+        let categories = categories_for(filter_project_type);
 
         let hover = cx.theme().secondary;
         let disclosure = |id: &'static str, label: &'static str, open: bool| {
@@ -976,16 +994,17 @@ impl Render for ModrinthSearchPage {
                 .child(label)
         };
 
-        let is_category_shown = self.show_categories.load(std::sync::atomic::Ordering::Relaxed);
-        let show_categories = self.show_categories.clone();
+        let is_category_shown = self.show_categories;
 
         let category = v_flex()
             .gap_1()
             .child(
                 disclosure("toggle-categories", t::instance::content::categories(), is_category_shown)
-                    .on_click(move |_, _, _| {
-                        show_categories.store(!is_category_shown, std::sync::atomic::Ordering::Relaxed);
-                    })
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.show_categories = !page.show_categories;
+                        InterfaceConfig::get_mut(cx).modrinth_show_categories = page.show_categories;
+                        cx.notify();
+                    }))
             )
             .when(is_category_shown, |this| this.child(ButtonGroup::new("category_group")
                 .layout(Axis::Vertical)
@@ -1007,16 +1026,17 @@ impl Render for ModrinthSearchPage {
                 }))))
             .into_any_element();
 
-        let is_sort_shown = self.show_sort_options.load(std::sync::atomic::Ordering::Relaxed);
-        let show_sort_options = self.show_sort_options.clone();
+        let is_sort_shown = self.show_sort_options;
 
         let sort = v_flex()
             .gap_1()
             .child(
                 disclosure("toggle-sort", t::instance::content::sort(), is_sort_shown)
-                    .on_click(move |_, _, _| {
-                        show_sort_options.store(!is_sort_shown, std::sync::atomic::Ordering::Relaxed);
-                    })
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.show_sort_options = !page.show_sort_options;
+                        InterfaceConfig::get_mut(cx).modrinth_show_sort_options = page.show_sort_options;
+                        cx.notify();
+                    }))
             )
             .when(is_sort_shown, |this| this.child(ButtonGroup::new("sort_group")
                 .layout(Axis::Vertical)
@@ -1134,6 +1154,16 @@ pub fn icon_for(str: &str) -> Option<&'static str> {
         "themed" => Some("icons/palette.svg"),
         "tweaks" => Some("icons/sliders-vertical.svg"),
         _ => None,
+    }
+}
+
+fn categories_for(project_type: ModrinthProjectType) -> &'static [&'static str] {
+    match project_type {
+        ModrinthProjectType::Mod => FILTER_MOD_CATEGORIES,
+        ModrinthProjectType::Modpack => FILTER_MODPACK_CATEGORIES,
+        ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
+        ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
+        ModrinthProjectType::Other => &[],
     }
 }
 

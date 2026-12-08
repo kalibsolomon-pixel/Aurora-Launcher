@@ -29,6 +29,8 @@ pub struct PlayerModelState {
     pub yaw: f64,
     pub pitch: f64,
     pub animation: f64,
+    decoded_skin: Option<(UniqueBytes, Arc<image::RgbaImage>)>,
+    decoded_cape: Option<(UniqueBytes, Arc<image::RgbaImage>)>,
     rendered: Option<RenderedPlayerModel>,
     render_task: Option<Task<()>>,
 }
@@ -42,6 +44,8 @@ impl PlayerModelState {
             yaw: DEFAULT_YAW,
             pitch: DEFAULT_PITCH,
             animation: DEFAULT_ANIMATION,
+            decoded_skin: None,
+            decoded_cape: None,
             rendered: None,
             render_task: None,
         });
@@ -151,8 +155,10 @@ impl Element for PlayerModel {
         let element_height = bounds.size.height.as_f32().round();
         let element_width = (element_height as f32 * crate::skin_renderer::ASPECT_RATIO as f32).round();
         let window_scale = window.scale_factor();
-        let image_height = (element_height * window_scale) as u32;
-        let image_width = (element_width * window_scale) as u32;
+        // Cap raster resolution at 512px tall (pixel art looks crisp while cutting CPU & RAM 4-10x on HiDPI).
+        let raw_height = (element_height * window_scale).round().max(1.0);
+        let image_height = (raw_height.min(512.0)) as u32;
+        let image_width = ((image_height as f64 * crate::skin_renderer::ASPECT_RATIO).round().max(1.0)) as u32;
         let zoom = InterfaceConfig::get(cx).player_model_zoom.clamp(50, 400) as f64 / 100.0;
         self.state.update(cx, |state, cx| {
             if state.render_task.is_none() && state.needs_rerender(image_width, image_height, zoom) {
@@ -163,22 +169,62 @@ impl Element for PlayerModel {
                 let animation = state.animation;
                 let variant = state.variant;
 
+                let cached_skin = state
+                    .decoded_skin
+                    .as_ref()
+                    .and_then(|(bytes, img)| (*bytes == skin).then(|| Arc::clone(img)));
+                let cached_cape = cape.as_ref().and_then(|cape_bytes| {
+                    state
+                        .decoded_cape
+                        .as_ref()
+                        .and_then(|(bytes, img)| (*bytes == *cape_bytes).then(|| Arc::clone(img)))
+                });
+
                 let (send, recv) = tokio::sync::oneshot::channel();
 
-                cx.background_executor().spawn(async move {
-                    send.send(crate::skin_renderer::render_skin_3d(&skin, cape.as_deref(), variant, image_width, image_height, yaw, pitch, animation, 0.0, zoom))
+                cx.background_executor().spawn({
+                    let skin = skin.clone();
+                    let cape = cape.clone();
+                    async move {
+                        let decoded_skin = cached_skin.or_else(|| crate::skin_renderer::decode_png_rgba(&skin).map(Arc::new));
+                        let decoded_cape = if cape.is_some() {
+                            cached_cape.or_else(|| cape.as_deref().and_then(crate::skin_renderer::decode_png_rgba).map(Arc::new))
+                        } else {
+                            None
+                        };
+                        let rendered = decoded_skin.as_ref().and_then(|skin_img| {
+                            crate::skin_renderer::render_skin_3d_decoded(
+                                skin_img,
+                                decoded_cape.as_deref(),
+                                variant,
+                                image_width,
+                                image_height,
+                                yaw,
+                                pitch,
+                                animation,
+                                0.0,
+                                zoom,
+                                true,
+                            )
+                        });
+                        let _ = send.send((rendered, decoded_skin, decoded_cape));
+                    }
                 }).detach();
 
-                let skin = state.skin.clone();
-                let cape = state.cape.clone();
                 state.render_task = Some(cx.spawn(async move |state, cx| {
-                    let Ok(Some(mut data)) = recv.await else {
+                    let Ok((Some(data), decoded_skin, decoded_cape)) = recv.await else {
+                        _ = state.update(cx, |state, _| {
+                            state.render_task = None;
+                        });
                         return;
                     };
 
                     _ = state.update(cx, |state, cx| {
-                        for pixel in data.chunks_exact_mut(4) {
-                            pixel.swap(0, 2);
+                        if let Some(decoded_skin) = decoded_skin {
+                            state.decoded_skin = Some((skin.clone(), decoded_skin));
+                        }
+                        if let (Some(cape_bytes), Some(decoded_cape)) = (&cape, decoded_cape) {
+                            state.decoded_cape = Some((cape_bytes.clone(), decoded_cape));
                         }
 
                         let render_image = Arc::new(RenderImage::new([image::Frame::new(data)]));

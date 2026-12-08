@@ -13,7 +13,8 @@ use schema::server_status::ServerStatus;
 use tokio::net::TcpStream;
 use ustr::Ustr;
 use std::io::{Cursor, Error, ErrorKind};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
 
 use crate::BackendState;
 
@@ -26,6 +27,8 @@ pub struct ServerListPinger {
     start: Instant,
     resolver: OnceCell<Option<Box<hickory_resolver::Resolver<TokioConnectionProvider>>>>,
     protocol_versions: Arc<RwLock<FxHashMap<Ustr, i32>>>,
+    ping_semaphore: Arc<Semaphore>,
+    pending_refresh: Arc<parking_lot::Mutex<FxHashSet<InstanceID>>>,
 }
 
 enum PingEntry {
@@ -55,6 +58,8 @@ impl ServerListPinger {
             start: Instant::now(),
             resolver: OnceCell::new(),
             protocol_versions: Default::default(),
+            ping_semaphore: Arc::new(Semaphore::new(8)),
+            pending_refresh: Default::default(),
         }
     }
 
@@ -110,11 +115,15 @@ impl ServerListPinger {
             }
             let mut instances = FxHashSet::default();
             instances.insert(instance);
+            if data.len() >= 512 {
+                data.retain(|_, entry| matches!(entry, PingEntry::Loading { .. }));
+            }
             data.insert(key.clone(), PingEntry::Loading { instances });
         }
 
         let backend = backend.clone();
         tokio::spawn(async move {
+            let _permit = backend.server_list_pinger.ping_semaphore.acquire().await;
             let (host, port) = if let Some((host, port)) = server.split_once(':') {
                 let Ok(port) = port.parse::<u16>() else {
                     backend.server_list_pinger.data.write().insert(key.clone(), PingEntry::Failed);
@@ -133,12 +142,30 @@ impl ServerListPinger {
             let entry = PingEntry::Loaded { status: Arc::new(status), ping };
             let old_status = backend.server_list_pinger.data.write().insert(key.clone(), entry);
 
+            // Coalesce bursty ping completions within 100ms per instance so N servers don't
+            // trigger N separate servers.dat disk reads & base64 icon re-decodes.
             if let Some(PingEntry::Loading { instances }) = old_status {
-                let mut instance_state = backend.instance_state.write();
-                for instance in instances {
-                    if let Some(instance) = instance_state.instances.get_mut(instance) {
-                        instance.mark_servers_dirty(&backend, true);
-                    }
+                let to_schedule: Vec<InstanceID> = {
+                    let mut pending = backend.server_list_pinger.pending_refresh.lock();
+                    instances.into_iter().filter(|id| pending.insert(*id)).collect()
+                };
+                if !to_schedule.is_empty() {
+                    let backend = backend.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        {
+                            let mut pending = backend.server_list_pinger.pending_refresh.lock();
+                            for id in &to_schedule {
+                                pending.remove(id);
+                            }
+                        }
+                        let mut instance_state = backend.instance_state.write();
+                        for id in to_schedule {
+                            if let Some(instance) = instance_state.instances.get_mut(id) {
+                                instance.mark_servers_dirty(&backend, true);
+                            }
+                        }
+                    });
                 }
             }
         });
@@ -156,9 +183,9 @@ impl ServerListPinger {
 
         let address = format!("{host}:{port}");
         let (response, stream) = tokio::time::timeout(TIMEOUT, async {
-            let mut stream = TcpStream::connect(address).await?;
-
+            let stream = TcpStream::connect(address).await?;
             stream.set_nodelay(true)?;
+            let mut stream = BufReader::with_capacity(4096, stream);
 
             let handshake = ServerboundPacket::Handshake {
                 pvn: protocol,
@@ -168,9 +195,12 @@ impl ServerListPinger {
             };
             let status_request = ServerboundPacket::StatusRequest;
 
-            handshake.write_to_stream(&mut stream).await?;
-            status_request.write_to_stream(&mut stream).await?;
-            stream.flush().await?;
+            // Combine handshake + status request into a single TCP write syscall.
+            let mut out = Cursor::new(Vec::with_capacity(64));
+            handshake.write_framed(&mut out).await?;
+            status_request.write_framed(&mut out).await?;
+            stream.get_mut().write_all(&out.into_inner()).await?;
+            stream.get_mut().flush().await?;
 
             let response = ClientboundPacket::read_from_stream(&mut stream).await?;
             std::io::Result::Ok((response, stream))
@@ -190,15 +220,17 @@ impl ServerListPinger {
         }
     }
 
-    async fn request_ping(&self, mut stream: TcpStream) -> std::io::Result<Duration> {
+    async fn request_ping(&self, mut stream: BufReader<TcpStream>) -> std::io::Result<Duration> {
         let ping_start = Instant::now();
         let time = ping_start.checked_duration_since(self.start).map(|d| d.as_millis()).unwrap_or(0);
         let ping_request = ServerboundPacket::PingRequest {
             id: time as i64
         };
 
-        ping_request.write_to_stream(&mut stream).await?;
-        stream.flush().await?;
+        let mut out = Cursor::new(Vec::with_capacity(16));
+        ping_request.write_framed(&mut out).await?;
+        stream.get_mut().write_all(&out.into_inner()).await?;
+        stream.get_mut().flush().await?;
 
         let response = ClientboundPacket::read_from_stream(&mut stream).await?;
 
@@ -344,11 +376,10 @@ enum ClientboundPacket {
 }
 
 impl ServerboundPacket {
-    pub async fn write_to_stream(&self, stream: &mut TcpStream) -> std::io::Result<()> {
+    async fn write_framed(&self, out: &mut Cursor<Vec<u8>>) -> std::io::Result<()> {
         let inner = self.write_packet().await?;
-        stream.write_varint(inner.len() as i32).await?;
-        stream.write_all(&inner).await?;
-
+        out.write_varint(inner.len() as i32).await?;
+        out.write_all(&inner).await?;
         Ok(())
     }
 
@@ -377,7 +408,7 @@ impl ServerboundPacket {
 }
 
 impl ClientboundPacket {
-    async fn read_from_stream(stream: &mut TcpStream) -> std::io::Result<ClientboundPacket> {
+    async fn read_from_stream<R: AsyncReadExt + AsyncWriteExt + Unpin>(stream: &mut R) -> std::io::Result<ClientboundPacket> {
         let length = stream.read_varint().await?;
 
         if length <= 0 {

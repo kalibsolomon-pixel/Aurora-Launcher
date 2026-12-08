@@ -60,12 +60,55 @@ fn plain_entries(path: &Path) -> impl Iterator<Item = (walkdir::DirEntry, fs::Me
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()
-        .filter_entry(|entry| fs::symlink_metadata(entry.path()).is_ok_and(|meta| !is_reparse_or_symlink(&meta)))
+        .filter_entry(|entry| entry.metadata().is_ok_and(|meta| !is_reparse_or_symlink(&meta)))
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            let meta = entry.metadata().ok()?;
             (!is_reparse_or_symlink(&meta)).then_some((entry, meta))
         })
+}
+
+/// Computes an instance's total size and all breakdown buckets in a single filesystem walk.
+fn instance_storage_breakdown(launcher_root: &Path, root: &Path) -> (u64, u64, u64, u64, u64) {
+    if !managed_directory(launcher_root, root) {
+        return (0, 0, 0, 0, 0);
+    }
+    let mut total_bytes = 0u64;
+    let mut mods_bytes = 0u64;
+    let mut saves_bytes = 0u64;
+    let mut backups_bytes = 0u64;
+    let mut logs_bytes = 0u64;
+
+    for (entry, meta) in plain_entries(root) {
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total_bytes = total_bytes.saturating_add(len);
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        let mut comps = rel.components();
+        match comps.next() {
+            Some(Component::Normal(first)) if first == ".minecraft" => {
+                if let Some(Component::Normal(second)) = comps.next() {
+                    if second == "mods" {
+                        mods_bytes = mods_bytes.saturating_add(len);
+                    } else if second == "saves" {
+                        saves_bytes = saves_bytes.saturating_add(len);
+                    } else if second == "logs" || second == "crash-reports" {
+                        logs_bytes = logs_bytes.saturating_add(len);
+                    }
+                }
+            },
+            Some(Component::Normal(first)) if first == ".world-backups" || first == ".aurora-rollback" => {
+                backups_bytes = backups_bytes.saturating_add(len);
+            },
+            _ => {},
+        }
+    }
+
+    (total_bytes, mods_bytes, saves_bytes, backups_bytes, logs_bytes)
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -229,13 +272,9 @@ impl BackendState {
         };
         let mut instances = Vec::with_capacity(instance_snapshots.len());
         let mut instances_bytes = 0u64;
-        for (name, root, dot_mc) in instance_snapshots {
-            let total_bytes = size_of(&root);
-            let mods_bytes = size_of(&dot_mc.join("mods"));
-            let saves_bytes = size_of(&dot_mc.join("saves"));
-            let backups_bytes =
-                size_of(&root.join(".world-backups")).saturating_add(size_of(&root.join(".aurora-rollback")));
-            let logs_bytes = size_of(&dot_mc.join("logs")).saturating_add(size_of(&dot_mc.join("crash-reports")));
+        for (name, root, _dot_mc) in instance_snapshots {
+            let (total_bytes, mods_bytes, saves_bytes, backups_bytes, logs_bytes) =
+                instance_storage_breakdown(launcher_root, &root);
             instances_bytes = instances_bytes.saturating_add(total_bytes);
             instances.push(InstanceStorageEntry {
                 name,

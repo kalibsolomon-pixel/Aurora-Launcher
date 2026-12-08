@@ -1,5 +1,5 @@
 use std::{
-    ffi::OsStr, hash::Hash, io::{BufRead, Cursor, Read, Write}, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}
+    ffi::OsStr, hash::Hash, io::{BufRead, Cursor, Read}, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}
 };
 
 use bridge::{instance::{ContentSummary, ContentType, ContentUpdateStatus, ModpackFile, ModpackFilePath, ModpackFileSource, UNKNOWN_CONTENT_SUMMARY}, safe_path::SafePath};
@@ -127,11 +127,14 @@ pub struct ModMetadataManager {
     artwork_dir: PathBuf,
     cached_curseforge_info_dat: PathBuf,
     by_hash: RwLock<FxHashMap<[u8; 20], Arc<ContentSummary>>>,
+    path_hash_cache: RwLock<FxHashMap<PathBuf, (u64, u64, u32, [u8; 20])>>,
     content_sources: RwLock<ContentSources>,
+    content_sources_dirty: AtomicBool,
     parents_by_missing_child: RwLock<FxHashMap<[u8; 20], FxHashSet<[u8; 20]>>>,
     cached_curseforge_info: RwLock<FxHashMap<u32, CachedCurseforgeFileInfo>>,
     parents_by_missing_curseforge_id: RwLock<FxHashMap<u32, FxHashSet<[u8; 20]>>>,
     curseforge_info_dirty: AtomicBool,
+    writing_changes: AtomicBool,
     pub updates: RwLock<FxHashMap<ContentUpdateKey, ContentUpdateAction>>,
 }
 
@@ -160,7 +163,7 @@ impl ModMetadataManager {
         };
 
         let mut cached_curseforge_info = FxHashMap::default();
-        if let Ok(data) = std::fs::read(&cached_curseforge_info_dat) {
+        if schema::curseforge::curseforge_enabled() && let Ok(data) = std::fs::read(&cached_curseforge_info_dat) {
             let mut cursor = Cursor::new(data);
             let mut buffer = [0_u8; 35];
             loop {
@@ -208,17 +211,43 @@ impl ModMetadataManager {
             artwork_dir,
             cached_curseforge_info_dat,
             by_hash: Default::default(),
+            path_hash_cache: Default::default(),
             content_sources: RwLock::new(content_sources),
+            content_sources_dirty: AtomicBool::new(false),
             parents_by_missing_child: Default::default(),
             cached_curseforge_info: RwLock::new(cached_curseforge_info),
             parents_by_missing_curseforge_id: Default::default(),
             curseforge_info_dirty: AtomicBool::new(false),
+            writing_changes: AtomicBool::new(false),
             updates: Default::default(),
         }
     }
 
     pub fn read_content_sources(&self) -> RwLockReadGuard<'_, ContentSources> {
         self.content_sources.read()
+    }
+
+    /// Flushes dirty content-source / CurseForge metadata on a blocking worker without stalling the async runtime.
+    pub fn write_changes_background(self: &Arc<Self>) {
+        if !self.curseforge_info_dirty.load(Ordering::Acquire)
+            && !self.content_sources_dirty.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if self
+            .writing_changes
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let this = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let _guard = scopeguard::guard((), |_| {
+                this.writing_changes.store(false, Ordering::Release);
+            });
+            this.write_changes();
+        });
     }
 
     pub fn write_changes(&self) {
@@ -245,16 +274,27 @@ impl ModMetadataManager {
                 data[checksum_start..checksum_start+4].copy_from_slice(&u32::to_le_bytes(checksum));
                 data[checksum_start+4..checksum_start+8].copy_from_slice(&u32::to_le_bytes(data_len as u32));
             }
-            _ = crate::fs::write_safe(&self.cached_curseforge_info_dat, &data);
+            _ = crate::fs::write_atomic(&self.cached_curseforge_info_dat, &data);
         }
-        self.content_sources.write().write_dirty_to_folder(&self.sources_dir);
+        if self.content_sources_dirty.swap(false, Ordering::AcqRel) {
+            let snapshots = self.content_sources.write().take_dirty_snapshots();
+            if !snapshots.is_empty() {
+                _ = std::fs::create_dir_all(&self.sources_dir);
+                for (first_byte, data) in snapshots {
+                    let path = self.sources_dir.join(hex::encode(&[first_byte]));
+                    _ = crate::fs::write_atomic(&path, &data);
+                }
+            }
+        }
     }
 
     pub fn set_content_source(&self, hash: [u8; 20], source: ContentSource) {
         if source == ContentSource::Manual {
             return;
         }
-        self.content_sources.write().set(&hash, source);
+        if self.content_sources.write().set(&hash, source) {
+            self.content_sources_dirty.store(true, Ordering::Release);
+        }
     }
 
     pub fn set_cached_curseforge_info(&self, file_id: u32, info: CachedCurseforgeFileInfo) {
@@ -275,13 +315,68 @@ impl ModMetadataManager {
             return UNKNOWN_CONTENT_SUMMARY.clone();
         };
         let metadata = file.metadata().ok();
-        self.get_file(&mut file, metadata, path.extension())
+        let stat_key = metadata.as_ref().and_then(|meta| {
+            let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some((meta.len(), modified.as_secs(), modified.subsec_nanos()))
+        });
+
+        if let Some((len, secs, nanos)) = stat_key
+            && let Some(&(c_len, c_secs, c_nanos, hash)) = self.path_hash_cache.read().get(path)
+            && c_len == len
+            && c_secs == secs
+            && c_nanos == nanos
+        {
+            if let Some(summary) = self.by_hash.read().get(&hash) {
+                return summary.clone();
+            }
+            let summary = self.with_artwork(hash, self.load_mod_summary(hash, Some(len), &file, path.extension(), true));
+            self.put(hash, summary.clone());
+            return summary;
+        }
+
+        let summary = self.get_file(&mut file, metadata, path.extension());
+        if let Some((len, secs, nanos)) = stat_key
+            && summary.hash != [0; 20]
+        {
+            let mut cache = self.path_hash_cache.write();
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(path.to_path_buf(), (len, secs, nanos, summary.hash));
+        }
+        summary
+    }
+
+    /// Loads or retrieves cached metadata for `path` when its SHA-1 `known_hash` is already verified,
+    /// avoiding a redundant full-file read and re-hash.
+    pub fn get_path_with_hash(self: &Arc<Self>, path: &Path, known_hash: [u8; 20]) -> Arc<ContentSummary> {
+        if let Some(summary) = self.by_hash.read().get(&known_hash) {
+            return summary.clone();
+        }
+        let Ok(file) = std::fs::File::open(path) else {
+            return UNKNOWN_CONTENT_SUMMARY.clone();
+        };
+        let metadata = file.metadata().ok();
+        let filesize = metadata.as_ref().map(std::fs::Metadata::len);
+        let summary = self.with_artwork(known_hash, self.load_mod_summary(known_hash, filesize, &file, path.extension(), true));
+        self.put(known_hash, summary.clone());
+        if let Some(meta) = metadata
+            && let Ok(modified) = meta.modified()
+            && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            let mut cache = self.path_hash_cache.write();
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(path.to_path_buf(), (meta.len(), dur.as_secs(), dur.subsec_nanos(), known_hash));
+        }
+        summary
     }
 
     pub fn get_file(self: &Arc<Self>, file: &mut std::fs::File, metadata: Option<std::fs::Metadata>, extension: Option<&OsStr>) -> Arc<ContentSummary> {
-        let mut hasher = Sha1::new();
-        let _ = std::io::copy(file, &mut hasher).ok().unwrap();
-        let actual_hash: [u8; 20] = hasher.finalize().into();
+        let Ok(actual_hash) = crate::fs::hash_reader_sha1(file) else {
+            return UNKNOWN_CONTENT_SUMMARY.clone();
+        };
 
         if let Some(summary) = self.by_hash.read().get(&actual_hash) {
             return summary.clone();
@@ -302,10 +397,11 @@ impl ModMetadataManager {
     }
 
     pub fn get_bytes(self: &Arc<Self>, bytes: &[u8], extension: Option<&OsStr>) -> Arc<ContentSummary> {
-        let mut hasher = Sha1::new();
-        hasher.write_all(bytes).ok().unwrap();
-        let actual_hash: [u8; 20] = hasher.finalize().into();
+        let actual_hash: [u8; 20] = Sha1::digest(bytes).into();
+        self.get_bytes_with_hash(bytes, actual_hash, extension)
+    }
 
+    pub fn get_bytes_with_hash(self: &Arc<Self>, bytes: &[u8], actual_hash: [u8; 20], extension: Option<&OsStr>) -> Arc<ContentSummary> {
         if let Some(summary) = self.by_hash.read().get(&actual_hash) {
             return summary.clone();
         }
@@ -629,6 +725,7 @@ impl ModMetadataManager {
             });
         }
 
+        crate::ensure_rayon_pool();
         let summaries = modrinth_index_json.files.par_iter().flat_map(|download| {
             if let Some(env) = download.env {
                 if env.client == ModrinthSideRequirement::Unsupported {
@@ -794,6 +891,7 @@ impl ModMetadataManager {
             }
         }
 
+        crate::ensure_rayon_pool();
         let summaries = known_files.par_iter().flat_map(|(curseforge_file, cached_info)| {
             let Some(mut filename) = SafePath::new(&cached_info.filename) else {
                 log::warn!("Skipping file because of invalid filename: {}", cached_info.filename);
@@ -1010,7 +1108,7 @@ pub(crate) fn load_icon_bytes(icon_bytes: &[u8]) -> Option<UniqueBytes> {
     let height = image.height();
     if width != 64 || height != 64 {
         let filter = if width > 64 || height > 64 {
-            FilterType::Lanczos3
+            FilterType::Triangle
         } else {
             FilterType::Nearest
         };
@@ -1024,7 +1122,7 @@ pub(crate) fn load_icon_bytes(icon_bytes: &[u8]) -> Option<UniqueBytes> {
 
     let mut modified_bytes = Vec::new();
     let mut cursor = Cursor::new(&mut modified_bytes);
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut cursor, image::codecs::png::CompressionType::Best, Default::default());
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut cursor, image::codecs::png::CompressionType::Fast, Default::default());
     if image.write_with_encoder(encoder).is_err() {
         return None;
     }
@@ -1136,10 +1234,10 @@ impl ContentSources {
         Some(values[index].1.clone())
     }
 
-    pub fn set(&mut self, hash: &[u8; 20], value: ContentSource) {
+    pub fn set(&mut self, hash: &[u8; 20], value: ContentSource) -> bool {
         // Don't replace actual source with manual source
         if value == ContentSource::Manual {
-            return;
+            return false;
         }
 
         let first_byte = hash[0];
@@ -1156,13 +1254,35 @@ impl ContentSources {
                 if !skip {
                     values[existing].1 = value;
                     self.dirty[(first_byte >> 5) as usize] |= 1 << (first_byte & 0b11111);
+                    return true;
                 }
+                false
             },
             Err(new) => {
                 values.insert(new, (hash[1..].try_into().unwrap(), value));
                 self.dirty[(first_byte >> 5) as usize] |= 1 << (first_byte & 0b11111);
+                true
             },
         }
+    }
+
+    pub fn take_dirty_snapshots(&mut self) -> Vec<(u8, Vec<u8>)> {
+        let dirty = std::mem::take(&mut self.dirty);
+        let mut snapshots = Vec::new();
+        for (int_index, mut int) in dirty.into_iter().enumerate() {
+            while int != 0 {
+                let index = int.trailing_zeros();
+                debug_assert!(index as usize + int_index as usize * 32 <= u8::MAX as usize);
+                let first_byte = index as u8 + int_index as u8 * 32;
+                let mut data = Vec::new();
+                for (key, source) in &self.by_first_byte[first_byte as usize] {
+                    Self::write(&mut data, key, source);
+                }
+                snapshots.push((first_byte, data));
+                int &= !(1 << index);
+            }
+        }
+        snapshots
     }
 
     pub fn write_all_to_file(&self, dir: &Path) {
@@ -1289,6 +1409,8 @@ impl ContentSources {
 
             let mut key_buf = [0_u8; 19];
             let mut type_and_size_buf = [0_u8; 2];
+            let mut project_buf = Vec::new();
+            let mut sorted = true;
             loop {
                 if cursor.read_exact(&mut key_buf).is_err() {
                     break;
@@ -1307,7 +1429,7 @@ impl ContentSources {
                         ContentSource::ModrinthUnknown
                     },
                     2 => {
-                        let mut project_buf = vec![0_u8; type_and_size_buf[1] as usize];
+                        project_buf.resize(type_and_size_buf[1] as usize, 0);
 
                         if cursor.read_exact(&mut project_buf).is_err() {
                             break;
@@ -1335,14 +1457,16 @@ impl ContentSources {
                     }
                 };
 
-                match values.binary_search_by_key(&key_buf, |v| v.0) {
-                    Ok(existing) => {
-                        values[existing] = (key_buf, source);
-                    },
-                    Err(new) => {
-                        values.insert(new, (key_buf, source));
-                    },
+                if let Some((last_key, _)) = values.last() {
+                    if *last_key >= key_buf {
+                        sorted = false;
+                    }
                 }
+                values.push((key_buf, source));
+            }
+            if !sorted {
+                values.sort_by_key(|(k, _)| *k);
+                values.dedup_by(|a, b| a.0 == b.0);
             }
         }
 
