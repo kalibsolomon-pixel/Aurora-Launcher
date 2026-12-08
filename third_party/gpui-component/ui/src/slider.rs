@@ -222,10 +222,10 @@ impl RenderOnce for Slider {
                     this.absolute()
                         .when(axis.is_horizontal(), |this| {
                             if is_gradient {
-                                // Gradient tracks are h_3() (12px) with a 1px border (10px inner box);
-                                // a 18px-tall vertical rectangle at top(-4px) extends 3px symmetrically
-                                // above and below the outer track edges.
-                                this.top(px(-4.)).left(position).ml(-px(4.)).w(px(8.)).h(px(18.))
+                                // Gradient tracks are borderless 12px containers (border lives on the inner fill),
+                                // so a 20px vertical rectangle at top(-4px) extends 4px equally past top and bottom
+                                // (5px/5px at 125%, 6px/6px at 150%, 8px/8px at 200%).
+                                this.top(px(-4.)).left(position).ml(-px(4.)).w(px(8.)).h(px(20.))
                             } else {
                                 this.top(px(-5.)).left(position).ml(-px(8.)).size_4()
                             }
@@ -313,7 +313,7 @@ impl RenderOnce for Slider {
                         SliderIndicator::new(&self.state)
                             .relative()
                             .when(axis.is_horizontal(), |this| {
-                                this.w_full().when_else(self.track.is_some(), |this| this.h_3(), |this| this.h_1p5())
+                                this.w_full().when_else(self.track.is_some(), |this| this.h(px(12.)), |this| this.h_1p5())
                             })
                             .when(axis.is_vertical(), |this| this.h_full().w_1p5())
                             .when(self.track.is_none(), |this| {
@@ -321,17 +321,20 @@ impl RenderOnce for Slider {
                             })
                             .corner_radii(radius)
                             .when_some(self.track.clone(), |this, segments| {
-                                this.border_1()
-                                    .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.16))
-                                    .child(
-                                        h_flex().absolute().size_full().children(segments.into_iter().map(|(from, to)| {
+                                this.child(
+                                    h_flex()
+                                        .absolute()
+                                        .size_full()
+                                        .border_1()
+                                        .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.16))
+                                        .children(segments.into_iter().map(|(from, to)| {
                                             div().flex_1().h_full().bg(linear_gradient(
                                                 90.,
                                                 linear_color_stop(from, 0.),
                                                 linear_color_stop(to, 1.),
                                             ))
                                         })),
-                                    )
+                                )
                             })
                             .when(self.track.is_none(), |this| this.child(
                                 div()
