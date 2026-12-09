@@ -228,16 +228,32 @@ impl Render for StorageManagerView {
                         .w_full()
                         .label(t::aurora::storage_clean_temp())
                         .disabled(busy || overview.temp_bytes == 0)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prune(
-                                StoragePruneOptions {
-                                    prune_temp: true,
-                                    ..Default::default()
-                                },
-                                window,
-                                cx,
-                            );
-                        }))
+                        .on_click({
+                            let entity = cx.entity().downgrade();
+                            let size = format_size(overview.temp_bytes);
+                            move |_, window, cx| {
+                                let entity = entity.clone();
+                                crate::modals::add_aurora::confirm_action(
+                                    t::aurora::storage_clean_temp_confirm_title(),
+                                    t::aurora::storage_clean_temp_confirm_body(&size),
+                                    t::aurora::storage_clean_temp(),
+                                    move |window, cx| {
+                                        let _ = entity.update(cx, |this, cx| {
+                                            this.prune(
+                                                StoragePruneOptions {
+                                                    prune_temp: true,
+                                                    ..Default::default()
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })
                         .into_any_element(),
                 ),
                 muted,
@@ -320,16 +336,34 @@ impl Render for StorageManagerView {
                                 .danger()
                                 .label(t::aurora::storage_remove_runtime())
                                 .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.prune(
-                                        StoragePruneOptions {
-                                            remove_runtimes: vec![rt_name.clone()],
-                                            ..Default::default()
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                })),
+                                .on_click({
+                                    let entity = cx.entity().downgrade();
+                                    let rt_size = format_size(rt.size_bytes);
+                                    move |_, window, cx| {
+                                        let entity = entity.clone();
+                                        let rt_name = rt_name.clone();
+                                        crate::modals::add_aurora::confirm_action(
+                                            t::aurora::storage_remove_runtime_confirm_title(),
+                                            t::aurora::storage_remove_runtime_confirm_body(&rt_name, &rt_size),
+                                            t::aurora::storage_remove_runtime(),
+                                            move |window, cx| {
+                                                let rt_name = rt_name.clone();
+                                                let _ = entity.update(cx, |this, cx| {
+                                                    this.prune(
+                                                        StoragePruneOptions {
+                                                            remove_runtimes: vec![rt_name],
+                                                            ..Default::default()
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
                         ),
                 );
             }

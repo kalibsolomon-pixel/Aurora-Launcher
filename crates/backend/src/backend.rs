@@ -1033,13 +1033,46 @@ impl BackendState {
     }
 
     pub async fn prelaunch(self: &Arc<Self>, id: InstanceID, modal_action: &ModalAction) {
-        self.apply_syncing_to_instance(id);
+        self.apply_syncing_to_instance_async(id).await;
         self.prelaunch_setup_mods(id, modal_action).await
     }
 
-    pub fn apply_syncing_to_instance(&self, id: InstanceID) {
+    pub async fn apply_syncing_to_instance_async(self: &Arc<Self>, id: InstanceID) {
         let groups = self.config.lock().get().sync_groups.clone();
-        crate::syncing::apply_to_instance(&groups, &self.directories, id, &mut self.instance_state.write());
+        let work = crate::syncing::plan_apply_to_instance(
+            &groups,
+            &self.directories,
+            id,
+            &mut self.instance_state.write(),
+        );
+        if let Some(work) = work {
+            let directories = Arc::clone(&self.directories);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            crate::syncing::enqueue_sync_task(move || {
+                crate::syncing::run_apply_to_instance(work, &directories);
+                _ = tx.send(());
+            });
+            let _ = rx.await;
+        }
+    }
+
+    pub fn spawn_apply_syncing_to_instances(self: &Arc<Self>, ids: Vec<InstanceID>) {
+        let groups = self.config.lock().get().sync_groups.clone();
+        let works: Vec<_> = {
+            let mut instances = self.instance_state.write();
+            ids.into_iter()
+                .filter_map(|id| crate::syncing::plan_apply_to_instance(&groups, &self.directories, id, &mut instances))
+                .collect()
+        };
+        if works.is_empty() {
+            return;
+        }
+        let directories = Arc::clone(&self.directories);
+        crate::syncing::enqueue_sync_task(move || {
+            for work in works {
+                crate::syncing::run_apply_to_instance(work, &directories);
+            }
+        });
     }
 
     pub fn restore_mods_folder_if_stopped(&self, instance: &mut Instance) {

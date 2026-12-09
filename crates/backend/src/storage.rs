@@ -396,9 +396,18 @@ impl BackendState {
             let roots: Vec<_> =
                 self.instance_state.read().instances.iter().map(|inst| inst.root_path.clone()).collect();
             for root in roots {
-                for sha in rollback::referenced_sha256s(&root) {
-                    keep.insert(sha);
+                if let Err(err) = std::fs::symlink_metadata(&root) {
+                    return Err(Arc::<str>::from(format!(
+                        "Could not access instance folder {} before pruning the Aurora JAR cache: {err}",
+                        root.display()
+                    )));
                 }
+                let shas = rollback::try_referenced_sha256s(&root).map_err(|err| {
+                    Arc::<str>::from(format!(
+                        "Could not read rollback history before pruning the Aurora JAR cache: {err}"
+                    ))
+                })?;
+                keep.extend(shas);
             }
             let cache_path = launcher_root.join("aurora").join("jars");
             if managed_directory(launcher_root, &cache_path) {

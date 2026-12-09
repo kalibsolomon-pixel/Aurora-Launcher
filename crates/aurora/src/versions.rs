@@ -93,7 +93,9 @@ pub fn satisfies(version: &str, requirement: &str) -> Result<bool, &'static str>
     let mut any = false;
     for alternative in requirement.split(" or ") {
         let mut all = true;
+        let mut has_term = false;
         for term in alternative.split(' ').filter(|v| !v.is_empty()) {
+            has_term = true;
             if term == "*" {
                 continue;
             }
@@ -150,6 +152,9 @@ pub fn satisfies(version: &str, requirement: &str) -> Result<bool, &'static str>
             };
             all &= matches;
         }
+        if !has_term {
+            return Err("empty version predicate");
+        }
         any |= all;
     }
     Ok(any)
@@ -185,5 +190,10 @@ mod tests {
         }
         assert!(satisfies("1.2", ">=1.x").is_err());
         assert!(satisfies("build", ">other").is_err());
+        assert!(satisfies("1.2", "").is_err());
+        assert!(satisfies("1.2", "   ").is_err());
+        assert!(satisfies("1.2", " or >=1.0").is_err());
+        assert!(satisfies("1.2", ">=1.0 or ").is_err());
+        assert_eq!(satisfies("1.2", "*"), Ok(true));
     }
 }

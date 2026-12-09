@@ -51,18 +51,23 @@ pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> toki
     if let Some(stderr) = stderr {
         let sender = sender.clone();
         std::thread::spawn(move || {
-            let mut raw_text = String::new();
+            let mut raw_bytes = Vec::new();
             let mut reader = BufReader::new(stderr);
 
             loop {
-                match reader.read_line(&mut raw_text) {
-                    Err(e) => panic!("Error while reading stderr: {:?}", e),
+                raw_bytes.clear();
+                match reader.read_until(b'\n', &mut raw_bytes) {
+                    Err(e) => {
+                        log::warn!("Error while reading stderr: {e:?}");
+                        break;
+                    },
                     Ok(0) => {
                         return; // EOF
                     },
                     Ok(_) => {
-                        let replaced = replace(&*raw_text);
-                        let replaced = replaced.trim_end();
+                        let raw_text = String::from_utf8_lossy(&raw_bytes);
+                        let replaced = replace(&raw_text);
+                        let replaced = replaced.trim_end_matches(['\r', '\n']);
 
                         #[cfg(debug_assertions)]
                         if replaced.contains('\n') {
@@ -75,12 +80,13 @@ pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> toki
                             text: Arc::new([replaced.into()]),
                         });
                         if res.is_err() {
-                            return; // Window closed
+                            break; // Window closed; keep draining pipe below so the game cannot deadlock.
                         }
-                        raw_text.clear();
                     },
                 }
             }
+
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
     }
 
@@ -98,9 +104,9 @@ pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> toki
 
         #[cfg(debug_assertions)]
         let result = {
-            let panic_result = std::panic::catch_unwind(move || {
+            let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 log_reader.handle_output(&mut log_input)
-            });
+            }));
             match panic_result {
                 Ok(result) => result,
                 Err(panic_error) => {
@@ -119,6 +125,8 @@ pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> toki
                         level: GameOutputLogLevel::Fatal,
                         text: panic_message.lines().map(Arc::from).collect::<Arc<[_]>>(),
                     });
+                    // Keep draining stdout so the child process cannot block on a full pipe buffer.
+                    let _ = std::io::copy(&mut log_input.reader, &mut std::io::sink());
                     return;
                 },
             }
@@ -126,11 +134,9 @@ pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> toki
         #[cfg(not(debug_assertions))]
         let result = log_reader.handle_output(&mut log_input);
 
-        if let Err(HandleOutputError::ReceiverClosed) = result {
-            return;
-        }
-
-        if let Err(error) = result {
+        if let Err(error) = result
+            && !matches!(error, HandleOutputError::ReceiverClosed)
+        {
             let error_message = format!("(Aurora) There was an error while reading the log: {error}");
 
             _ = sender.send(GameOutputMsg {
@@ -139,6 +145,10 @@ pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> toki
                 text: error_message.lines().map(Arc::from).collect::<Arc<[_]>>(),
             });
         }
+
+        // Always drain remaining stdout until EOF so closing the output view or hitting a parse
+        // error never stalls the running Minecraft process on a full pipe buffer.
+        let _ = std::io::copy(&mut log_input.reader, &mut std::io::sink());
     });
 
     receiver

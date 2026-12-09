@@ -34,7 +34,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: build-${{ matrix.platform.os_name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install needed packages on Linux
         run: sudo apt-get update --yes && sudo apt-get install --yes libssl-dev libdbus-1-dev libx11-xcb1 libxkbcommon-x11-dev pkg-config libseccomp-dev libfontconfig-dev libudev-dev
@@ -45,3 +46,40 @@ jobs:
 
       - name: Run build command
         run: cargo build --release --frozen --target ${{ matrix.platform.target }}
+
+  test:
+    strategy:
+      fail-fast: true
+      matrix:
+        platform:
+          - os_name: Linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os_name: Windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    runs-on: ${{ matrix.platform.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.platform.os_name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install needed packages on Linux
+        run: sudo apt-get update --yes && sudo apt-get install --yes libssl-dev libdbus-1-dev libx11-xcb1 libxkbcommon-x11-dev pkg-config libseccomp-dev libfontconfig-dev libudev-dev
+        if: contains(matrix.platform.os, 'ubuntu')
+
+      - name: Install mold linker
+        uses: rui314/setup-mold@v1
+
+      - name: Run workspace tests
+        run: cargo test --workspace --frozen --target ${{ matrix.platform.target }}

@@ -348,74 +348,105 @@ impl BackendState {
                 }
             },
             MessageToBackend::SetInstanceDisableFileSyncing { id, disable_file_syncing } => {
+                let mut should_apply = false;
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.disable_file_syncing = disable_file_syncing;
                     });
+                    should_apply = instance.processes.is_empty() && instance.closing_processes.is_empty();
                 }
-                self.apply_syncing_to_instance(id);
+                if should_apply {
+                    self.spawn_apply_syncing_to_instances(vec![id]);
+                }
             },
             MessageToBackend::SetInstanceSandboxing { id, sandbox } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.sandbox = sandbox;
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceMemory { id, memory } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.memory = Some(memory);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstancePerformanceMode { id, mode } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.performance_mode = mode;
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceWindow { id, window } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.window = (!window.is_default()).then_some(window);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceWrapperCommand { id, wrapper_command } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.wrapper_command = Some(wrapper_command);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceJvmFlags { id, jvm_flags } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.jvm_flags = Some(jvm_flags);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceJvmBinary { id, jvm_binary } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.jvm_binary = Some(jvm_binary);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceLinuxWrapper { id, linux_wrapper } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.linux_wrapper = Some(linux_wrapper);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceSystemLibraries { id, system_libraries } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.configuration.modify(|configuration| {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.modify_reported(|configuration| {
                         configuration.system_libraries = Some(system_libraries);
-                    });
+                    })
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
                 }
             },
             MessageToBackend::SetInstanceIcon { id, icon } => {
@@ -1227,7 +1258,7 @@ impl BackendState {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.eq_ignore_ascii_case("log"));
 
-                let file = match std::fs::File::open(path) {
+                let file = match std::fs::File::open(&path) {
                     Ok(file) => file,
                     Err(e) => {
                         let error = format!("Unable to read file: {e}");
@@ -1247,26 +1278,37 @@ impl BackendState {
                     return;
                 };
                 if buffer.len() >= 2 && buffer[0] == 0x1F && buffer[1] == 0x8B {
-                    let gz_decoder = flate2::bufread::GzDecoder::new(reader);
+                    const MAX_VIEWER_GZIP_BYTES: u64 = 32 * 1024 * 1024;
+                    const MAX_LINE_BYTES: usize = 64 * 1024;
+                    let gz_decoder = flate2::bufread::GzDecoder::new(reader).take(MAX_VIEWER_GZIP_BYTES + 1);
                     let mut buf_reader = std::io::BufReader::with_capacity(64 * 1024, gz_decoder);
                     tokio::task::spawn_blocking(move || {
-                        let mut line = String::new();
+                        let mut raw_line = Vec::new();
                         let mut factory = ArcStrFactory::default();
                         let mut pending_lines = 0usize;
+                        let mut total_read = 0u64;
                         loop {
-                            match buf_reader.read_line(&mut line) {
+                            raw_line.clear();
+                            match read_bounded_line(&mut buf_reader, &mut raw_line, MAX_LINE_BYTES) {
                                 Ok(0) => {
                                     if pending_lines > 0 {
                                         frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
                                     }
                                     return;
                                 },
-                                Ok(_) => {
-                                    let replaced = log_reader::replace(line.trim_ascii_end());
+                                Ok(read) => {
+                                    total_read = total_read.saturating_add(read as u64);
+                                    if total_read > MAX_VIEWER_GZIP_BYTES {
+                                        let notice = "... log viewer truncated after 32 MiB of decompressed data ...";
+                                        let _ = send.blocking_send(factory.create(notice));
+                                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                        return;
+                                    }
+                                    let text = String::from_utf8_lossy(&raw_line);
+                                    let replaced = log_reader::replace(text.trim_ascii_end());
                                     if send.blocking_send(factory.create(&replaced)).is_err() {
                                         return;
                                     }
-                                    line.clear();
                                     pending_lines += 1;
                                     if pending_lines >= 64 {
                                         pending_lines = 0;
@@ -1292,6 +1334,8 @@ impl BackendState {
 
                 let initial_data: Vec<u8> = buffer.into();
                 let file = reader.into_inner();
+                let mut file_identity = file.metadata().ok().map(file_rotation_identity);
+                let mut bytes_read = initial_data.len() as u64;
                 let mut reader = tokio::io::BufReader::with_capacity(64 * 1024, tokio::fs::File::from_std(file));
 
                 tokio::task::spawn(async move {
@@ -1323,6 +1367,7 @@ impl BackendState {
                         line.truncate(remaining_len);
                     };
 
+                    let mut eof_polls = 0u8;
                     loop {
                         tokio::select! {
                             _ = send.closed() => {
@@ -1345,10 +1390,36 @@ impl BackendState {
                                         pending_lines = 0;
                                         frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
                                     }
+                                    eof_polls = eof_polls.wrapping_add(1);
+                                    if eof_polls % 4 == 0
+                                        && let Ok(meta) = tokio::fs::metadata(&path).await
+                                    {
+                                        let new_identity = file_rotation_identity(meta);
+                                        let rotated = new_identity.len < bytes_read
+                                            || file_identity
+                                                .as_ref()
+                                                .is_some_and(|old| old.replaced_by(&new_identity));
+                                        if rotated
+                                            && let Ok(reopened) = tokio::fs::File::open(&path).await
+                                        {
+                                            file_identity = reopened.metadata().await.ok().map(file_rotation_identity);
+                                            reader = tokio::io::BufReader::with_capacity(64 * 1024, reopened);
+                                            bytes_read = 0;
+                                            line.clear();
+                                            eof_polls = 0;
+                                            if send.send(factory.create("--- log restarted ---")).await.is_err() {
+                                                return;
+                                            }
+                                            frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
+                                            continue;
+                                        }
+                                    }
                                     // EOF reached on a live log; poll gently for new writes.
                                     tokio::time::sleep(Duration::from_millis(500)).await;
                                 },
-                                Ok(_) => {
+                                Ok(read) => {
+                                    bytes_read = bytes_read.saturating_add(read as u64);
+                                    eof_polls = 0;
                                     if line.last() != Some(&b'\n') {
                                         if !is_live_log {
                                             if send_log_line(&line, &send, &mut factory).await.is_err() {
@@ -1503,21 +1574,28 @@ impl BackendState {
                     });
                     config.get().sync_groups.clone()
                 };
-                let Some(entry) = groups.iter().find(|existing| existing.id == group) else {
+                let Some(entry) = groups.iter().find(|existing| existing.id == group).cloned() else {
                     return;
                 };
-                let problems = crate::syncing::apply_target(
-                    entry,
-                    &groups,
-                    &target,
-                    is_file,
-                    value,
-                    &mut self.instance_state.write(),
-                    &self.directories,
-                );
-                if !problems.is_empty() {
-                    self.send.send_warning(format!("Some instances could not be updated for {target}:\n{}", problems.join("\n")));
-                }
+                let members = crate::syncing::members(&entry, &groups, &mut self.instance_state.write());
+                let directories = Arc::clone(&self.directories);
+                let send = self.send.clone();
+                crate::syncing::enqueue_sync_task(move || {
+                    let problems = crate::syncing::run_apply_target(
+                        &entry,
+                        &members,
+                        &target,
+                        is_file,
+                        value,
+                        &directories,
+                    );
+                    if !problems.is_empty() {
+                        send.send_warning(format!(
+                            "Some instances could not be updated for {target}:\n{}",
+                            problems.join("\n")
+                        ));
+                    }
+                });
             },
             MessageToBackend::CreateSyncGroup { name } => {
                 let name = name.trim();
@@ -1565,9 +1643,7 @@ impl BackendState {
                     }
                 }
                 self.config.lock().modify(|config| config.sync_groups.retain(|existing| existing.id != group));
-                for member in &members {
-                    self.apply_syncing_to_instance(member.id);
-                }
+                self.spawn_apply_syncing_to_instances(members.iter().map(|member| member.id).collect());
             },
             MessageToBackend::SetSyncGroupJoinNew { group, value } => {
                 // Instances that were following the old choice stay where they are; only instances that have never
@@ -1618,7 +1694,7 @@ impl BackendState {
                     });
                 }
                 // Unshares what the old group linked (keeping copies) and links what the new one shares.
-                self.apply_syncing_to_instance(id);
+                self.spawn_apply_syncing_to_instances(vec![id]);
             },
             MessageToBackend::GetBackendConfiguration { channel } => {
                 _ = channel.send(self.config.lock().get().clone());
@@ -1630,13 +1706,21 @@ impl BackendState {
                     backend_config.jvm_binary = jvm_binary;
                 });
             },
-            MessageToBackend::CleanupOldLogFiles { instance: id } => {
-                let mut deleted = 0;
+            MessageToBackend::CleanupOldLogFiles { instance: id, channel } => {
+                let logs = self
+                    .instance_state
+                    .read()
+                    .instances
+                    .get(id)
+                    .map(|instance| instance.dot_minecraft_path.join("logs"));
+                let send = self.send.clone();
 
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let logs = instance.dot_minecraft_path.join("logs");
+                tokio::task::spawn_blocking(move || {
+                    let mut deleted = 0usize;
 
-                    if let Ok(read_dir) = std::fs::read_dir(logs) {
+                    if let Some(logs) = logs
+                        && let Ok(read_dir) = std::fs::read_dir(logs)
+                    {
                         for file in read_dir {
                             let Ok(entry) = file else {
                                 continue;
@@ -1647,137 +1731,132 @@ impl BackendState {
                                 continue;
                             };
 
-                            if filename.ends_with(".log.gz") {
-                                if std::fs::remove_file(entry.path()).is_ok() {
-                                    deleted += 1;
-                                }
+                            if filename.ends_with(".log.gz")
+                                && std::fs::remove_file(entry.path()).is_ok()
+                            {
+                                deleted += 1;
                             }
                         }
                     }
-                }
 
-                self.send.send_success(format!("Deleted {} files", deleted));
+                    send.send_success(format!("Deleted {} files", deleted));
+                    _ = channel.send(deleted);
+                });
             },
             MessageToBackend::UploadLogFile { path, modal_action } => {
-                let file = match std::fs::File::open(path) {
-                    Ok(file) => file,
-                    Err(e) => {
-                        let error = format!("Unable to read file: {e}");
-                        modal_action.set_finished_with_error(log_reader::replace(&error).into());
-                        return;
-                    },
-                };
+                let client = self.http_client_provider.client();
+                tokio::task::spawn(async move {
+                    let tracker = modal_action.push_tracker("Reading log file".into());
+                    tracker.set_total(4);
 
-                let tracker = modal_action.push_tracker("Reading log file".into());
-                tracker.set_total(4);
+                    let tracker_for_read = tracker.clone();
+                    let read_result = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                        let file = std::fs::File::open(path).map_err(|e| format!("Unable to read file: {e}"))?;
+                        let mut reader = std::io::BufReader::new(file);
+                        let buffer = reader
+                            .fill_buf()
+                            .map_err(|e| format!("Error while reading file: {e}"))?;
+                        let is_gzip = buffer.len() >= 2 && buffer[0] == 0x1F && buffer[1] == 0x8B;
 
-                let mut reader = std::io::BufReader::new(file);
-                let Ok(buffer) = reader.fill_buf() else {
-                    tracker.set_finished(ProgressTrackerFinishType::Error);
-                    return;
-                };
+                        // Keep the start (~1 MB) and end (~10 MB) of oversized logs so crash stack traces at
+                        // the tail are preserved while staying under mclo.gs's ~10.5 MB limit.
+                        let content = if is_gzip {
+                            let gz_decoder = flate2::bufread::GzDecoder::new(reader);
+                            read_upload_log_head_tail(gz_decoder, 1_000_000, 9_500_000, 256 * 1024 * 1024)
+                        } else {
+                            read_upload_log_head_tail(reader, 1_000_000, 9_500_000, 256 * 1024 * 1024)
+                        }
+                        .map_err(|e| format!("Error while reading file: {e}"))?;
 
-                let mut content = String::new();
+                        tracker_for_read.set_title("Redacting sensitive information".into());
+                        tracker_for_read.set_count(1);
 
-                if buffer.len() >= 2 && buffer[0] == 0x1F && buffer[1] == 0x8B {
-                    let mut gz_decoder = flate2::bufread::GzDecoder::new(reader);
-                    if let Err(e) = gz_decoder.read_to_string(&mut content) {
-                        let error = format!("Error while reading file: {e}");
-                        modal_action.set_finished_with_error(log_reader::replace(&error).into());
+                        Ok(log_reader::replace(&content).into_owned())
+                    })
+                    .await;
+
+                    let replaced = match read_result {
+                        Ok(Ok(text)) => text,
+                        Ok(Err(error)) => {
+                            modal_action.set_finished_with_error(log_reader::replace(&error).into());
+                            return;
+                        },
+                        Err(e) => {
+                            modal_action.set_finished_with_error(format!("Error while reading file: {e}").into());
+                            return;
+                        },
+                    };
+
+                    tracker.set_title("Uploading to mclo.gs".into());
+                    tracker.set_count(2);
+
+                    if replaced.trim_ascii().is_empty() {
+                        modal_action.set_finished_with_error("Log file was empty, didn't upload".into());
                         return;
                     }
-                } else {
-                    if let Err(e) = reader.read_to_string(&mut content) {
-                        let error = format!("Error while reading file: {e}");
-                        modal_action.set_finished_with_error(log_reader::replace(&error).into());
-                        return;
+
+                    let result = client.post("https://api.mclo.gs/1/log").form(&[("content", &*replaced)]).send().await;
+
+                    let resp = match result {
+                        Ok(resp) => resp,
+                        Err(e) => {
+                            let error = format!("Error while uploading log: {e:?}");
+                            modal_action.set_finished_with_error(error.into());
+                            return;
+                        },
+                    };
+
+                    tracker.set_count(3);
+
+                    let bytes = match resp.bytes().await {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            let error = format!("Error while reading mclo.gs response: {e:?}");
+                            modal_action.set_finished_with_error(error.into());
+                            return;
+                        },
+                    };
+
+                    #[derive(Deserialize)]
+                    struct McLogsResponse {
+                        success: bool,
+                        url: Option<String>,
+                        error: Option<String>,
                     }
-                }
 
-                tracker.set_title("Redacting sensitive information".into());
-                tracker.set_count(1);
+                    let response: McLogsResponse = match serde_json::from_slice(&bytes) {
+                        Ok(response) => response,
+                        Err(e) => {
+                            let error = format!("Error while deserializing mclo.gs response: {e:?}");
+                            modal_action.set_finished_with_error(error.into());
+                            return;
+                        },
+                    };
 
-                // Truncate to 11mb, mclo.gs limit as of right now is ~10.5mb
-                if content.len() > 11000000 {
-                    for i in 0..4 {
-                        if content.is_char_boundary(11000000 - i) {
-                            content.truncate(11000000 - i);
-                            break;
+                    if response.success {
+                        if let Some(url) = response.url {
+                            modal_action.set_visit_url(ModalActionVisitUrl {
+                                message: format!("Open {}", url).into(),
+                                url: url.into(),
+                                prevent_auto_finish: true,
+                                auto_open: false,
+                            });
+                            modal_action.set_finished();
+                        } else {
+                            modal_action.set_finished_with_error("Success returned, but missing url".into());
+                        }
+                    } else {
+                        if let Some(e) = response.error {
+                            let error = format!("mclo.gs rejected upload: {e}");
+                            modal_action.set_finished_with_error(error.into());
+                        } else {
+                            modal_action.set_finished_with_error("Failure returned, but missing error".into());
                         }
                     }
-                }
 
-                let replaced = log_reader::replace(&*content);
-
-                tracker.set_title("Uploading to mclo.gs".into());
-                tracker.set_count(2);
-
-                if replaced.trim_ascii().is_empty() {
-                    modal_action.set_finished_with_error("Log file was empty, didn't upload".into());
-                    return;
-                }
-
-                let result = self.http_client_provider.client().post("https://api.mclo.gs/1/log").form(&[("content", &*replaced)]).send().await;
-
-                let resp = match result {
-                    Ok(resp) => resp,
-                    Err(e) => {
-                        let error = format!("Error while uploading log: {e:?}");
-                        modal_action.set_finished_with_error(error.into());
-                        return;
-                    },
-                };
-
-                tracker.set_count(3);
-
-                let bytes = match resp.bytes().await {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        let error = format!("Error while reading mclo.gs response: {e:?}");
-                        modal_action.set_finished_with_error(error.into());
-                        return;
-                    },
-                };
-
-                #[derive(Deserialize)]
-                struct McLogsResponse {
-                    success: bool,
-                    url: Option<String>,
-                    error: Option<String>,
-                }
-
-                let response: McLogsResponse = match serde_json::from_slice(&bytes) {
-                    Ok(response) => response,
-                    Err(e) => {
-                        let error = format!("Error while deserializing mclo.gs response: {e:?}");
-                        modal_action.set_finished_with_error(error.into());
-                        return;
-                    },
-                };
-
-                if response.success {
-                    if let Some(url) = response.url {
-                        modal_action.set_visit_url(ModalActionVisitUrl {
-                            message: format!("Open {}", url).into(),
-                            url: url.into(),
-                            prevent_auto_finish: true,
-                            auto_open: false,
-                        });
-                        modal_action.set_finished();
-                    } else {
-                        modal_action.set_finished_with_error("Success returned, but missing url".into());
-                    }
-                } else {
-                    if let Some(e) = response.error {
-                        let error = format!("mclo.gs rejected upload: {e}");
-                        modal_action.set_finished_with_error(error.into());
-                    } else {
-                        modal_action.set_finished_with_error("Failure returned, but missing error".into());
-                    }
-                }
-
-                tracker.set_count(4);
-                tracker.set_finished(ProgressTrackerFinishType::Normal);
+                    tracker.set_count(4);
+                    tracker.set_finished(ProgressTrackerFinishType::Normal);
+                });
             },
             MessageToBackend::AddNewAccount { modal_action } => {
                 let this = self.clone();
@@ -1911,112 +1990,148 @@ impl BackendState {
                 });
             },
             MessageToBackend::RelocateInstance { id, path } => {
-                let Ok(_maintenance) = self.maintenance.try_acquire() else {
-                    self.send.send_warning("Another maintenance operation is active.");
-                    return;
-                };
-                if let Err(err) = std::fs::remove_dir(&path) && err.kind() != std::io::ErrorKind::NotFound {
-                    self.send.send_warning(format!("Cannot relocate instance: {err}"));
-                    return;
-                }
-
-                let mut is_normal_instance_folder = false;
-
-                if let Ok(path) = path.strip_prefix(&self.directories.instances_dir) && crate::fs::is_single_component_path(path) {
-                    is_normal_instance_folder = true;
-
-                    let instance_root = if let Some(instance) = self.instance_state.read().instances.get(id) {
-                        instance.root_path.clone()
-                    } else {
+                let this = Arc::clone(self);
+                tokio::task::spawn(async move {
+                    let Ok(_maintenance) = this.maintenance.try_acquire() else {
+                        this.send.send_warning("Another maintenance operation is active.");
                         return;
                     };
 
-                    let is_real_folder = !instance_root.is_symlink(); // is_symlink also includes junction points
+                    let (instance_root, is_running) = {
+                        let instances = this.instance_state.read();
+                        let Some(instance) = instances.instances.get(id) else {
+                            return;
+                        };
+                        let running = !instance.processes.is_empty()
+                            || !instance.closing_processes.is_empty()
+                            || instance.launch_keepalive.as_ref().is_some_and(|k| k.is_alive());
+                        (instance.root_path.clone(), running)
+                    };
 
-                    if is_real_folder && let Some(name) = path.to_str() {
-                        self.rename_instance(id, name).await;
+                    if is_running {
+                        this.send.send_warning("Close Minecraft before relocating this instance.");
                         return;
                     }
-                };
 
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    if cfg!(windows) {
-                        self.file_watching.write().unwatch_subdirectories_of_instance(id);
-                        instance.mark_all_dirty(self, false);
-                    }
-
-                    #[cfg(windows)]
-                    if let Ok(target) = junction::get_target(&instance.root_path) {
-                        if let Err(err) = crate::fs::rename_with_fallback_across_devices(&target, &path) {
-                            log::error!("Unable to move instance files from {target:?} to {path:?}: {err:?}");
-                            self.send.send_error(format!("Unable to move instance files: {err}"));
-                            return;
-                        }
-
-                        _ = junction::delete(&instance.root_path);
-
-                        if !is_normal_instance_folder {
-                            if let Err(err) = junction::create(&path, &instance.root_path) {
-                                log::error!("Error while creating junction to moved instance: {err:?}");
-                                self.send.send_error(format!("Error while creating junction to moved instance: {err}"));
+                    let mut is_normal_instance_folder = false;
+                    if let Ok(stripped) = path.strip_prefix(&this.directories.instances_dir)
+                        && crate::fs::is_single_component_path(stripped)
+                    {
+                        is_normal_instance_folder = true;
+                        let is_real_folder = !instance_root.is_symlink();
+                        if is_real_folder && let Some(name) = stripped.to_str() {
+                            if let Err(err) = std::fs::remove_dir(&path)
+                                && err.kind() != std::io::ErrorKind::NotFound
+                            {
+                                this.send.send_warning(format!("Cannot relocate instance: {err}"));
                                 return;
                             }
-                        }
-                    };
-
-                    if let Ok(target) = std::fs::read_link(&instance.root_path) {
-                        if let Err(err) = crate::fs::rename_with_fallback_across_devices(&target, &path) {
-                            log::error!("Unable to move instance files from {target:?} to {path:?}: {err:?}");
-                            self.send.send_error(format!("Unable to move instance files: {err}"));
+                            this.rename_instance(id, name).await;
                             return;
                         }
+                    }
 
-                        _ = std::fs::remove_file(&instance.root_path);
+                    if cfg!(windows) {
+                        let mut instances = this.instance_state.write();
+                        if let Some(instance) = instances.instances.get_mut(id) {
+                            this.file_watching.write().unwatch_subdirectories_of_instance(id);
+                            instance.mark_all_dirty(&this, false);
+                        }
+                    }
+
+                    let dest_path = path.clone();
+                    let move_result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        if let Err(err) = std::fs::remove_dir(&dest_path)
+                            && err.kind() != std::io::ErrorKind::NotFound
+                        {
+                            return Err(format!("Cannot relocate instance: {err}"));
+                        }
+
+                        #[cfg(windows)]
+                        if let Ok(target) = junction::get_target(&instance_root) {
+                            crate::fs::rename_with_fallback_across_devices(&target, &dest_path).map_err(|err| {
+                                log::error!("Unable to move instance files from {target:?} to {dest_path:?}: {err:?}");
+                                format!("Unable to move instance files: {err}")
+                            })?;
+
+                            _ = junction::delete(&instance_root);
+
+                            if !is_normal_instance_folder {
+                                junction::create(&dest_path, &instance_root).map_err(|err| {
+                                    log::error!("Error while creating junction to moved instance: {err:?}");
+                                    format!("Error while creating junction to moved instance: {err}")
+                                })?;
+                            }
+
+                            return Ok(());
+                        }
+
+                        if let Ok(target) = std::fs::read_link(&instance_root) {
+                            crate::fs::rename_with_fallback_across_devices(&target, &dest_path).map_err(|err| {
+                                log::error!("Unable to move instance files from {target:?} to {dest_path:?}: {err:?}");
+                                format!("Unable to move instance files: {err}")
+                            })?;
+
+                            _ = std::fs::remove_file(&instance_root);
+
+                            if !is_normal_instance_folder {
+                                #[cfg(unix)]
+                                std::os::unix::fs::symlink(&dest_path, &instance_root).map_err(|err| {
+                                    log::error!("Error while linking to moved instance: {err:?}");
+                                    format!("Error while linking to moved instance: {err}")
+                                })?;
+                                #[cfg(windows)]
+                                std::os::windows::fs::symlink_dir(&dest_path, &instance_root).map_err(|err| {
+                                    log::error!("Error while linking to moved instance: {err:?}");
+                                    format!("Error while linking to moved instance: {err}")
+                                })?;
+                                #[cfg(not(any(unix, windows)))]
+                                compile_error!("Unsupported platform");
+                            }
+
+                            return Ok(());
+                        }
+
+                        crate::fs::rename_with_fallback_across_devices(&instance_root, &dest_path).map_err(|err| {
+                            log::error!("Unable to move instance files: {err:?}");
+                            format!("Unable to move instance files: {err}")
+                        })?;
 
                         if !is_normal_instance_folder {
                             #[cfg(unix)]
-                            if let Err(err) = std::os::unix::fs::symlink(&path, &instance.root_path) {
+                            std::os::unix::fs::symlink(&dest_path, &instance_root).map_err(|err| {
                                 log::error!("Error while linking to moved instance: {err:?}");
-                                self.send.send_error(format!("Error while linking to moved instance: {err}"));
-                                return;
-                            }
+                                format!("Error while linking to moved instance: {err}")
+                            })?;
                             #[cfg(windows)]
-                            if let Err(err) = std::os::windows::fs::symlink_dir(&path, &instance.root_path) {
-                                log::error!("Error while linking to moved instance: {err:?}");
-                                self.send.send_error(format!("Error while linking to moved instance: {err}"));
-                                return;
-                            }
+                            junction::create(&dest_path, &instance_root).map_err(|err| {
+                                log::error!("Error while creating junction to moved instance: {err:?}");
+                                format!("Error while creating junction to moved instance: {err}")
+                            })?;
                             #[cfg(not(any(unix, windows)))]
                             compile_error!("Unsupported platform");
                         }
 
-                        return;
-                    }
+                        Ok(())
+                    })
+                    .await;
 
-                    if let Err(err) = crate::fs::rename_with_fallback_across_devices(&instance.root_path, &path) {
-                        log::error!("Unable to move instance files: {err:?}");
-                        self.send.send_error(format!("Unable to move instance files: {err}"));
-                        return;
+                    match move_result {
+                        Ok(Ok(())) => {
+                            if let Some(instance) = this.instance_state.write().instances.get_mut(id) {
+                                instance.mark_all_dirty(&this, false);
+                                this.send.send(instance.create_modify_message());
+                            }
+                        },
+                        Ok(Err(err)) => {
+                            this.send.send_error(err);
+                        },
+                        Err(err) => {
+                            log::error!("Relocate instance worker panicked: {err:?}");
+                            this.send.send_error("Unable to move instance files.");
+                        },
                     }
-
-                    if !is_normal_instance_folder {
-                        #[cfg(unix)]
-                        if let Err(err) = std::os::unix::fs::symlink(&path, &instance.root_path) {
-                            log::error!("Error while linking to moved instance: {err:?}");
-                            self.send.send_error(format!("Error while linking to moved instance: {err}"));
-                            return;
-                        }
-                        #[cfg(windows)]
-                        if let Err(err) = junction::create(&path, &instance.root_path) {
-                            log::error!("Error while creating junction to moved instance: {err:?}");
-                            self.send.send_error(format!("Error while creating junction to moved instance: {err}"));
-                            return;
-                        }
-                        #[cfg(not(any(unix, windows)))]
-                        compile_error!("Unsupported platform");
-                    }
-
-                }
+                });
             },
             MessageToBackend::InstallUpdate { update, modal_action } => {
                 tokio::task::spawn(crate::update::install_update(self.http_client_provider.redirecting(), self.directories.clone(), self.send.clone(), update, modal_action));
@@ -3159,18 +3274,210 @@ fn check_argument_expansions(argument: &str) {
 }
 
 async fn send_log_line(line: &[u8], send: &tokio::sync::mpsc::Sender<Arc<str>>, factory: &mut ArcStrFactory) -> Result<(), tokio::sync::mpsc::error::SendError<Arc<str>>> {
-    match str::from_utf8(&*line) {
-        Ok(utf8) => {
-            let replaced = log_reader::replace(utf8.trim_ascii_end());
-            send.send(factory.create(&replaced)).await?;
-        },
-        Err(e) => {
-            let error = format!("Invalid UTF8: {e}");
-            for line in error.split('\n') {
-                let replaced = log_reader::replace(line.trim_ascii_end());
-                send.send(factory.create(&replaced)).await?;
-            }
-        },
+    let text = String::from_utf8_lossy(line);
+    let replaced = log_reader::replace(text.trim_ascii_end());
+    send.send(factory.create(&replaced)).await
+}
+
+/// Reads a single `\n`-terminated line up to `max_bytes`, avoiding OOM on pathological single-line logs.
+fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(total);
+        }
+        let newline = memchr::memchr(b'\n', available);
+        let take = match newline {
+            Some(idx) => (idx + 1).min(max_bytes.saturating_sub(total)),
+            None => available.len().min(max_bytes.saturating_sub(total)),
+        };
+        out.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        total += take;
+        if newline.is_some() || total >= max_bytes {
+            return Ok(total);
+        }
     }
-    Ok(())
+}
+
+/// Streams a log reader while keeping up to `head_bytes` from the start and `tail_bytes` from the end
+/// (with a hard decompressed scan cap of `max_scan_bytes`), so crash stack traces at the end of large
+/// logs are preserved without unbounded memory growth.
+fn read_upload_log_head_tail(
+    mut reader: impl Read,
+    head_bytes: usize,
+    tail_bytes: usize,
+    max_scan_bytes: usize,
+) -> std::io::Result<String> {
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    let mut scanned = 0usize;
+
+    // Fill head first.
+    while head.len() < head_bytes && scanned < max_scan_bytes {
+        let want = (head_bytes - head.len()).min(chunk.len()).min(max_scan_bytes - scanned);
+        let n = reader.read(&mut chunk[..want])?;
+        if n == 0 {
+            return Ok(String::from_utf8_lossy(&head).into_owned());
+        }
+        head.extend_from_slice(&chunk[..n]);
+        scanned += n;
+    }
+
+    // Stream remaining bytes into a fixed-size ring buffer so only the last `tail_bytes` stay in RAM.
+    let mut tail = Vec::new();
+    let mut tail_write_pos = 0usize;
+    let mut tail_wrapped = false;
+    let mut omitted_bytes = 0usize;
+    let mut hit_scan_cap = false;
+
+    while scanned < max_scan_bytes {
+        let want = chunk.len().min(max_scan_bytes - scanned);
+        let n = reader.read(&mut chunk[..want])?;
+        if n == 0 {
+            break;
+        }
+        scanned += n;
+        let data = &chunk[..n];
+
+        if tail_bytes == 0 {
+            omitted_bytes = omitted_bytes.saturating_add(n);
+            continue;
+        }
+
+        if !tail_wrapped && tail.len() + n <= tail_bytes {
+            tail.extend_from_slice(data);
+        } else {
+            if !tail_wrapped {
+                let overflow = tail.len() + n - tail_bytes;
+                omitted_bytes = omitted_bytes.saturating_add(overflow);
+                if n >= tail_bytes {
+                    tail.clear();
+                    tail.extend_from_slice(&data[n - tail_bytes..]);
+                    tail_write_pos = 0;
+                    tail_wrapped = true;
+                } else {
+                    let keep = tail_bytes - n;
+                    let start = tail.len() - keep;
+                    tail.copy_within(start.., 0);
+                    tail.truncate(keep);
+                    tail.extend_from_slice(data);
+                    tail_write_pos = 0;
+                    tail_wrapped = true;
+                }
+            } else {
+                omitted_bytes = omitted_bytes.saturating_add(n);
+                if n >= tail_bytes {
+                    tail.copy_from_slice(&data[n - tail_bytes..]);
+                    tail_write_pos = 0;
+                } else {
+                    let first = (tail_bytes - tail_write_pos).min(n);
+                    tail[tail_write_pos..tail_write_pos + first].copy_from_slice(&data[..first]);
+                    if first < n {
+                        tail[..n - first].copy_from_slice(&data[first..]);
+                    }
+                    tail_write_pos = (tail_write_pos + n) % tail_bytes;
+                }
+            }
+        }
+    }
+
+    if scanned >= max_scan_bytes {
+        let mut probe = [0u8; 1];
+        if reader.read(&mut probe)? > 0 {
+            hit_scan_cap = true;
+        }
+    }
+
+    if omitted_bytes == 0 && !hit_scan_cap {
+        head.extend_from_slice(&tail);
+        return Ok(String::from_utf8_lossy(&head).into_owned());
+    }
+
+    let ordered_tail = if tail_wrapped && tail_write_pos > 0 {
+        let mut ordered = Vec::with_capacity(tail.len());
+        ordered.extend_from_slice(&tail[tail_write_pos..]);
+        ordered.extend_from_slice(&tail[..tail_write_pos]);
+        ordered
+    } else {
+        tail
+    };
+
+    let head_str = String::from_utf8_lossy(&head);
+    let tail_str = String::from_utf8_lossy(&ordered_tail);
+    let marker = if hit_scan_cap {
+        format!("\n\n... [{omitted_bytes}+ bytes omitted by Aurora Launcher before upload] ...\n\n")
+    } else {
+        format!("\n\n... [{omitted_bytes} bytes omitted by Aurora Launcher before upload] ...\n\n")
+    };
+    let mut combined = String::with_capacity(head_str.len() + marker.len() + tail_str.len());
+    combined.push_str(&head_str);
+    combined.push_str(&marker);
+    combined.push_str(&tail_str);
+    Ok(combined)
+}
+
+#[derive(Debug, Clone)]
+struct FileRotationIdentity {
+    len: u64,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+}
+
+impl FileRotationIdentity {
+    fn replaced_by(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.dev_ino != other.dev_ino
+        }
+        #[cfg(not(unix))]
+        {
+            self.created.is_some() && other.created.is_some() && self.created != other.created
+        }
+    }
+}
+
+fn file_rotation_identity(meta: std::fs::Metadata) -> FileRotationIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileRotationIdentity {
+            len: meta.len(),
+            dev_ino: (meta.dev(), meta.ino()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        FileRotationIdentity {
+            len: meta.len(),
+            created: meta.created().ok(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod log_upload_tests {
+    use super::*;
+
+    #[test]
+    fn small_log_is_returned_verbatim_with_lossy_utf8() {
+        let input = b"hello\n\xffworld\n";
+        let out = read_upload_log_head_tail(&input[..], 100, 100, 1000).unwrap();
+        assert_eq!(out, "hello\n\u{FFFD}world\n");
+    }
+
+    #[test]
+    fn oversized_log_preserves_head_and_tail_with_omission_marker() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"HEAD-START");
+        input.extend(std::iter::repeat_n(b'x', 50));
+        input.extend_from_slice(b"TAIL-CRASH");
+        let out = read_upload_log_head_tail(&input[..], 10, 10, 1000).unwrap();
+        assert!(out.starts_with("HEAD-START"));
+        assert!(out.ends_with("TAIL-CRASH"));
+        assert!(out.contains("50 bytes omitted"));
+    }
 }

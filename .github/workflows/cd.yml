@@ -29,6 +29,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify signing secrets are configured
+        env:
+          SIGNER_SECRET_KEY: ${{ secrets.SIGNER_SECRET_KEY }}
+          SIGNER_PUBLIC_KEY: ${{ secrets.SIGNER_PUBLIC_KEY }}
+        run: |
+          if [ -z "$SIGNER_SECRET_KEY" ] || [ -z "$SIGNER_PUBLIC_KEY" ]; then
+            echo "::error::SIGNER_SECRET_KEY and SIGNER_PUBLIC_KEY must be set in the production environment for tag releases."
+            exit 1
+          fi
+        shell: bash
+
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -36,7 +47,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: build-${{ matrix.platform.os_name }}
+          save-if: false
 
       - name: Install mold linker
         uses: rui314/setup-mold@v1
@@ -48,6 +60,7 @@ jobs:
           PANDORA_UPDATE_PUBKEY: ${{ secrets.SIGNER_PUBLIC_KEY }}
           GITHUB_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
           PANDORA_DISTRIBUTION: official
+          REQUIRE_SIGNING: "1"
         run: ${{ matrix.platform.buildscript }} ${{ github.ref_name }}
         shell: bash
 

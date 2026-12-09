@@ -187,5 +187,21 @@ mod tests {
             check(&breaks_mc, &env("26.3", None, None)),
             Err(Incompatibility::Breaks("minecraft".into(), ">=26.3".into()))
         );
+
+        let empty_dep = info(&[("fabricloader", "*"), ("minecraft", ""), ("java", "*")]);
+        assert_eq!(
+            check(&empty_dep, &env("26.3", None, None)),
+            Err(Incompatibility::Minecraft(String::new()))
+        );
+
+        let mut empty_breaks = info(CLIENT);
+        empty_breaks.breaks.push(Dependency {
+            mod_id: "minecraft".into(),
+            requirement: String::new(),
+        });
+        assert_eq!(
+            check(&empty_breaks, &env("26.3", None, None)),
+            Err(Incompatibility::Breaks("minecraft".into(), String::new()))
+        );
     }
 }

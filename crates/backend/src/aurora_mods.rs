@@ -607,8 +607,22 @@ impl BackendState {
 
         tokio::task::spawn_blocking(move || {
             for root in &instance_roots {
-                for sha in rollback::referenced_sha256s(root) {
-                    keep.insert(sha);
+                if let Err(err) = std::fs::symlink_metadata(root) {
+                    log::warn!(
+                        "Skipping Aurora JAR cache prune because instance folder {} is unreachable: {err}",
+                        root.display()
+                    );
+                    return;
+                }
+                match rollback::try_referenced_sha256s(root) {
+                    Ok(shas) => keep.extend(shas),
+                    Err(err) => {
+                        log::warn!(
+                            "Skipping Aurora JAR cache prune because rollback history for {} could not be read: {err}",
+                            root.display()
+                        );
+                        return;
+                    },
                 }
             }
             let report = cache.prune(&keep, CACHE_PRUNE_KEEP_UNREFERENCED, CACHE_PRUNE_MAX_AGE);

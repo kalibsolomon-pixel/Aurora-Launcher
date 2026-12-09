@@ -6138,3 +6138,17 @@ en = "GC pause time"
 en = "Some figures were read from the game log."
 [aurora.benchmark_history]
 en = "Recent comparisons"
+[aurora.logs_clean_confirm_title]
+en = "Clean old logs?"
+[aurora.logs_clean_confirm_body]
+en = "All compressed rotated log files (.log.gz) for this instance will be permanently deleted. Your latest log and crash reports are kept."
+[aurora.logs_clean_confirm_button]
+en = "Delete old logs"
+[aurora.storage_remove_runtime_confirm_title]
+en = "Remove Java runtime?"
+[aurora.storage_remove_runtime_confirm_body]
+en = "Remove ${name: &str} (${size: &str})? Instances that need it will download Java again on their next launch."
+[aurora.storage_clean_temp_confirm_title]
+en = "Clean temporary files?"
+[aurora.storage_clean_temp_confirm_body]
+en = "Delete temporary download and staging files (${size: &str})? Make sure no downloads or installs are currently running."

@@ -467,6 +467,7 @@ pub enum MessageToBackend {
     },
     CleanupOldLogFiles {
         instance: InstanceID,
+        channel: tokio::sync::oneshot::Sender<usize>,
     },
     UploadLogFile {
         path: Arc<Path>,

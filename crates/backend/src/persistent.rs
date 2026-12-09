@@ -52,17 +52,23 @@ impl<T: Serialize + for <'de> Deserialize<'de>> Persistent<T> {
     }
 
     pub fn modify(&mut self, func: impl FnOnce(&mut T)) {
+        if let Err(err) = self.modify_reported(func) {
+            log::error!("Failed to save {}: {err:?}", self.path.display());
+        }
+    }
+
+    /// Applies `func` to the in-memory data and writes it safely to disk, returning any I/O or serialization error.
+    pub fn modify_reported(&mut self, func: impl FnOnce(&mut T)) -> Result<(), IoOrSerializationError> {
         if self.dirty {
             self.load_from_disk();
         }
 
         (func)(&mut self.data);
 
-        if let Ok(bytes) = serde_json::to_vec(&self.data) {
-            if crate::fs::write_safe(&self.path, &bytes).is_ok() {
-                self.dirty = false;
-            }
-        }
+        let bytes = serde_json::to_vec(&self.data)?;
+        crate::fs::write_safe(&self.path, &bytes)?;
+        self.dirty = false;
+        Ok(())
     }
 
     pub(crate) fn try_modify(&mut self, func: impl FnOnce(&mut T)) -> Result<(), IoOrSerializationError>

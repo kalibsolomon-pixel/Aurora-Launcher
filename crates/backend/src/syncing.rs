@@ -31,6 +31,36 @@ use crate::{BackendStateInstances, directories::LauncherDirectories};
 /// Inside the synced folder, the stores of groups other than the default one, which lives at the root.
 const GROUP_STORES: &str = ".groups";
 
+/// Serializes filesystem mutations on synced folders and files so background sync tasks never race each other.
+static SYNC_FS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// Runs background sync filesystem mutations strictly in FIFO order on a dedicated worker thread.
+pub fn enqueue_sync_task(task: impl FnOnce() + Send + 'static) {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let _ = std::thread::Builder::new().name("aurora-sync-worker".into()).spawn(move || {
+            for job in rx {
+                job();
+            }
+        });
+        tx
+    });
+    if let Err(err) = sender.send(Box::new(task)) {
+        log::error!("Sync worker stopped unexpectedly; running sync task inline");
+        (err.0)();
+    }
+}
+
+/// Snapshot of everything needed to bring one instance in line with its sync group without holding `instance_state`.
+pub struct InstanceSyncWork {
+    dot_minecraft: Arc<Path>,
+    label: Arc<str>,
+    group: Option<SyncGroup>,
+    store: Option<PathBuf>,
+    member_dirs: Vec<Arc<Path>>,
+}
+
 /// The group an instance belongs to: its own choice, or the group new instances join. None while it opts out.
 pub fn group_for<'a>(configuration: &InstanceConfiguration, groups: &'a [SyncGroup]) -> Option<&'a SyncGroup> {
     if configuration.disable_file_syncing {
@@ -83,27 +113,42 @@ pub fn members(group: &SyncGroup, groups: &[SyncGroup], instances: &mut BackendS
     members
 }
 
-/// Brings one instance in line with its group: links the group's folders (merging what the instance had), removes
-/// links the group no longer wants (keeping a copy), and copies the group's files from the member that changed them
-/// last. Called before the instance starts and whenever its group changes.
-pub fn apply_to_instance(
+/// Captures the sync work for one instance under `instances` without performing disk I/O.
+pub fn plan_apply_to_instance(
     groups: &[SyncGroup],
     directories: &LauncherDirectories,
     id: InstanceID,
     instances: &mut BackendStateInstances,
-) {
-    let Some(instance) = instances.instances.get_mut(id) else {
-        return;
-    };
+) -> Option<InstanceSyncWork> {
+    let instance = instances.instances.get_mut(id)?;
     let group = group_for(instance.configuration.get(), groups).cloned();
     let dot_minecraft = instance.dot_minecraft_path.clone();
     let label: Arc<str> = instance.name.as_str().into();
-    _ = std::fs::create_dir_all(&dot_minecraft);
-
     let store = group.as_ref().map(|group| store_dir(&group.id, directories));
-    detach_unwanted(&dot_minecraft, group.as_ref(), store.as_deref(), directories);
+    let member_dirs = match &group {
+        Some(group) => members(group, groups, instances)
+            .into_iter()
+            .map(|member| member.dot_minecraft)
+            .collect(),
+        None => Vec::new(),
+    };
+    Some(InstanceSyncWork {
+        dot_minecraft,
+        label,
+        group,
+        store,
+        member_dirs,
+    })
+}
 
-    let (Some(group), Some(store)) = (group, store) else {
+/// Runs a planned instance sync on a blocking worker without holding backend locks.
+pub fn run_apply_to_instance(work: InstanceSyncWork, directories: &LauncherDirectories) {
+    let _guard = SYNC_FS_LOCK.lock();
+    _ = std::fs::create_dir_all(&work.dot_minecraft);
+
+    detach_unwanted(&work.dot_minecraft, work.group.as_ref(), work.store.as_deref(), directories);
+
+    let (Some(group), Some(store)) = (work.group, work.store) else {
         return;
     };
     for folder in &group.folders {
@@ -111,17 +156,13 @@ pub fn apply_to_instance(
             log::warn!("Skipping folder sync target because it is not a safe path: {folder}");
             continue;
         };
-        if let Err(error) = attach_folder(&path, &store, &dot_minecraft, &label) {
-            log::warn!("Unable to share {folder} with {label}: {error}");
+        if let Err(error) = attach_folder(&path, &store, &work.dot_minecraft, &work.label) {
+            log::warn!("Unable to share {folder} with {}: {error}", work.label);
         }
     }
 
-    let member_dirs: Vec<Arc<Path>> = members(&group, groups, instances)
-        .into_iter()
-        .map(|member| member.dot_minecraft)
-        .collect();
     for file in &group.files {
-        sync_file(file, &store, &dot_minecraft, &member_dirs);
+        sync_file(file, &store, &work.dot_minecraft, &work.member_dirs);
     }
 }
 
@@ -441,19 +482,16 @@ pub fn get_sync_state(
     }
 }
 
-/// Starts or stops sharing `target` in `group`, which must already list (or no longer list) it. Folders are linked
-/// into, or unlinked from, every member that is not running; files are brought up to date now. Returns the names of
-/// members that could not be changed, with the reason.
-pub fn apply_target(
+/// Starts or stops sharing `target` across a pre-snapshotted `members` list without holding backend locks.
+pub fn run_apply_target(
     group: &SyncGroup,
-    groups: &[SyncGroup],
+    members: &[Member],
     target: &str,
     is_file: bool,
     enabled: bool,
-    instances: &mut BackendStateInstances,
     directories: &LauncherDirectories,
 ) -> Vec<String> {
-    let members = members(group, groups, instances);
+    let _guard = SYNC_FS_LOCK.lock();
     let store = store_dir(&group.id, directories);
     let Some(path) = SafePath::new(target) else {
         return vec![format!("{target} is not a safe path")];
@@ -468,7 +506,7 @@ pub fn apply_target(
         }
         return problems;
     }
-    for member in &members {
+    for member in members {
         if member.running {
             continue;
         }

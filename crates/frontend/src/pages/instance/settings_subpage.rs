@@ -93,6 +93,10 @@ pub struct InstanceSettingsSubpage {
     recovery_report: Option<InstanceRecoveryReport>,
     recovery_busy: bool,
     _recovery_task: Task<()>,
+    _memory_save_task: Task<()>,
+    _window_save_task: Task<()>,
+    _wrapper_command_save_task: Task<()>,
+    _jvm_flags_save_task: Task<()>,
 }
 
 impl InstanceSettingsSubpage {
@@ -326,6 +330,10 @@ impl InstanceSettingsSubpage {
             recovery_report: None,
             recovery_busy: false,
             _recovery_task: Task::ready(()),
+            _memory_save_task: Task::ready(()),
+            _window_save_task: Task::ready(()),
+            _wrapper_command_save_task: Task::ready(()),
+            _jvm_flags_save_task: Task::ready(()),
         };
         page.update_minecraft_versions(window, cx);
         page.update_loader_versions(window, cx);
@@ -1042,18 +1050,46 @@ impl InstanceSettingsSubpage {
         event: &InputEvent,
         cx: &mut Context<Self>,
     ) {
-        if let InputEvent::Change = event {
-            self.backend_handle.send(MessageToBackend::SetInstanceMemory {
-                id: self.instance_id,
-                memory: self.get_memory_configuration(cx)
-            });
-            cx.notify();
+        match event {
+            InputEvent::Change => {
+                self._memory_save_task = cx.spawn(async move |page, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let _ = page.update(cx, |page, cx| {
+                        page.backend_handle.send(MessageToBackend::SetInstanceMemory {
+                            id: page.instance_id,
+                            memory: page.get_memory_configuration(cx),
+                        });
+                    });
+                });
+                cx.notify();
+            },
+            InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                self._memory_save_task = Task::ready(());
+                self.backend_handle.send(MessageToBackend::SetInstanceMemory {
+                    id: self.instance_id,
+                    memory: self.get_memory_configuration(cx),
+                });
+                cx.notify();
+            },
+            _ => {},
         }
     }
 
     pub fn on_window_size_changed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
-        if let InputEvent::Change = event {
-            self.send_window_configuration(cx);
+        match event {
+            InputEvent::Change => {
+                self._window_save_task = cx.spawn(async move |page, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let _ = page.update(cx, |page, cx| {
+                        page.send_window_configuration(cx);
+                    });
+                });
+            },
+            InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                self._window_save_task = Task::ready(());
+                self.send_window_configuration(cx);
+            },
+            _ => {},
         }
     }
 
@@ -1213,11 +1249,27 @@ impl InstanceSettingsSubpage {
         event: &InputEvent,
         cx: &mut Context<Self>,
     ) {
-        if let InputEvent::Change = event {
-            self.backend_handle.send(MessageToBackend::SetInstanceWrapperCommand {
-                id: self.instance_id,
-                wrapper_command: self.get_wrapper_command_configuration(cx)
-            });
+        match event {
+            InputEvent::Change => {
+                self._wrapper_command_save_task = cx.spawn(async move |page, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let _ = page.update(cx, |page, cx| {
+                        page.backend_handle.send(MessageToBackend::SetInstanceWrapperCommand {
+                            id: page.instance_id,
+                            wrapper_command: page.get_wrapper_command_configuration(cx),
+                        });
+                    });
+                });
+                cx.notify();
+            },
+            InputEvent::Blur => {
+                self._wrapper_command_save_task = Task::ready(());
+                self.backend_handle.send(MessageToBackend::SetInstanceWrapperCommand {
+                    id: self.instance_id,
+                    wrapper_command: self.get_wrapper_command_configuration(cx),
+                });
+            },
+            _ => {},
         }
     }
 
@@ -1236,11 +1288,27 @@ impl InstanceSettingsSubpage {
         event: &InputEvent,
         cx: &mut Context<Self>,
     ) {
-        if let InputEvent::Change = event {
-            self.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
-                id: self.instance_id,
-                jvm_flags: self.get_jvm_flags_configuration(cx)
-            });
+        match event {
+            InputEvent::Change => {
+                self._jvm_flags_save_task = cx.spawn(async move |page, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let _ = page.update(cx, |page, cx| {
+                        page.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
+                            id: page.instance_id,
+                            jvm_flags: page.get_jvm_flags_configuration(cx),
+                        });
+                    });
+                });
+                cx.notify();
+            },
+            InputEvent::Blur => {
+                self._jvm_flags_save_task = Task::ready(());
+                self.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
+                    id: self.instance_id,
+                    jvm_flags: self.get_jvm_flags_configuration(cx),
+                });
+            },
+            _ => {},
         }
     }
 
@@ -1537,6 +1605,12 @@ impl Render for InstanceSettingsSubpage {
                     }
                 })))
                 .child(div().opacity(if jvm_flags_enabled { 1.0 } else { 0.7 }).child(Textarea::new(&self.jvm_flags_input_state).disabled(!jvm_flags_enabled)))
+                .when_some(
+                    jvm_flags_enabled
+                        .then(|| aurora::args::split_command_args(&self.jvm_flags_input_state.read(cx).value()).err())
+                        .flatten(),
+                    |el, err| el.child(div().text_xs().text_color(cx.theme().warning).child(err.to_string())),
+                )
             )
             .child(v_flex()
                 .gap_1()
@@ -1616,6 +1690,12 @@ impl Render for InstanceSettingsSubpage {
                     }
                 })))
                 .child(div().opacity(if wrapper_command_enabled { 1.0 } else { 0.7 }).child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)))
+                .when_some(
+                    wrapper_command_enabled
+                        .then(|| aurora::args::split_command_args(&self.wrapper_command_input_state.read(cx).value()).err())
+                        .flatten(),
+                    |el, err| el.child(div().text_xs().text_color(cx.theme().warning).child(err.to_string())),
+                )
             );
 
         #[cfg(target_os = "linux")]

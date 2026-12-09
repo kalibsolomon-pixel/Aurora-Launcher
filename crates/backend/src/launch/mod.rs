@@ -878,10 +878,17 @@ impl Launcher {
             command.stderr(Stdio::inherit());
 
             command.arg("-cp");
-            command.arg(std::env::join_paths(processor.classpath.iter().map(|f| {
-                let artifact = MavenCoordinate::create(&**f);
-                self.directories.libraries_dir.join(artifact.artifact_path()).into_os_string()
-            }).chain(std::iter::once(jar_path.into_os_string()))).unwrap());
+            let processor_cp = join_paths_lossy(
+                processor
+                    .classpath
+                    .iter()
+                    .map(|f| {
+                        let artifact = MavenCoordinate::create(&**f);
+                        self.directories.libraries_dir.join(artifact.artifact_path())
+                    })
+                    .chain(std::iter::once(jar_path)),
+            );
+            command.arg(processor_cp);
 
             command.arg(main_class);
 
@@ -1479,7 +1486,7 @@ fn java_major_version(launch_wrapper: &Path, binary: &Path) -> Option<u32> {
 
     let mut process = command.spawn().ok()?;
 
-    let mut stdin = process.stdin.take().unwrap();
+    let mut stdin = process.stdin.take()?;
     stdin.write_all(b"printproperty\njava.specification.version\nexit\n").ok()?;
     stdin.flush().ok()?;
 
@@ -2400,7 +2407,7 @@ fn performance_arguments(configuration: &InstanceConfiguration, java_major: Opti
         return Vec::new();
     };
     let user_flags: Vec<String> = match &configuration.jvm_flags {
-        Some(jvm_flags) if jvm_flags.enabled => shell_words::split(&jvm_flags.flags)
+        Some(jvm_flags) if jvm_flags.enabled => aurora::args::split_command_args(&jvm_flags.flags)
             .unwrap_or_else(|_| jvm_flags.flags.split_whitespace().map(str::to_owned).collect()),
         _ => Vec::new(),
     };
@@ -2621,9 +2628,12 @@ impl LaunchContext {
         let mut wrapping_command: Vec<Cow<'static, OsStr>> = Vec::new();
 
         if let Some(InstanceWrapperCommandConfiguration { enabled: true, ref flags }) = self.configuration.wrapper_command {
-            let split = match shell_words::split(&flags) {
-              Ok(split) => split,
-              Err(_) =>  flags.split_whitespace().map(|f| f.to_string()).collect()
+            let split = match aurora::args::split_command_args(flags) {
+                Ok(split) => split,
+                Err(err) => {
+                    log::warn!("Invalid wrapper command quoting ({err}); falling back to whitespace split");
+                    flags.split_whitespace().map(str::to_owned).collect()
+                },
             };
             for arg in split {
                 wrapping_command.push(Cow::Owned(OsString::from(arg)));
@@ -2743,7 +2753,7 @@ impl LaunchContext {
 
             command.arg(java_library_path);
             command.arg("-cp");
-            command.arg(std::env::join_paths(&self.classpath).unwrap());
+            command.arg(join_paths_lossy(&self.classpath));
         }
 
         if let Some(log_configuration) = &self.log_configuration {
@@ -2760,14 +2770,18 @@ impl LaunchContext {
         }
 
         if let Some(jvm_flags) = &self.configuration.jvm_flags && jvm_flags.enabled {
-            if let Ok(split) = shell_words::split(&jvm_flags.flags) {
-                for arg in split {
-                    command.arg(arg.to_string());
-                }
-            } else {
-                for arg in jvm_flags.flags.split_whitespace() {
-                    command.arg(arg.to_string());
-                }
+            match aurora::args::split_command_args(&jvm_flags.flags) {
+                Ok(split) => {
+                    for arg in split {
+                        command.arg(arg);
+                    }
+                },
+                Err(err) => {
+                    log::warn!("Invalid JVM flags quoting ({err}); falling back to whitespace split");
+                    for arg in jvm_flags.flags.split_whitespace() {
+                        command.arg(arg.to_string());
+                    }
+                },
             }
         }
 
@@ -2923,9 +2937,14 @@ impl LaunchContext {
         let mut builder = OsString::new();
         let mut copied_to_builder = 0;
         for (i, character) in argument.char_indices() {
+            if i < copied_to_builder {
+                dollar_last = false;
+                continue;
+            }
             if character == '$' {
                 dollar_last = true;
             } else if dollar_last && character == '{' {
+                dollar_last = false;
                 let remaining = &argument[i..];
                 if let Some(end) = remaining.find('}') {
                     let to_expand = &argument[i+1..i+end];
@@ -2935,14 +2954,14 @@ impl LaunchContext {
                         builder.push(expanded);
                         copied_to_builder = i+end+1;
                     } else {
-                        panic!("Unsupported argument: {:?}", to_expand);
+                        log::warn!("Unsupported launch argument placeholder: {:?}", to_expand);
                     }
                 }
             } else {
                 dollar_last = false;
             }
         }
-        if !builder.is_empty() {
+        if copied_to_builder > 0 {
             builder.push(&argument[copied_to_builder..]);
             return Cow::Owned(builder);
         }
@@ -2961,8 +2980,10 @@ impl LaunchContext {
                 panic!("Unsupported platform")
             },
             ArgumentExpansionKey::LauncherName => OsStr::new("AuroraLauncher").into(),
-            ArgumentExpansionKey::LauncherVersion => OsStr::new("1.0.0").into(),
-            ArgumentExpansionKey::Classpath => std::env::join_paths(&self.classpath).unwrap().into(),
+            ArgumentExpansionKey::LauncherVersion => {
+                OsStr::new(option_env!("PANDORA_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))).into()
+            },
+            ArgumentExpansionKey::Classpath => join_paths_lossy(&self.classpath).into(),
             ArgumentExpansionKey::AuthPlayerName => OsStr::new(&*self.login_info.username).into(),
             ArgumentExpansionKey::VersionName => OsStr::new(&*self.configuration.minecraft_version).into(),
             ArgumentExpansionKey::GameDirectory => self.game_dir.as_os_str().into(),
@@ -2980,8 +3001,16 @@ impl LaunchContext {
             ArgumentExpansionKey::QuickPlayPath => OsStr::new("quickPlay/log.json").into(),
             ArgumentExpansionKey::UserProperties => OsStr::new("{}").into(),
             ArgumentExpansionKey::UserType => OsStr::new("msa").into(),
-            ArgumentExpansionKey::ResolutionWidth => OsString::from(format!("{}", self.rule_context.custom_resolution.unwrap().0)).into(),
-            ArgumentExpansionKey::ResolutionHeight => OsString::from(format!("{}", self.rule_context.custom_resolution.unwrap().1)).into(),
+            ArgumentExpansionKey::ResolutionWidth => self
+                .rule_context
+                .custom_resolution
+                .map(|(width, _)| OsString::from(width.to_string()).into())
+                .unwrap_or_else(|| OsStr::new("854").into()),
+            ArgumentExpansionKey::ResolutionHeight => self
+                .rule_context
+                .custom_resolution
+                .map(|(_, height)| OsString::from(height.to_string()).into())
+                .unwrap_or_else(|| OsStr::new("480").into()),
             ArgumentExpansionKey::QuickPlaySingleplayer => {
                 if let Some(QuickPlayLaunch::Singleplayer(target)) = &self.rule_context.quick_play {
                     target.into()
@@ -3007,6 +3036,29 @@ impl LaunchContext {
     }
 }
 
+fn join_paths_lossy<I, T>(paths: I) -> OsString
+where
+    I: IntoIterator<Item = T>,
+    T: AsRef<Path>,
+{
+    let collected: Vec<OsString> = paths.into_iter().map(|p| p.as_ref().as_os_str().to_os_string()).collect();
+    match std::env::join_paths(&collected) {
+        Ok(joined) => joined,
+        Err(err) => {
+            log::warn!("Classpath contains a path separator character ({err}); joining directly");
+            let sep = if cfg!(windows) { OsStr::new(";") } else { OsStr::new(":") };
+            let mut joined = OsString::new();
+            for (idx, item) in collected.iter().enumerate() {
+                if idx > 0 {
+                    joined.push(sep);
+                }
+                joined.push(item);
+            }
+            joined
+        },
+    }
+}
+
 fn path_is_normal(path: impl AsRef<Path>) -> bool {
     let components = path.as_ref().components();
 
@@ -3027,6 +3079,9 @@ fn expand_forge_argument<'a>(argument: &'a str, map: &FxHashMap<String, OsString
     let mut builder = OsString::new();
     let mut copied_to_builder = 0;
     for (i, character) in argument.char_indices() {
+        if i < copied_to_builder {
+            continue;
+        }
         if character == '{' {
             let remaining = &argument[i..];
             if let Some(end) = remaining.find('}') {
@@ -3036,12 +3091,12 @@ fn expand_forge_argument<'a>(argument: &'a str, map: &FxHashMap<String, OsString
                     builder.push(expanded);
                     copied_to_builder = i+end+1;
                 } else {
-                    panic!("Unsupported argument: {:?}", to_expand);
+                    log::warn!("Unsupported Forge argument placeholder: {:?}", to_expand);
                 }
             }
         }
     }
-    if !builder.is_empty() {
+    if copied_to_builder > 0 {
         builder.push(&argument[copied_to_builder..]);
         return Cow::Owned(builder);
     }

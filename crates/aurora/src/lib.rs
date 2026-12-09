@@ -4,6 +4,7 @@
 //! Releases come from the products' GitHub repositories. GitHub's published SHA-256 is the only trust anchor: a JAR
 //! is verified against it before its `fabric.mod.json` is read, and only verified JARs are handed to the launcher.
 
+pub mod args;
 pub mod benchmark;
 pub mod bisect;
 pub mod compat;

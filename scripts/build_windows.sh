@@ -9,6 +9,13 @@ fi
 version=${1#v}
 export PANDORA_RELEASE_VERSION=$version
 
+if [[ "${REQUIRE_SIGNING:-0}" == "1" ]]; then
+    if [[ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" || -z "$PANDORA_UPDATE_PUBKEY" ]]; then
+        echo "CARGO_PACKAGER_SIGN_PRIVATE_KEY and PANDORA_UPDATE_PUBKEY are required when REQUIRE_SIGNING=1"
+        exit 1
+    fi
+fi
+
 cargo build --release --frozen --target x86_64-pc-windows-msvc
 strip target/x86_64-pc-windows-msvc/release/aurora-launcher.exe
 
@@ -16,7 +23,10 @@ mkdir -p dist
 
 mv target/x86_64-pc-windows-msvc/release/aurora-launcher.exe dist/aurora-launcher.exe
 
-cargo install cargo-packager
+CARGO_PACKAGER_VERSION="0.11.8"
+if ! cargo packager --version 2>/dev/null | grep -Fq "$CARGO_PACKAGER_VERSION"; then
+    cargo install --locked cargo-packager --version "$CARGO_PACKAGER_VERSION"
+fi
 env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\
 '  "name": "aurora-launcher",'\
 '  "outDir": "./dist",'\

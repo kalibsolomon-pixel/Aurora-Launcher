@@ -405,11 +405,32 @@ impl Render for InstanceLogsSubpage {
         if let Some(clean_old_logs_text) = self.clean_old_logs_text.clone() {
             header = header.child(Button::new("cleanold").label(clean_old_logs_text).compact().small().on_click({
                 let backend_handle = self.backend_handle.clone();
-                let instance = self.instance.clone();
-                cx.listener(move |this, _, window, cx| {
-                    backend_handle.send(MessageToBackend::CleanupOldLogFiles { instance });
-                    this.get_log_files(window, cx);
-                })
+                let instance = self.instance;
+                let entity = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let backend_handle = backend_handle.clone();
+                    let entity = entity.clone();
+                    crate::modals::add_aurora::confirm_action(
+                        t::aurora::logs_clean_confirm_title(),
+                        t::aurora::logs_clean_confirm_body(),
+                        t::aurora::logs_clean_confirm_button(),
+                        move |window, cx| {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            backend_handle.send(MessageToBackend::CleanupOldLogFiles { instance, channel: tx });
+                            let entity = entity.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    let _ = rx.await;
+                                    let _ = entity.update_in(cx, |this, window, cx| {
+                                        this.get_log_files(window, cx);
+                                    });
+                                })
+                                .detach();
+                        },
+                        window,
+                        cx,
+                    );
+                }
             }));
         }
 

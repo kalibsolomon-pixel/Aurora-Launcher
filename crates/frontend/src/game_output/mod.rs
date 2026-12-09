@@ -1,4 +1,4 @@
-use std::{cell::RefCell, num::NonZeroUsize, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::VecDeque, num::NonZeroUsize, ops::Range, rc::Rc, sync::Arc};
 
 use ftree::FenwickTree;
 use gpui::{prelude::*, *};
@@ -115,7 +115,8 @@ fn log_match(
 pub struct GameOutput {
     font: Font,
     scroll_state: Rc<RefCell<GameOutputScrollState>>,
-    pending: Vec<GameOutputMsg>,
+    pending: VecDeque<GameOutputMsg>,
+    dropped_pending: usize,
     item_state: Option<GameOutputItemState>,
     time_column_width: Pixels,
     level_column_width: Pixels,
@@ -125,6 +126,19 @@ pub struct GameOutput {
 
 const MAX_LOG_ITEMS: usize = 20_000;
 const TRIM_LOG_BATCH: usize = 4_000;
+const MAX_PENDING_DRAIN_PER_TICK: usize = 4_096;
+
+/// Pushes a log message into `pending`, evicting the oldest entry if at capacity.
+/// Returns `true` when an older entry was dropped.
+fn push_bounded_pending(pending: &mut VecDeque<GameOutputMsg>, msg: GameOutputMsg, max_items: usize) -> bool {
+    let dropped = if pending.len() >= max_items {
+        pending.pop_front().is_some()
+    } else {
+        false
+    };
+    pending.push_back(msg);
+    dropped
+}
 
 impl GameOutput {
     pub fn new(
@@ -138,10 +152,17 @@ impl GameOutput {
                 };
                 let mut batch_len = 1usize;
                 _ = output.update(cx, |output, cx| {
-                    output.pending.push(msg);
+                    if push_bounded_pending(&mut output.pending, msg, MAX_LOG_ITEMS) {
+                        output.dropped_pending = output.dropped_pending.saturating_add(1);
+                    }
 
-                    while let Ok(msg) = receiver.try_recv() {
-                        output.pending.push(msg);
+                    while batch_len < MAX_PENDING_DRAIN_PER_TICK {
+                        let Ok(msg) = receiver.try_recv() else {
+                            break;
+                        };
+                        if push_bounded_pending(&mut output.pending, msg, MAX_LOG_ITEMS) {
+                            output.dropped_pending = output.dropped_pending.saturating_add(1);
+                        }
                         batch_len += 1;
                     }
 
@@ -163,6 +184,7 @@ impl GameOutput {
             },
             scroll_state: Default::default(),
             pending: Default::default(),
+            dropped_pending: 0,
             item_state: Some(GameOutputItemState {
                 items: Vec::new(),
                 last_scrolled_item: 0,
@@ -225,6 +247,21 @@ impl GameOutput {
         let Some(item_state) = &mut self.item_state else {
             return;
         };
+        if self.dropped_pending > 0 {
+            let dropped = std::mem::take(&mut self.dropped_pending);
+            let time = self
+                .pending
+                .front()
+                .map(|msg| msg.time)
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+            self.pending.push_front(GameOutputMsg {
+                time,
+                level: GameOutputLogLevel::Warn,
+                text: Arc::new([Arc::from(format!(
+                    "... {dropped} log lines were dropped while the output view was hidden ..."
+                ))]),
+            });
+        }
         for msg in self.pending.drain(..) {
             let shaped_level = match msg.level {
                 GameOutputLogLevel::Fatal => self.shaped_log_levels.as_ref().unwrap().fatal.clone(),
@@ -1290,5 +1327,27 @@ mod tests {
             log_match(LogSeverityFilter::Warn, GameOutputLogLevel::Fatal, "match", &lines),
             (false, Some((1, 2..7))),
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn pending_buffer_drops_oldest_entries_at_capacity() {
+        let mut pending = VecDeque::new();
+        let mut dropped = 0usize;
+        for i in 0..5 {
+            if push_bounded_pending(
+                &mut pending,
+                GameOutputMsg {
+                    time: i,
+                    level: GameOutputLogLevel::Info,
+                    text: Arc::new([Arc::from(format!("line {i}"))]),
+                },
+                3,
+            ) {
+                dropped += 1;
+            }
+        }
+        let times: Vec<i64> = pending.iter().map(|msg| msg.time).collect();
+        assert_eq!(times, vec![2, 3, 4]);
+        assert_eq!(dropped, 2);
     }
 }
