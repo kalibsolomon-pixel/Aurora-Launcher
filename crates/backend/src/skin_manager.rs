@@ -252,6 +252,13 @@ impl SkinManager {
         }
     }
 
+    /// Reloads the library after the user adds a skin. The file watcher's reload waits until the Skins page redraws,
+    /// which may not happen on its own after a slow add such as copying a player's skin.
+    pub fn skin_added(backend: &Arc<BackendState>) {
+        backend.skin_manager.read().skin_library_state.set_observed();
+        Self::skin_library_mark_dirty(backend, FolderChanges::all_dirty());
+    }
+
     pub fn load_skin_library(backend: &Arc<BackendState>) {
         let (all_dirty, dirty_paths) = {
             let mut skin_manager = backend.skin_manager.write();

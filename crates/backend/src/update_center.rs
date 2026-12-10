@@ -53,6 +53,26 @@ fn parse_sha256(hex_digest: &str) -> Option<[u8; 32]> {
     hex::decode_to_slice(hex_digest, &mut digest).ok().map(|()| digest)
 }
 
+/// Maps each selected `(instance, product)` to that product's content in the instance's current plan.
+pub(crate) fn resolve_selection(
+    plans: &[InstancePlan<InstanceID, InstanceContentID>],
+    items: &[(InstanceID, AuroraProduct)],
+) -> Vec<(InstanceID, InstanceContentID)> {
+    items
+        .iter()
+        .filter_map(|(id, product)| {
+            let plan = plans.iter().find(|plan| plan.id == *id)?;
+            // Prefer the copy with an update when a product is installed twice.
+            let found = plan
+                .products
+                .iter()
+                .filter(|planned| product_of(planned.product) == *product)
+                .min_by_key(|planned| !planned.is_pending())?;
+            Some((*id, found.content_id))
+        })
+        .collect()
+}
+
 /// Turns the selection into the batch's `(instance, content)` pairs in apply order.
 pub(crate) fn order_selection(
     plans: &[InstancePlan<InstanceID, InstanceContentID>],
@@ -253,9 +273,12 @@ impl BackendState {
 
     /// Applies the selected updates in order. Each update is its own transaction with rollback; one failure never
     /// stops the others. The selection is re-planned first so nothing that changed since the review is applied.
+    ///
+    /// The selection names products, not content IDs: every check reloads the mods folder, which renumbers its
+    /// content, so IDs from the review are stale by the time it is applied.
     pub async fn apply_aurora_update_batch(
         self: &Arc<Self>,
-        items: Vec<(InstanceID, InstanceContentID)>,
+        items: Vec<(InstanceID, AuroraProduct)>,
         conflict_resolution: AuroraConflictResolution,
         modal_action: ModalAction,
     ) -> Vec<UpdateCenterApplyResult> {
@@ -271,14 +294,12 @@ impl BackendState {
                 plans.push(plan);
             }
         }
-        let batch = order_selection(&plans, &items);
+        let selection = resolve_selection(&plans, &items);
+        let batch = order_selection(&plans, &selection);
         let mut results = Vec::with_capacity(items.len());
-        for (id, content_id) in &items {
-            if !batch.iter().any(|item| item.instance == *id && item.content_id == *content_id) {
+        for (id, product) in &items {
+            if !batch.iter().any(|item| item.instance == *id && product_of(item.product) == *product) {
                 let plan = plans.iter().find(|plan| plan.id == *id);
-                let product = plan
-                    .and_then(|plan| plan.products.iter().find(|product| product.content_id == *content_id))
-                    .map_or(AuroraProduct::Client, |product| product_of(product.product));
                 let reason = match plan.map(InstancePlan::status) {
                     Some(PlanStatus::Blocked(reason)) => reason.message(),
                     Some(PlanStatus::UpToDate) => "Already up to date.",
@@ -287,7 +308,7 @@ impl BackendState {
                 results.push(UpdateCenterApplyResult {
                     id: *id,
                     instance_name: Arc::from(plan.map_or("", |plan| plan.name.as_str())),
-                    product,
+                    product: *product,
                     result: Err(Arc::from(reason)),
                 });
             }
@@ -307,8 +328,19 @@ impl BackendState {
             } else if self.benchmarking.lock().contains(&item.instance) {
                 Err("A benchmark is running on this instance.".to_owned())
             } else {
-                self.try_apply_aurora_update_inner(item.instance, item.content_id, conflict_resolution, &modal_action)
-                    .await
+                // An earlier update in the batch may have reloaded this instance's mods folder.
+                match self.pending_aurora_content(item.instance, item.product).await {
+                    Some(content_id) => {
+                        self.try_apply_aurora_update_inner(
+                            item.instance,
+                            content_id,
+                            conflict_resolution,
+                            &modal_action,
+                        )
+                        .await
+                    },
+                    None => Err("The update is no longer available. Refresh the Update Center.".to_owned()),
+                }
             };
             step.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
             tracker.add_count(1);
@@ -398,5 +430,27 @@ mod tests {
         let both = [(instance(1), content(11)), (instance(1), content(10))];
         let order: Vec<_> = order_selection(&plans, &both).into_iter().map(|item| item.product).collect();
         assert_eq!(order, vec![Product::Client, Product::Ephemera]);
+
+        // The selection names products, so it still resolves after a reload renumbers the content.
+        let selection = [
+            (instance(1), AuroraProduct::Ephemera),
+            (instance(1), AuroraProduct::Client),
+            (instance(3), AuroraProduct::Client),
+            (instance(3), AuroraProduct::Ephemera),
+            (instance(4), AuroraProduct::Client),
+        ];
+        assert_eq!(
+            resolve_selection(&plans, &selection),
+            vec![
+                (instance(1), content(11)),
+                (instance(1), content(10)),
+                (instance(3), content(30)),
+            ]
+        );
+        let batch = order_selection(&plans, &resolve_selection(&plans, &selection));
+        assert_eq!(
+            batch.iter().map(|item| (item.content_id, item.product)).collect::<Vec<_>>(),
+            vec![(content(10), Product::Client), (content(11), Product::Ephemera)]
+        );
     }
 }

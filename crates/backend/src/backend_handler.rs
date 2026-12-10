@@ -2400,7 +2400,9 @@ impl BackendState {
                 if let Err(err) = crate::fs::write_safe(&path, &bytes) {
                     log::error!("Error while saving skin: {:?}", err);
                     self.send.send_error("Error while saving skin, see logs for more details");
+                    return;
                 }
+                SkinManager::skin_added(&self);
             },
             MessageToBackend::CopyPlayerSkin { username } => {
                 let lookup_url = format!(
@@ -2535,7 +2537,9 @@ impl BackendState {
                 if let Err(err) = crate::fs::write_safe(&path, &bytes) {
                     log::error!("CopyPlayerSkin: failed to save skin: {:?}", err);
                     self.send.send_error("Error while saving skin, see logs for more details");
+                    return;
                 }
+                SkinManager::skin_added(&self);
             },
             MessageToBackend::Login { account, modal_action } => {
                 let this = self.clone();

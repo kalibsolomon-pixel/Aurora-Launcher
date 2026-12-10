@@ -3,7 +3,7 @@
 //! instances they selected. Each update then runs through the same transactional path as a single update.
 
 use bridge::{
-    instance::{InstanceContentID, InstanceID},
+    instance::InstanceID,
     message::{
         AuroraConflictResolution, AuroraProduct, MessageToBackend, UpdateCenterApplyResult, UpdateCenterInstancePlan,
         UpdateCenterPlan, UpdateCenterStatus,
@@ -49,7 +49,7 @@ fn product_name(product: AuroraProduct) -> &'static str {
 }
 
 /// The pending, reviewed updates of the selected instances, in the order the backend applies them.
-fn selected_items(plan: &UpdateCenterPlan, selected: &FxHashSet<InstanceID>) -> Vec<(InstanceID, InstanceContentID)> {
+fn selected_items(plan: &UpdateCenterPlan, selected: &FxHashSet<InstanceID>) -> Vec<(InstanceID, AuroraProduct)> {
     plan.instances
         .iter()
         .filter(|instance| selected.contains(&instance.id) && instance.status == UpdateCenterStatus::Pending)
@@ -58,7 +58,7 @@ fn selected_items(plan: &UpdateCenterPlan, selected: &FxHashSet<InstanceID>) -> 
                 .products
                 .iter()
                 .filter(|product| product.target_version.is_some() && product.error.is_none())
-                .map(move |product| (instance.id, product.content_id))
+                .map(move |product| (instance.id, product.product))
         })
         .collect()
 }

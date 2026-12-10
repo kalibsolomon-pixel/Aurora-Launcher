@@ -408,6 +408,31 @@ impl BackendState {
         })
     }
 
+    /// The current content ID of `product`'s installed JAR that has a checked update. Content IDs change whenever the
+    /// mods folder reloads, so batch updates look them up right before use.
+    pub(crate) async fn pending_aurora_content(
+        self: &Arc<Self>,
+        instance_id: InstanceID,
+        product: Product,
+    ) -> Option<InstanceContentID> {
+        let content = Instance::load_content(self.clone(), instance_id, ContentFolder::Mods).await?;
+        let (loader, version) = {
+            let mut state = self.instance_state.write();
+            let config = state.instances.get_mut(instance_id)?.configuration.get();
+            (config.loader, config.minecraft_version)
+        };
+        let updates = self.mod_metadata_manager.updates.read();
+        content
+            .iter()
+            .find(|summary| {
+                summary.content_summary.id.as_deref().and_then(Product::from_mod_id) == Some(product) && {
+                    let key = ContentUpdateKey { hash: summary.content_summary.hash, loader, version };
+                    matches!(updates.get(&key), Some(ContentUpdateAction::Aurora(_)))
+                }
+            })
+            .map(|summary| summary.id)
+    }
+
     pub(crate) async fn try_apply_aurora_update_inner(
         self: &Arc<Self>,
         instance_id: InstanceID,

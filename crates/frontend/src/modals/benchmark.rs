@@ -40,6 +40,8 @@ const RUN_LENGTHS: [u32; 3] = [30, 60, 120];
 const LOAD_ALLOWANCES: [u32; 3] = [30, 60, 90];
 const MAX_TARGET_WORLDS: usize = 5;
 const BAR_HEIGHT: Rems = rems(0.875);
+/// Wide enough for a configuration's Ephemera and performance-mode pickers to sit on one row.
+const DIALOG_WIDTH: Pixels = px(640.0);
 /// A change smaller than this is shown as neutral, since run-to-run noise is about this large.
 const NOISE_PERCENT: f64 = 2.0;
 
@@ -263,15 +265,28 @@ impl BenchmarkModalState {
             ));
         }
         let muted = cx.theme().muted_foreground;
+        // Each configuration is one row; the two pickers wrap onto separate lines rather than overlap when narrow.
         v_flex()
-            .flex_1()
-            .min_w_0()
             .gap(SPACE_2)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::benchmark_config(name)))
-            .child(div().text_xs().text_color(muted).child("Ephemera"))
-            .child(ephemera)
-            .child(div().text_xs().text_color(muted).child(t::aurora::benchmark_mode()))
-            .child(mode)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(SPACE_3)
+                    .child(
+                        v_flex()
+                            .gap(SPACE_1)
+                            .child(div().text_xs().text_color(muted).child("Ephemera"))
+                            .child(ephemera),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(SPACE_1)
+                            .child(div().text_xs().text_color(muted).child(t::aurora::benchmark_mode()))
+                            .child(mode),
+                    ),
+            )
     }
 
     fn seconds_picker(
@@ -446,17 +461,13 @@ impl BenchmarkModalState {
             .overflow_y_scrollbar()
             .child(div().text_xs().text_color(muted).child(t::aurora::benchmark_desc()))
             .child(presets)
-            .child(
-                h_flex()
-                    .gap(SPACE_3)
-                    .items_start()
-                    .child(self.variant_picker(Side::A, cx))
-                    .child(self.variant_picker(Side::B, cx)),
-            )
+            .child(self.variant_picker(Side::A, cx))
+            .child(self.variant_picker(Side::B, cx))
             .child(div().text_xs().text_color(muted).child(t::aurora::benchmark_target()))
             .child(self.target_picker(cx))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(SPACE_3)
                     .child(
                         v_flex()
@@ -542,6 +553,7 @@ impl BenchmarkModalState {
             .keyboard(!self.running)
             .close_button(!self.running)
             .title(t::aurora::benchmark_title())
+            .width(DIALOG_WIDTH)
             .child(body)
             .footer(
                 h_flex()

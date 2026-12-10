@@ -122,9 +122,10 @@ pub enum MessageToBackend {
     PlanAuroraUpdates {
         channel: tokio::sync::oneshot::Sender<UpdateCenterPlan>,
     },
-    /// Applies the selected reviewed updates one instance at a time through the transactional update path.
+    /// Applies the selected reviewed updates one instance at a time through the transactional update path. Items name
+    /// products rather than content IDs, which change whenever the mods folder reloads.
     ApplyAuroraUpdateBatch {
-        items: Vec<(InstanceID, InstanceContentID)>,
+        items: Vec<(InstanceID, AuroraProduct)>,
         conflict_resolution: AuroraConflictResolution,
         modal_action: ModalAction,
         channel: tokio::sync::oneshot::Sender<Vec<UpdateCenterApplyResult>>,
