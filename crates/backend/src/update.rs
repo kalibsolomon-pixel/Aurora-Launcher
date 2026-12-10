@@ -325,18 +325,26 @@ fn try_canonicalize(path: &Path) -> Option<PathBuf> {
 
 // Windows doesn't like replacing currently running executables, so we spawn a powershell script that waits for the
 // program to exit. Paths are passed through environment variables, never interpolated into the script.
+//
+// The launcher may already have exited by the time powershell starts, which makes Wait-Process fail, so its result
+// is ignored. The move is retried for a while because the executable can stay locked briefly after exit.
 #[cfg(windows)]
 fn launch_update_helper(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_data: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
     let mut script = format!(
-        "Write-Host 'Waiting for launcher to close...'; \
-         Wait-Process -Id {} -ErrorAction SilentlyContinue; \
-         if ($?) {{ Move-Item -LiteralPath $env:AURORA_UPDATE_SOURCE -Destination $env:AURORA_UPDATE_DEST -Force",
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; \
+         $moved = $false; \
+         for ($i = 0; $i -lt 60; $i++) {{ \
+             try {{ Move-Item -LiteralPath $env:AURORA_UPDATE_SOURCE -Destination $env:AURORA_UPDATE_DEST -Force -ErrorAction Stop; $moved = $true; break }} \
+             catch {{ Start-Sleep -Milliseconds 500 }} \
+         }}",
         std::process::id()
     );
     if old_exe_path != new_exe_path {
-        script.push_str("; if ($?) { Remove-Item -LiteralPath $env:AURORA_UPDATE_OLD -Force }");
+        script.push_str("; if ($moved) { Remove-Item -LiteralPath $env:AURORA_UPDATE_OLD -Force }");
     }
-    script.push_str(" }");
 
     log::info!(
         "Running update helper with powershell.exe: {} (source {:?}, destination {:?}, old {:?})",
@@ -349,6 +357,7 @@ fn launch_update_helper(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_da
         .arg("-NonInteractive")
         .arg("-Command")
         .arg(script)
+        .creation_flags(CREATE_NO_WINDOW)
         .env("AURORA_UPDATE_SOURCE", new_exe_data)
         .env("AURORA_UPDATE_DEST", &new_exe_path);
     if old_exe_path != new_exe_path {
