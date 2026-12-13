@@ -2613,7 +2613,7 @@ impl BackendState {
         id: InstanceID,
         quick_play: Option<QuickPlayLaunch>,
         offline: bool,
-        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
+        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::broadcast::Receiver<GameOutputMsg>>>,
         modal_action: ModalAction
     ) {
         let Ok(maintenance) = self.maintenance.try_acquire() else {

@@ -5369,6 +5369,8 @@ en = "Smoother frame times: a low-latency garbage collector on Java 17 and newer
 en = "Suggested for this machine: ${amount: &str} MiB"
 [aurora.memory_advice_none]
 en = "Too little memory is free right now to suggest a size."
+[aurora.memory_advice_custom]
+en = "Your JVM flags set the maximum memory. Remove -Xmx or -XX:MaxHeapSize from those flags to use the launcher's suggestion."
 [aurora.memory_advice_apply]
 en = "Use suggestion"
 [aurora.window]

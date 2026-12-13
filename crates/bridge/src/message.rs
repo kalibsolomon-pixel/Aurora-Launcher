@@ -281,14 +281,14 @@ pub enum MessageToBackend {
         id: InstanceID,
         quick_play: Option<QuickPlayLaunch>,
         offline: bool,
-        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
+        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::broadcast::Receiver<GameOutputMsg>>>,
         modal_action: ModalAction,
     },
     StartQuickplayInstance {
         preset: QuickplayPreset,
         minecraft_version: Ustr,
         quick_play: Option<QuickPlayLaunch>,
-        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
+        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::broadcast::Receiver<GameOutputMsg>>>,
         modal_action: ModalAction,
     },
     RequestLoadWorlds {
@@ -806,6 +806,7 @@ pub enum UrlOrFile {
     }
 }
 
+#[derive(Clone)]
 pub struct GameOutputMsg {
     pub time: i64,
     pub level: GameOutputLogLevel,

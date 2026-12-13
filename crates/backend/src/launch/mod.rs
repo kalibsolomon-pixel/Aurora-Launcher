@@ -94,7 +94,7 @@ pub struct PreparedLaunch {
     assets_index_name: String,
     classpath: Vec<PathBuf>,
     log_configuration: Option<OsString>,
-    performance_arguments: Vec<String>,
+    performance_java_major: Option<u32>,
     rule_context: LaunchRuleContext,
 }
 
@@ -282,19 +282,15 @@ impl Launcher {
             }
         }
 
-        let performance_arguments = if instance_info.performance_mode == PerformanceMode::Performance {
+        let performance_java_major = if instance_info.performance_mode == PerformanceMode::Performance {
             let launch_wrapper = self.launch_wrapper.clone();
             let binary = java_path.clone();
-            let java_major = tokio::task::spawn_blocking(move || java_major_version(&launch_wrapper, &binary))
+            tokio::task::spawn_blocking(move || java_major_version(&launch_wrapper, &binary))
                 .await
                 .ok()
-                .flatten();
-            let total_mib = aurora::performance::host_memory().map(|memory| memory.total_mib.min(u32::MAX as u64) as u32);
-            let arguments = performance_arguments(&instance_info, java_major, total_mib);
-            log::info!("Performance mode (Java {java_major:?}): {arguments:?}");
-            arguments
+                .flatten()
         } else {
-            Vec::new()
+            None
         };
 
         Ok(PreparedLaunch {
@@ -306,7 +302,7 @@ impl Launcher {
             assets_index_name,
             classpath,
             log_configuration,
-            performance_arguments,
+            performance_java_major,
             rule_context: launch_rule_context,
         })
     }
@@ -333,7 +329,7 @@ impl Launcher {
             assets_index_name: prepared.assets_index_name,
             classpath: prepared.classpath,
             log_configuration: prepared.log_configuration,
-            performance_arguments: prepared.performance_arguments,
+            performance_java_major: prepared.performance_java_major,
             rule_context: prepared.rule_context,
             login_info,
         };
@@ -2397,37 +2393,31 @@ impl LaunchRuleContext {
     }
 }
 
-/// The low-latency collector preset for Performance mode on a machine with `total_mib` of memory. Nothing when the
-/// user's JVM arguments already choose a collector, the Java version is unknown or older than 17, or the machine or
-/// heap is too small.
-fn performance_arguments(configuration: &InstanceConfiguration, java_major: Option<u32>, total_mib: Option<u32>) -> Vec<String> {
-    use aurora::performance::{gc_preset_arguments, has_conflicting_collector_flag, has_initial_heap_flag, select_gc_preset};
-
-    let Some(java_major) = java_major else {
-        return Vec::new();
-    };
-    let user_flags: Vec<String> = match &configuration.jvm_flags {
-        Some(jvm_flags) if jvm_flags.enabled => aurora::args::split_command_args(&jvm_flags.flags)
-            .unwrap_or_else(|_| jvm_flags.flags.split_whitespace().map(str::to_owned).collect()),
+/// Parse custom flags once so the memory policy and the child JVM see the same values.
+fn instance_jvm_arguments(
+    configuration: &InstanceConfiguration,
+    java_major: Option<u32>,
+    host: Option<aurora::performance::HostMemory>,
+) -> Vec<String> {
+    let user_flags = match &configuration.jvm_flags {
+        Some(jvm_flags) if jvm_flags.enabled => {
+            aurora::args::split_command_args(&jvm_flags.flags).unwrap_or_else(|err| {
+                log::warn!("Invalid JVM flags quoting ({err}); falling back to whitespace split");
+                jvm_flags.flags.split_whitespace().map(str::to_owned).collect()
+            })
+        },
         _ => Vec::new(),
     };
-    if has_conflicting_collector_flag(user_flags.iter().map(String::as_str)) {
-        return Vec::new();
+    let memory = configuration.memory.filter(|m| m.enabled).map(|m| (m.min, m.max));
+    let performance = host
+        .zip(java_major)
+        .filter(|_| configuration.performance_mode == PerformanceMode::Performance);
+    let mut args = aurora::performance::memory_arguments(memory, performance, &user_flags);
+    if performance.is_some() {
+        log::info!("Performance mode (Java {java_major:?}): {args:?}");
     }
-    let memory = configuration.memory.filter(|memory| memory.enabled);
-    // Without a set heap the JVM takes a quarter of the machine's memory, and the launcher never pins a heap the user
-    // did not choose.
-    let heap_mib = match memory {
-        Some(memory) => memory.max.max(memory.min).max(128),
-        None => total_mib.map_or(0, |total| total / 4),
-    };
-    let Some(mut preset) = select_gc_preset(total_mib, heap_mib, java_major) else {
-        return Vec::new();
-    };
-    if memory.is_none() || has_initial_heap_flag(user_flags.iter().map(String::as_str)) {
-        preset.pin_initial_heap_and_pretouch = false;
-    }
-    gc_preset_arguments(preset, heap_mib)
+    args.extend(user_flags);
+    args
 }
 
 #[cfg(test)]
@@ -2437,37 +2427,128 @@ mod performance_tests {
         loader::Loader,
     };
 
-    use super::performance_arguments;
+    use super::{PerformanceMode, instance_jvm_arguments};
+
+    const HOST: Option<aurora::performance::HostMemory> = Some(aurora::performance::HostMemory {
+        total_mib: 16384,
+        available_mib: 12288,
+    });
 
     fn configuration(memory_mib: Option<u32>, jvm_flags: &str) -> InstanceConfiguration {
         let mut configuration = InstanceConfiguration::new("1.21.11".into(), Loader::Fabric);
-        configuration.memory = memory_mib.map(|max| InstanceMemoryConfiguration { enabled: true, min: 512, max });
-        configuration.jvm_flags = Some(InstanceJvmFlagsConfiguration { enabled: true, flags: jvm_flags.into() });
+        configuration.performance_mode = PerformanceMode::Performance;
+        configuration.memory = memory_mib.map(|max| InstanceMemoryConfiguration {
+            enabled: true,
+            min: 512,
+            max,
+        });
+        configuration.jvm_flags = Some(InstanceJvmFlagsConfiguration {
+            enabled: true,
+            flags: jvm_flags.into(),
+        });
         configuration
+    }
+
+    #[test]
+    fn explicit_heap_flags_replace_conflicting_instance_sizes() {
+        for mode in PerformanceMode::ALL {
+            for flags in ["-Xmx2g", "-XX:MaxHeapSize=2048M", "-XX:InitialHeapSize=512m", "-Xms1g"] {
+                let mut config = configuration(Some(8192), flags);
+                config.performance_mode = mode;
+                config.memory.as_mut().unwrap().min = 4096;
+                let args = instance_jvm_arguments(&config, Some(25), HOST);
+                assert!(!args.iter().any(|arg| arg == "-Xms4096m"), "{mode:?}: {args:?}");
+                assert_eq!(args.last().unwrap(), flags);
+            }
+        }
     }
 
     #[test]
     fn a_chosen_heap_is_pinned_and_pre_touched() {
         assert_eq!(
-            performance_arguments(&configuration(Some(4096), ""), Some(21), Some(16384)),
-            ["-Xms4096m", "-XX:+AlwaysPreTouch", "-XX:+UseZGC", "-XX:+ZGenerational"]
+            instance_jvm_arguments(&configuration(Some(4096), ""), Some(21), HOST),
+            [
+                "-Xmx4096m",
+                "-Xms4096m",
+                "-XX:+AlwaysPreTouch",
+                "-XX:+UseZGC",
+                "-XX:+ZGenerational"
+            ]
         );
     }
 
     #[test]
-    fn the_users_own_choices_win() {
-        let total = Some(16384);
-        assert!(performance_arguments(&configuration(Some(4096), "-XX:+UseShenandoahGC"), Some(21), total).is_empty());
-        assert_eq!(performance_arguments(&configuration(Some(4096), "-Xms1g"), Some(25), total), ["-XX:+UseZGC"]);
-        // No heap set: the JVM's own quarter of the machine is sized against, but never pinned.
-        assert_eq!(performance_arguments(&configuration(None, ""), Some(25), total), ["-XX:+UseZGC"]);
+    fn automatic_pinning_preserves_custom_heap_elasticity() {
+        for flag in ["-XX:SoftMaxHeapSize=2g", "-XX:ZUncommitDelay=60", "-XX:+ZUncommit"] {
+            assert_eq!(
+                instance_jvm_arguments(&configuration(Some(4096), flag), Some(25), HOST),
+                ["-Xms512m", "-Xmx4096m", "-XX:+UseZGC", flag]
+            );
+        }
+        for (java, flag) in [(25, "-XX:InitialRAMPercentage=1.5"), (17, "-XX:InitialRAMFraction=64")] {
+            for mode in PerformanceMode::ALL {
+                let mut cfg = configuration(Some(4096), flag);
+                cfg.performance_mode = mode;
+                let args = instance_jvm_arguments(&cfg, Some(java), HOST);
+                assert!(args.iter().any(|arg| arg == "-Xmx4096m"));
+                assert!(!args.iter().any(|arg| arg.starts_with("-Xms") || arg == "-XX:+AlwaysPreTouch"));
+                assert_eq!(args.last().unwrap(), flag);
+            }
+        }
     }
 
     #[test]
-    fn nothing_without_a_suitable_java_or_machine() {
-        assert!(performance_arguments(&configuration(Some(4096), ""), None, Some(16384)).is_empty());
-        assert!(performance_arguments(&configuration(Some(4096), ""), Some(8), Some(16384)).is_empty());
-        assert!(performance_arguments(&configuration(Some(4096), ""), Some(21), None).is_empty());
+    fn relative_heap_limits_reach_java_without_a_saved_heap_override() {
+        for (java, flag) in [(25, "-XX:MaxRAMPercentage=25.0"), (17, "-XX:MaxRAMFraction=4")] {
+            for mode in PerformanceMode::ALL {
+                let mut cfg = configuration(Some(4096), &format!("-XX:MaxRAM=8g {flag}"));
+                cfg.performance_mode = mode;
+                let args = instance_jvm_arguments(&cfg, Some(java), HOST);
+                assert!(!args.iter().any(|arg| arg.starts_with("-Xm") || arg == "-XX:+AlwaysPreTouch"));
+                assert_eq!(args.contains(&"-XX:+UseG1GC".to_owned()), mode == PerformanceMode::Performance);
+                assert_eq!(&args[args.len() - 2..], ["-XX:MaxRAM=8g", flag]);
+            }
+        }
+    }
+
+    #[test]
+    fn custom_heap_caps_do_not_get_an_incompatible_initial_heap() {
+        for flags in ["-Xmx2g", "-XX:MaxHeapSize=2048M", "-Xmx8g -Xmx2097152k"] {
+            let args = instance_jvm_arguments(&configuration(Some(4096), flags), Some(25), HOST);
+            assert_eq!(args[0], "-Xms512m");
+            assert_eq!(args[1], "-XX:+UseG1GC", "{flags}: {args:?}");
+            assert!(!args.iter().any(|arg| arg == "-Xmx4096m" || arg == "-XX:+AlwaysPreTouch"));
+        }
+    }
+
+    #[test]
+    fn the_users_own_choices_win() {
+        assert_eq!(
+            instance_jvm_arguments(&configuration(Some(4096), "-XX:+UseShenandoahGC"), Some(21), HOST),
+            ["-Xms512m", "-Xmx4096m", "-XX:+UseShenandoahGC"]
+        );
+        assert_eq!(
+            instance_jvm_arguments(&configuration(Some(4096), "-Xms1g"), Some(25), HOST),
+            ["-Xmx4096m", "-XX:+UseZGC", "-Xms1g"]
+        );
+        assert_eq!(instance_jvm_arguments(&configuration(None, ""), Some(25), HOST), ["-XX:+UseZGC"]);
+    }
+
+    #[test]
+    fn no_preset_without_a_suitable_java_or_machine() {
+        for (java, host) in [(None, HOST), (Some(8), HOST), (Some(21), None)] {
+            let args = instance_jvm_arguments(&configuration(Some(4096), ""), java, host);
+            assert_eq!(args, ["-Xms512m", "-Xmx4096m"]);
+        }
+    }
+
+    #[test]
+    fn quoted_values_and_disabled_flags_follow_the_command_line() {
+        let mut cfg = configuration(Some(4096), r#"-Dlabel="my world" "-Xmx2g""#);
+        cfg.performance_mode = PerformanceMode::Balanced;
+        assert_eq!(instance_jvm_arguments(&cfg, Some(25), HOST), ["-Xms512m", "-Dlabel=my world", "-Xmx2g"]);
+        cfg.jvm_flags.as_mut().unwrap().enabled = false;
+        assert_eq!(instance_jvm_arguments(&cfg, Some(25), HOST), ["-Xms512m", "-Xmx4096m"]);
     }
 
     #[test]
@@ -2618,7 +2699,7 @@ pub struct LaunchContext {
     pub assets_index_name: String,
     pub classpath: Vec<PathBuf>,
     pub log_configuration: Option<OsString>,
-    pub performance_arguments: Vec<String>,
+    pub performance_java_major: Option<u32>,
     pub rule_context: LaunchRuleContext,
     pub login_info: MinecraftLoginInfo,
 }
@@ -2760,29 +2841,10 @@ impl LaunchContext {
             command.arg(log_configuration.to_os_string());
         }
 
-        if let Some(memory) = &self.configuration.memory && memory.enabled {
-            command.arg(format!("-Xms{}m", memory.min));
-            command.arg(format!("-Xmx{}m", memory.max.max(memory.min).max(128)));
-        }
-
-        for argument in &self.performance_arguments {
-            command.arg(argument.clone());
-        }
-
-        if let Some(jvm_flags) = &self.configuration.jvm_flags && jvm_flags.enabled {
-            match aurora::args::split_command_args(&jvm_flags.flags) {
-                Ok(split) => {
-                    for arg in split {
-                        command.arg(arg);
-                    }
-                },
-                Err(err) => {
-                    log::warn!("Invalid JVM flags quoting ({err}); falling back to whitespace split");
-                    for arg in jvm_flags.flags.split_whitespace() {
-                        command.arg(arg.to_string());
-                    }
-                },
-            }
+        // Available memory can change while downloads and launch preparation are in progress.
+        let host = self.performance_java_major.and_then(|_| aurora::performance::host_memory());
+        for argument in instance_jvm_arguments(&self.configuration, self.performance_java_major, host) {
+            command.arg(argument);
         }
 
         command.arg("com.moulberry.pandora.LaunchWrapper");

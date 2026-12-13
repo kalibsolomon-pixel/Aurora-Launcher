@@ -181,10 +181,21 @@ Done so far:
 - Performance modes: `crates/aurora/src/performance.rs` carries 2.x's collector
   preset and memory advice with their thresholds. Performance mode adds
   Generational ZGC (Java 21 and newer, at least 6 GiB of machine memory and a
-  4 GiB heap) or a tuned G1 (Java 17 and newer), pins and pre-touches the heap
-  only when the user set one and the machine has 2 GiB to spare above it, and
-  on Windows opts the game out of power throttling. User JVM arguments that
-  choose a collector or an initial heap win. The Java version is asked of the
+  4 GiB heap) or a tuned G1 (Java 17 and newer). It pins and pre-touches the
+  configured heap only when at least 2 GiB of available memory would remain.
+  Explicit JVM heap sizes, pre-touch settings, a soft heap limit or an
+  explicit request to return unused ZGC memory disable automatic pinning.
+  A soft limit leaves the configured hard maximum in place. A custom
+  initial RAM percentage or fraction takes precedence over the saved minimum.
+  The last explicit maximum in bytes takes priority over a RAM percentage
+  or fraction. With only a relative maximum, Java sets both heap sizes.
+  Performance mode estimates that maximum from the RAM budget (`MaxRAM`
+  or system memory) to choose the collector. In every mode
+  a custom maximum replaces the saved maximum and hides the suggestion.
+  A saved minimum is omitted when it exceeds the custom maximum or the JVM
+  flags already specify an initial or minimum heap size. An explicit
+  collector takes precedence. On Windows the launcher also opts the game
+  out of power throttling. The Java version is asked of the
   binary actually launched, so custom Java is covered. Efficient and Balanced
   change nothing at launch; every mode sets what the memory suggestion aims
   for (1.5, 2 and 4 GiB), applied only with "Use suggestion". 2.x's Custom

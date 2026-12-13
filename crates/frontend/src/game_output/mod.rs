@@ -12,6 +12,7 @@ use gpui_component::{
 };
 use lru::LruCache;
 use rustc_hash::FxBuildHasher;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use bridge::{game_output::GameOutputLogLevel, message::GameOutputMsg};
 
@@ -127,6 +128,13 @@ pub struct GameOutput {
 const MAX_LOG_ITEMS: usize = 20_000;
 const TRIM_LOG_BATCH: usize = 4_000;
 const MAX_PENDING_DRAIN_PER_TICK: usize = 4_096;
+const LOG_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+
+fn log_refresh_delay(last: Option<std::time::Instant>, now: std::time::Instant) -> std::time::Duration {
+    last.map_or(std::time::Duration::ZERO, |start| {
+        LOG_REFRESH_INTERVAL.saturating_sub(now.duration_since(start))
+    })
+}
 
 /// Pushes a log message into `pending`, evicting the oldest entry if at capacity.
 /// Returns `true` when an older entry was dropped.
@@ -140,37 +148,59 @@ fn push_bounded_pending(pending: &mut VecDeque<GameOutputMsg>, msg: GameOutputMs
     dropped
 }
 
+fn skipped_logs(count: u64) -> GameOutputMsg {
+    GameOutputMsg {
+        time: chrono::Utc::now().timestamp_millis(),
+        level: GameOutputLogLevel::Warn,
+        text: Arc::new([Arc::from(format!(
+            "... skipped {count} messages while live output was busy ..."
+        ))]),
+    }
+}
+
+// Painting drains pending. Until then a single invalidation covers every incoming batch,
+// including messages collected while the live output tab is hidden.
+fn queue_log_batch(
+    pending: &mut VecDeque<GameOutputMsg>,
+    dropped: &mut usize,
+    first: GameOutputMsg,
+    receiver: &mut tokio::sync::broadcast::Receiver<GameOutputMsg>,
+) -> bool {
+    let needs_paint = pending.is_empty();
+    let rest = std::iter::from_fn(|| match receiver.try_recv() {
+        Ok(msg) => Some(msg),
+        Err(TryRecvError::Lagged(count)) => Some(skipped_logs(count)),
+        Err(TryRecvError::Empty | TryRecvError::Closed) => None,
+    });
+    for msg in std::iter::once(first).chain(rest).take(MAX_PENDING_DRAIN_PER_TICK) {
+        if push_bounded_pending(pending, msg, MAX_LOG_ITEMS) {
+            *dropped = dropped.saturating_add(1);
+        }
+    }
+    needs_paint
+}
+
 impl GameOutput {
-    pub fn new(
-        mut receiver: tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>,
-        cx: &mut Context<Self>
-    ) -> Self {
+    pub fn new(mut receiver: tokio::sync::broadcast::Receiver<GameOutputMsg>, cx: &mut Context<Self>) -> Self {
         let task = cx.spawn(async move |output, cx| {
+            let mut last_batch = None;
             loop {
-                let Some(msg) = receiver.recv().await else {
-                    return;
+                let msg = match receiver.recv().await {
+                    Ok(msg) => msg,
+                    Err(RecvError::Lagged(count)) => skipped_logs(count),
+                    Err(RecvError::Closed) => return,
                 };
-                let mut batch_len = 1usize;
-                _ = output.update(cx, |output, cx| {
-                    if push_bounded_pending(&mut output.pending, msg, MAX_LOG_ITEMS) {
-                        output.dropped_pending = output.dropped_pending.saturating_add(1);
-                    }
-
-                    while batch_len < MAX_PENDING_DRAIN_PER_TICK {
-                        let Ok(msg) = receiver.try_recv() else {
-                            break;
-                        };
-                        if push_bounded_pending(&mut output.pending, msg, MAX_LOG_ITEMS) {
-                            output.dropped_pending = output.dropped_pending.saturating_add(1);
-                        }
-                        batch_len += 1;
-                    }
-
-                    cx.notify();
-                });
-                if batch_len > 32 {
-                    cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
+                // Wait only after receiving a message. Quiet sessions have no periodic wakeups.
+                let delay = log_refresh_delay(last_batch, std::time::Instant::now());
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
                 }
+                last_batch = Some(std::time::Instant::now());
+                _ = output.update(cx, |output, cx| {
+                    if queue_log_batch(&mut output.pending, &mut output.dropped_pending, msg, &mut receiver) {
+                        cx.notify();
+                    }
+                });
             }
         });
 
@@ -1302,6 +1332,57 @@ impl Render for GameOutputRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn live_output_only_waits_for_the_remainder_of_a_busy_interval() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        assert_eq!(log_refresh_delay(None, start), Duration::ZERO);
+        assert_eq!(
+            log_refresh_delay(Some(start), start + Duration::from_millis(13)),
+            Duration::from_millis(20)
+        );
+        assert_eq!(log_refresh_delay(Some(start), start + Duration::from_secs(1)), Duration::ZERO);
+    }
+
+    #[::core::prelude::v1::test]
+    fn live_output_requests_one_paint_until_drained_and_keeps_the_last_batch() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(2);
+        let mut pending = VecDeque::new();
+        let mut dropped = 0;
+        let line = |time| GameOutputMsg {
+            time,
+            level: GameOutputLogLevel::Info,
+            text: Arc::new([]),
+        };
+        assert!(queue_log_batch(&mut pending, &mut dropped, line(0), &mut receiver));
+        for time in 2..=4 {
+            assert!(sender.send(line(time)).is_ok());
+        }
+        drop(sender);
+        assert!(!queue_log_batch(&mut pending, &mut dropped, line(1), &mut receiver));
+        assert_eq!(pending.len(), 5);
+        assert!(pending[2].text[0].contains("skipped 1 messages"));
+        assert_eq!((pending[3].time, pending[4].time), (3, 4));
+        assert_eq!(dropped, 0);
+        pending.clear();
+        assert!(queue_log_batch(&mut pending, &mut dropped, line(5), &mut receiver));
+    }
+
+    #[::core::prelude::v1::test]
+    fn live_output_leaves_overflow_for_the_next_refresh() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(MAX_PENDING_DRAIN_PER_TICK);
+        let mut pending = VecDeque::new();
+        let mut dropped = 0;
+        let msg = skipped_logs(1);
+        for _ in 0..MAX_PENDING_DRAIN_PER_TICK {
+            assert!(sender.send(msg.clone()).is_ok());
+        }
+        assert!(queue_log_batch(&mut pending, &mut dropped, msg, &mut receiver));
+        assert_eq!(pending.len(), MAX_PENDING_DRAIN_PER_TICK);
+        assert_eq!(receiver.len(), 1);
+        assert_eq!(dropped, 0);
+    }
 
     #[::core::prelude::v1::test]
     fn paused_tail_stays_paused_at_the_bottom() {

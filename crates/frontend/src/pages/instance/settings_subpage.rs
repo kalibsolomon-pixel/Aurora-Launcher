@@ -57,6 +57,7 @@ pub struct InstanceSettingsSubpage {
     wrapper_command_enabled: bool,
     wrapper_command_input_state: Entity<TextareaState>,
     jvm_flags_enabled: bool,
+    jvm_overrides_heap: bool,
     jvm_flags_input_state: Entity<TextareaState>,
     jvm_binary_enabled: bool,
     jvm_binary_path: Option<PathLabel>,
@@ -264,8 +265,12 @@ impl InstanceSettingsSubpage {
         });
         cx.subscribe(&wrapper_command_input_state, Self::on_wrapper_command_changed).detach();
 
+        let jvm_overrides_heap = aurora::performance::overrides_heap_maximum(&jvm_flags.flags);
         let jvm_flags_input_state = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(1, 8).placeholder("-XX:+UseZGC -XX:+ZGenerational").default_value(jvm_flags.flags)
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .placeholder("-XX:+UseZGC")
+                .default_value(jvm_flags.flags)
         });
         cx.subscribe(&jvm_flags_input_state, Self::on_jvm_flags_changed).detach();
 
@@ -296,6 +301,7 @@ impl InstanceSettingsSubpage {
             wrapper_command_enabled: wrapper_command.enabled,
             wrapper_command_input_state,
             jvm_flags_enabled: jvm_flags.enabled,
+            jvm_overrides_heap,
             jvm_flags_input_state,
             jvm_binary_enabled: jvm_binary.enabled,
             jvm_binary_path: jvm_binary.path.clone().map(|path| PathLabel::new(path, false)),
@@ -1144,6 +1150,7 @@ impl InstanceSettingsSubpage {
                     move |page, _, _, cx| {
                         if page.performance_mode != mode {
                             page.performance_mode = mode;
+                            page.host_memory = aurora::performance::host_memory();
                             page.backend_handle.send(MessageToBackend::SetInstancePerformanceMode {
                                 id: page.instance_id,
                                 mode,
@@ -1161,9 +1168,12 @@ impl InstanceSettingsSubpage {
         };
         let muted = cx.theme().muted_foreground;
         let advice = match self.memory_advice() {
+            _ if self.jvm_flags_enabled && self.jvm_overrides_heap => {
+                div().text_sm().text_color(muted).child(t::aurora::memory_advice_custom()).into_any_element()
+            },
             Some(advice) => {
                 let memory = self.get_memory_configuration(cx);
-                let applied = memory.enabled && memory.max == advice;
+                let applied = memory.enabled && memory.max == advice && memory.min <= advice;
                 h_flex()
                     .flex_wrap()
                     .gap(SPACE_2)
@@ -1290,6 +1300,8 @@ impl InstanceSettingsSubpage {
     ) {
         match event {
             InputEvent::Change => {
+                self.jvm_overrides_heap =
+                    aurora::performance::overrides_heap_maximum(&self.jvm_flags_input_state.read(cx).value());
                 self._jvm_flags_save_task = cx.spawn(async move |page, cx| {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     let _ = page.update(cx, |page, cx| {
@@ -1597,6 +1609,7 @@ impl Render for InstanceSettingsSubpage {
                 .child(Switch::new("jvm_flags").label_leading().label(t::instance::jvm_flags()).checked(jvm_flags_enabled).on_click(cx.listener(|page, value, _, cx| {
                     if page.jvm_flags_enabled != *value {
                         page.jvm_flags_enabled = *value;
+                        page.host_memory = aurora::performance::host_memory();
                         page.backend_handle.send(MessageToBackend::SetInstanceJvmFlags {
                             id: page.instance_id,
                             jvm_flags: page.get_jvm_flags_configuration(cx)

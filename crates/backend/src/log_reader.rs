@@ -45,8 +45,13 @@ pub fn replace(string: &str) -> Cow<'_, str> {
     replaced
 }
 
-pub fn start_game_output(stdout: PipeReader, stderr: Option<PipeReader>) -> tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg> {
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+pub fn start_game_output(
+    stdout: PipeReader,
+    stderr: Option<PipeReader>,
+) -> tokio::sync::broadcast::Receiver<GameOutputMsg> {
+    // Keep the latest logs if the UI falls behind. Waiting for UI capacity here
+    // could fill the OS pipes and stall Minecraft on its next log write.
+    let (sender, receiver) = tokio::sync::broadcast::channel(16_384);
 
     if let Some(stderr) = stderr {
         let sender = sender.clone();
@@ -174,7 +179,7 @@ enum HandleOutputError {
 
 struct LogReader {
     stack: Vec<LogOutputState>,
-    sender: tokio::sync::mpsc::UnboundedSender<GameOutputMsg>,
+    sender: tokio::sync::broadcast::Sender<GameOutputMsg>,
     empty_message: Arc<str>,
 }
 
@@ -936,7 +941,7 @@ impl LogReader {
                     Arc::new([self.empty_message.clone()])
                 };
                 let res = self.sender.send(GameOutputMsg {
-                    time: timestamp.unwrap_or(Utc::now().timestamp_millis()),
+                    time: timestamp.unwrap_or_else(|| Utc::now().timestamp_millis()),
                     level: level.unwrap_or(GameOutputLogLevel::Other),
                     text: final_lines,
                 });
@@ -1054,6 +1059,7 @@ impl LogReader {
 
             if let Some(index) = memchr::memchr(b'\n', available) {
                 self.finish_text(&available[..index], &mut input.buffer)?;
+                input.reader.consume(index + 1);
                 return Ok(());
             } else {
                 input.buffer.extend_from_slice(available);
@@ -1115,6 +1121,47 @@ mod tests {
     use std::borrow::Cow;
 
     use super::{REPLACEMENTS, parse_log4j_timestamp, replace};
+
+    #[test]
+    fn split_log_line_does_not_replay_its_tail() {
+        use std::io::Write;
+
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut receiver = super::start_game_output(reader, None);
+        writer.write_all(&[b'x'; 32_768]).unwrap();
+        writeln!(writer, "tail\nnext").unwrap();
+        drop(writer);
+        let first = receiver.blocking_recv().unwrap();
+        assert_eq!(first.text[0].len(), 32_772);
+        assert!(first.text[0].ends_with("tail"));
+        assert_eq!(&*receiver.blocking_recv().unwrap().text[0], "next");
+        assert!(receiver.blocking_recv().is_err());
+    }
+
+    #[test]
+    fn slow_output_view_keeps_recent_logs_without_stalling_game() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+        use tokio::sync::broadcast::error::TryRecvError;
+
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut receiver = super::start_game_output(reader, None);
+        std::thread::spawn(move || {
+            writer.write_all(&b"line\n".repeat(20_000)).unwrap();
+            writeln!(writer, "final message").unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !receiver.is_closed() {
+            assert!(Instant::now() < deadline, "output pipe stopped draining");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Lagged(3_617))));
+        for _ in 0..16_383 {
+            assert_eq!(&*receiver.try_recv().unwrap().text[0], "line");
+        }
+        assert_eq!(&*receiver.try_recv().unwrap().text[0], "final message");
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Closed)));
+    }
 
     #[test]
     fn log4j_timestamp_rejects_out_of_range_values() {
