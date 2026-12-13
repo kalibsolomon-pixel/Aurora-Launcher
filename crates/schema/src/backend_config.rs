@@ -10,6 +10,12 @@ use crate::instance::{
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct BackendConfig {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::skip_if_default",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub competitive: CompetitiveConfig,
     /// Pandora's single set of synced files and folders, shared by every instance. Read only to migrate it into the
     /// "All instances" sync group; see [`BackendConfig::migrate_sync_targets`].
     #[serde(default, skip_serializing_if = "is_default_sync_targets", deserialize_with = "try_deserialize_sync_targets")]
@@ -26,6 +32,84 @@ pub struct BackendConfig {
     pub jvm_binary: Option<InstanceJvmBinaryConfiguration>,
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "is_default_discord_rpc")]
     pub discord_rpc: DiscordRichPresenceConfig,
+}
+
+/// Preferences survive turning the mode off. Existing installations remain opted out.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct CompetitiveConfig {
+    pub enabled: bool,
+    pub multiplayer_quick_play_only: bool,
+    pub quiet_launcher: bool,
+    pub skip_live_output: bool,
+    pub defer_network: bool,
+    pub prioritize_game: bool,
+    pub download_limit: DownloadLimit,
+}
+
+impl Default for CompetitiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            multiplayer_quick_play_only: false,
+            quiet_launcher: true,
+            skip_live_output: false,
+            defer_network: true,
+            prioritize_game: false,
+            download_limit: DownloadLimit::default(),
+        }
+    }
+}
+
+impl CompetitiveConfig {
+    /// Only change launcher activity and bandwidth. Keep the user's launch scope,
+    /// live output and Windows process priority choices.
+    pub fn match_preset(self) -> Self {
+        Self {
+            enabled: true,
+            quiet_launcher: true,
+            defer_network: true,
+            download_limit: DownloadLimit::AfterPlay,
+            ..self
+        }
+    }
+
+    pub fn applies_to(self, multiplayer_quick_play: bool) -> bool {
+        self.enabled && (!self.multiplayer_quick_play_only || multiplayer_quick_play)
+    }
+
+    pub fn suppress_live_output(self, multiplayer_quick_play: bool) -> bool {
+        self.applies_to(multiplayer_quick_play) && self.skip_live_output
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadLimit {
+    Unlimited,
+    /// Wait before opening another file. Existing transfers share the lowest available rate.
+    AfterPlay,
+    Kbps250,
+    Kbps500,
+    #[default]
+    Mbps1,
+    Mbps2,
+    Mbps5,
+    Mbps10,
+}
+
+impl DownloadLimit {
+    pub fn kbps(self) -> Option<std::num::NonZeroU32> {
+        use std::num::NonZeroU32;
+        match self {
+            Self::Unlimited => None,
+            Self::AfterPlay | Self::Kbps250 => NonZeroU32::new(250),
+            Self::Kbps500 => NonZeroU32::new(500),
+            Self::Mbps1 => NonZeroU32::new(1_000),
+            Self::Mbps2 => NonZeroU32::new(2_000),
+            Self::Mbps5 => NonZeroU32::new(5_000),
+            Self::Mbps10 => NonZeroU32::new(10_000),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -250,6 +334,40 @@ impl LegacySyncTarget {
 #[cfg(test)]
 mod sync_group_tests {
     use super::*;
+
+    #[test]
+    fn live_output_stays_available_until_explicitly_disabled_for_competitive_play() {
+        let mut config: CompetitiveConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(!config.suppress_live_output(false));
+        config.skip_live_output = true;
+        assert!(config.suppress_live_output(false));
+        assert!(config.suppress_live_output(true));
+        config.multiplayer_quick_play_only = true;
+        assert!(!config.suppress_live_output(false));
+        assert!(config.suppress_live_output(true));
+        config.enabled = false;
+        let saved = serde_json::to_string(&config).unwrap();
+        let restored: CompetitiveConfig = serde_json::from_str(&saved).unwrap();
+        assert!(restored.skip_live_output);
+        assert!(restored.multiplayer_quick_play_only);
+        assert!(!restored.suppress_live_output(true));
+    }
+
+    #[test]
+    fn competitive_settings_are_opt_in_and_survive_disabling() {
+        let mut config: BackendConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.competitive.enabled);
+        assert!(!config.competitive.match_preset().prioritize_game);
+        assert!(serde_json::to_value(&config).unwrap().get("competitive").is_none());
+        config.competitive.download_limit = DownloadLimit::Mbps5;
+        config.competitive.prioritize_game = true;
+        let saved = serde_json::to_value(&config).unwrap();
+        let restored: BackendConfig = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.competitive, config.competitive);
+        let malformed: BackendConfig =
+            serde_json::from_str(r#"{"competitive":{"enabled":true,"download_limit":"invalid"}}"#).unwrap();
+        assert!(!malformed.competitive.enabled);
+    }
 
     #[test]
     fn pandora_sync_targets_become_the_all_instances_group() {

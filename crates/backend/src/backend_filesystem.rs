@@ -208,6 +208,7 @@ impl BackendState {
                 for instance in instance_state.instances.drain() {
                     self.send.send(MessageToFrontend::InstanceRemoved { id: instance.id });
                 }
+                self.sync_gameplay(&mut instance_state);
 
                 true
             },
@@ -301,6 +302,9 @@ impl BackendState {
                     self.load_all_instances().await;
                 } else if file_name == "config.json" {
                     self.config.lock().mark_changed(&path);
+                    self.publish_java_launch_defaults();
+                    self.publish_competitive_preferences(None);
+                    self.sync_gameplay(&mut self.instance_state.write());
                 } else if file_name == "accounts.json" {
                     let mut account_info = self.account_info.write();
                     account_info.mark_changed(&path);

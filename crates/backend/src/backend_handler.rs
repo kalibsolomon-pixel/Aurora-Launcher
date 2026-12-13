@@ -16,6 +16,16 @@ use crate::{
     BackendState, CachedMinecraftProfile, LoginError, account::BackendAccount, arcfactory::ArcStrFactory, fs::FolderChanges, instance::Instance, launch::{ArgumentExpansionKey, LaunchError}, log_reader, metadata::{items::{AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters}, manager::MetaLoadError}, mod_metadata::{ContentUpdateAction, ContentUpdateKey}, skin_manager::SkinManager
 };
 
+/// A dismissed review must not start downloading a JAR when competitive play ends.
+/// This only drives read-only previews. Install and update transactions finish independently.
+async fn send_preview<T>(mut channel: tokio::sync::oneshot::Sender<T>, preview: impl Future<Output = T>) {
+    tokio::select! {
+        biased;
+        _ = channel.closed() => {},
+        result = preview => { _ = channel.send(result); },
+    }
+}
+
 impl BackendState {
     pub async fn handle_message(self: &Arc<Self>, message: MessageToBackend) {
         match message {
@@ -107,7 +117,7 @@ impl BackendState {
             MessageToBackend::PlanAuroraUpdates { channel } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    _ = channel.send(this.plan_aurora_updates().await);
+                    send_preview(channel, this.plan_aurora_updates()).await;
                 });
             },
             MessageToBackend::ApplyAuroraUpdateBatch { items, conflict_resolution, modal_action, channel } => {
@@ -166,6 +176,21 @@ impl BackendState {
             MessageToBackend::RequestLoadServers { id } => {
                 tokio::task::spawn(Instance::load_servers(self.clone(), id));
             },
+            MessageToBackend::CheckServerConnection {
+                id,
+                address,
+                mut channel,
+            } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = channel.closed() => {},
+                        result = backend.server_list_pinger.check_connection(&backend, id, address) => {
+                            let _ = channel.send(result);
+                        },
+                    }
+                });
+            },
             MessageToBackend::ReorderServers { id, from_index, to_index } => {
                 tokio::task::spawn(Instance::reorder_servers(self.clone(), id, from_index, to_index));
             },
@@ -190,8 +215,7 @@ impl BackendState {
             MessageToBackend::PreviewAddAuroraProduct { id, product, channel } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let result = this.preview_add_aurora_product(id, product).await.map_err(Arc::from);
-                    _ = channel.send(result);
+                    send_preview(channel, this.preview_add_aurora_product(id, product).map_err(Arc::from)).await;
                 });
             },
             MessageToBackend::AddAuroraProduct { id, product, conflict_resolution, modal_action } => {
@@ -203,8 +227,7 @@ impl BackendState {
             MessageToBackend::PreviewAuroraUpdate { id, content_id, channel } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let result = this.preview_aurora_update(id, content_id).await.map_err(Arc::from);
-                    _ = channel.send(result);
+                    send_preview(channel, this.preview_aurora_update(id, content_id).map_err(Arc::from)).await;
                 });
             },
             MessageToBackend::ApplyAuroraUpdate { id, content_id, conflict_resolution, modal_action } => {
@@ -389,6 +412,14 @@ impl BackendState {
                     self.send.send_error("Could not save instance settings to disk.");
                 }
             },
+            MessageToBackend::SetInstanceReduceJavaWorkers { id, enabled } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+                    && let Err(err) = instance.configuration.try_modify(|config| config.reduce_java_workers = enabled)
+                {
+                    log::error!("Failed to save instance configuration: {err:?}");
+                    self.send.send_error("Could not save instance settings to disk.");
+                }
+            },
             MessageToBackend::SetInstanceWindow { id, window } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id)
                     && let Err(err) = instance.configuration.modify_reported(|configuration| {
@@ -537,7 +568,7 @@ impl BackendState {
                             this.send.send(MessageToFrontend::PlayReadinessNotice(notice));
                         }
                         if readiness.ready {
-                            this.start_instance(id, quick_play, false, None, Default::default()).await;
+                            this.start_instance(id, quick_play, false, None, Default::default(), None).await;
                         }
                     });
                 }
@@ -551,7 +582,7 @@ impl BackendState {
             } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    this.start_instance(id, quick_play, offline, live_game_output, modal_action).await;
+                    this.start_instance(id, quick_play, offline, live_game_output, modal_action, None).await;
                 });
             },
             MessageToBackend::StartQuickplayInstance {
@@ -566,7 +597,7 @@ impl BackendState {
                     let Some(id) = this.setup_quickplay_instance(preset, minecraft_version, &modal_action).await else {
                         return;
                     };
-                    this.start_instance(id, quick_play, false, live_game_output, modal_action).await;
+                    this.start_instance(id, quick_play, false, live_game_output, modal_action, None).await;
                 });
             },
             MessageToBackend::SetContentEnabled { id, content_ids: mod_ids, enabled } => {
@@ -739,7 +770,21 @@ impl BackendState {
                 });
             },
             MessageToBackend::CreateInstanceFromFile { file, modal_action } => {
-                let summary = self.mod_metadata_manager.get_path(&file);
+                let metadata = self.mod_metadata_manager.clone();
+                let source = file.clone();
+                let scan = self.gameplay.run_file_work(move |_| metadata.get_path(&source));
+                let summary = match modal_action.cancellable_download(scan).await {
+                    Some(Ok(summary)) => summary,
+                    Some(Err(error)) => {
+                        log::error!("Modpack scan stopped: {error}");
+                        modal_action.set_finished_with_error("The modpack could not be read.".into());
+                        return;
+                    },
+                    None => {
+                        modal_action.set_finished();
+                        return;
+                    },
+                };
 
                 // right now only .mrpack importing is used
                 let ContentType::ModrinthModpack { dependencies, .. } = &summary.extra else {
@@ -1230,19 +1275,7 @@ impl BackendState {
                     return;
                 };
 
-                let modpack_path = summary.path.clone();
-
-                let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version,
-                    &[summary], &dot_minecraft_dir, &mods_dir, &modal_action).await;
-
-                let copy_tracker = modal_action.push_tracker("Copying mod files".into());
-                self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
-                copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
-
-                if let Err(err) = std::fs::remove_file(modpack_path) {
-                    self.send.send_error(format!("Unable to delete original modpack: {err}"));
-                }
-
+                self.unpack_modpack(loader, minecraft_version, &summary, &dot_minecraft_dir, &mods_dir, &modal_action).await;
                 modal_action.set_finished();
             },
             MessageToBackend::Sleep5s => {
@@ -1705,6 +1738,7 @@ impl BackendState {
                     backend_config.jvm_flags = jvm_flags;
                     backend_config.jvm_binary = jvm_binary;
                 });
+                self.publish_java_launch_defaults();
             },
             MessageToBackend::CleanupOldLogFiles { instance: id, channel } => {
                 let logs = self
@@ -1945,6 +1979,9 @@ impl BackendState {
 
                 self.update_http_clients().await;
             },
+            MessageToBackend::GameplayControl(control) => {
+                self.handle_gameplay_control(control);
+            },
             MessageToBackend::SetDiscordRichPresence { config } => {
                 self.config.lock().modify(|backend_config| {
                     backend_config.discord_rpc = config;
@@ -2134,7 +2171,14 @@ impl BackendState {
                 });
             },
             MessageToBackend::InstallUpdate { update, modal_action } => {
-                tokio::task::spawn(crate::update::install_update(self.http_client_provider.redirecting(), self.directories.clone(), self.send.clone(), update, modal_action));
+                tokio::task::spawn(crate::update::install_update(
+                    self.http_client_provider.clone(),
+                    self.directories.clone(),
+                    self.send.clone(),
+                    update,
+                    modal_action,
+                    self.gameplay.clone(),
+                ));
             },
             MessageToBackend::CheckForLauncherUpdate { channel } => {
                 let client = self.http_client_provider.redirecting();
@@ -2579,8 +2623,8 @@ impl BackendState {
             return;
         }
 
-        for (process, _) in instance.closing_processes.drain(..) {
-            let result = process.kill();
+        for (game, _) in instance.closing_processes.drain(..) {
+            let result = game.process.kill();
 
             if let Err(err) = result {
                 self.send.send_error("Failed to kill instance");
@@ -2589,12 +2633,12 @@ impl BackendState {
         }
 
         let now = Instant::now();
-        for mut process in instance.processes.drain(..) {
-            let mut result = process.close();
+        for mut game in instance.processes.drain(..) {
+            let mut result = game.process.close();
             if result.is_err() {
-                result = process.kill();
+                result = game.process.kill();
             } else {
-                instance.closing_processes.push((process, now + Duration::from_secs(3)));
+                instance.closing_processes.push((game, now + Duration::from_secs(3)));
             }
 
             if let Err(err) = result {
@@ -2606,6 +2650,7 @@ impl BackendState {
         instance.update_session();
         self.send.send(instance.create_modify_message());
         self.restore_mods_folder_if_stopped(instance);
+        self.sync_gameplay(&mut instance_state);
     }
 
     pub(crate) async fn start_instance(
@@ -2614,7 +2659,8 @@ impl BackendState {
         quick_play: Option<QuickPlayLaunch>,
         offline: bool,
         live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::broadcast::Receiver<GameOutputMsg>>>,
-        modal_action: ModalAction
+        modal_action: ModalAction,
+        benchmark: Option<crate::benchmark::BenchmarkLaunch>,
     ) {
         let Ok(maintenance) = self.maintenance.try_acquire() else {
             modal_action.set_finished_with_error("Wait for the active maintenance operation before launching Minecraft.".into());
@@ -2628,6 +2674,7 @@ impl BackendState {
                 return;
             }
 
+            self.quit_coordinator.set_can_quit(false);
             instance.launch_keepalive = Some(keepalive.create_handle());
 
             self.send.send(MessageToFrontend::MoveInstanceToTop {
@@ -2644,17 +2691,30 @@ impl BackendState {
 
         drop(maintenance);
         crate::launch::apply_global_launch_defaults(&mut configuration, self.config.lock().get());
+        if let Some(run) = &benchmark {
+            if let Some(preset) = run.config.preset {
+                configuration.performance_mode = crate::benchmark::from_preset(preset);
+            }
+            if let Some(reduced) = run.config.reduce_java_workers {
+                configuration.reduce_java_workers = reduced;
+            }
+        }
+        let require_worker_support = benchmark.is_some_and(|run| run.require_worker_support);
+        #[cfg(windows)]
+        let direct_launch = !configuration.wrapper_command.as_ref().is_some_and(|wrapper| wrapper.enabled);
 
         scopeguard::defer! {
             modal_action.set_finished();
+            let mut state = self.instance_state.write();
             drop(keepalive);
-            if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+            if let Some(instance) = state.instances.get_mut(id) {
                 if let Some(launch_keepalive) = &instance.launch_keepalive && !launch_keepalive.is_alive() {
                     instance.launch_keepalive = None;
                 }
                 self.restore_mods_folder_if_stopped(instance);
                 self.send.send(instance.create_modify_message());
             }
+            self.sync_gameplay(&mut state);
         }
 
         // Fast-check account presence before pipelining auth with launch preparation so
@@ -2673,7 +2733,6 @@ impl BackendState {
             (outcome, None, None)
         } else {
             let launch_tracker = modal_action.push_tracker("Launching".into());
-            let http_client = self.http_client_provider.redirecting();
             // Every outcome except a successful sign-in ends the launch, so stop preparation straight away rather than
             // making the user wait for downloads before the sign-in notice appears.
             let preferred_account = configuration.preferred_account;
@@ -2696,7 +2755,15 @@ impl BackendState {
                     return Err(LaunchError::CancelledByUser);
                 }
                 self.launcher
-                    .prepare(&http_client, dot_minecraft, configuration, quick_play.clone(), &launch_tracker, &modal_action)
+                    .prepare(
+                        &self.http_client_provider,
+                        dot_minecraft,
+                        configuration,
+                        quick_play.clone(),
+                        &launch_tracker,
+                        &modal_action,
+                        require_worker_support,
+                    )
                     .await
             };
             let (login_outcome, prepared) = futures::future::join(login_future, prepare_future).await;
@@ -2782,6 +2849,11 @@ impl BackendState {
         }
 
         let launch_tracker = launch_tracker.unwrap();
+        let multiplayer_quick_play = quick_play.as_ref().is_some_and(QuickPlayLaunch::is_multiplayer);
+        // Decide before spawning Java so a skipped log needs no pipes, reader threads or UI buffer.
+        let live_game_output = live_game_output.filter(|sender| {
+            !sender.is_closed() && !self.config.lock().get().competitive.suppress_live_output(multiplayer_quick_play)
+        });
         let result = match prepared_result.unwrap() {
             Ok(prepared) => {
                 self.launcher
@@ -2810,11 +2882,22 @@ impl BackendState {
                 child.stdin.take();
                 child.stdout.take();
 
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    instance.processes.push(child.process);
-                    instance.update_session();
-                    self.quit_coordinator.set_can_quit(false);
+                #[cfg(windows)]
+                if direct_launch {
+                    child.process.mark_direct_game();
                 }
+
+                let mut state = self.instance_state.write();
+                if let Some(instance) = state.instances.get_mut(id) {
+                    instance.processes.push(crate::instance::GameProcess {
+                        process: child.process,
+                        multiplayer_quick_play,
+                    });
+                    instance.update_session();
+                    self.sync_gameplay(&mut state);
+                }
+                drop(state);
+                self.sync_discord_presence();
             },
             Err(ref err) => {
                 log::error!("Failed to launch due to error: {:?}", &err);
@@ -3459,6 +3542,34 @@ fn file_rotation_identity(meta: std::fs::Metadata) -> FileRotationIdentity {
             len: meta.len(),
             created: meta.created().ok(),
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::send_preview;
+    use aurora::gameplay::{Gameplay, Limits};
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn closing_a_preview_drops_its_held_download_before_the_match_ends() {
+        let mode = Gameplay::default();
+        mode.set_limits(Limits {
+            pause_new_downloads: true,
+            ..Default::default()
+        });
+        let (sender, receiver) = oneshot::channel::<()>();
+        let mut preview = std::pin::pin!(send_preview(sender, async {
+            let _request = mode.begin_download().await;
+            panic!("dismissed review reached the network");
+        }));
+        assert!(futures::poll!(&mut preview).is_pending());
+        drop(receiver);
+        assert!(futures::poll!(&mut preview).is_ready());
+        mode.set_limits(Limits::default());
+        let (sender, receiver) = oneshot::channel();
+        send_preview(sender, async { 42 }).await;
+        assert_eq!(receiver.await.unwrap(), 42);
     }
 }
 

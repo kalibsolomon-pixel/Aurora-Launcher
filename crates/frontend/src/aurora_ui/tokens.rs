@@ -56,6 +56,16 @@ pub const ICON_SIDEBAR: Rems = rems(2.25);
 pub const NAV_ICON: Rems = rems(1.75);
 /// The widest a page's content gets; wider windows centre it.
 pub const CONTENT_MAX: Rems = rems(84.0);
+/// Below this window width the full sidebar would crowd the play controls.
+pub const COMPACT_WINDOW: Rems = rems(46.0);
+/// Preferred widths before adjacent cards flow onto separate lines.
+pub const PLAYTIME_WIDTH: Rems = rems(22.5);
+pub const QUICK_PLAY_WIDTH: Rems = rems(24.0);
+/// Two full lists with their actions, plus the widest sidebar and the page insets.
+pub const WORLD_LISTS_WINDOW: Rems = rems(72.0);
+/// Keep a usable pane below the instance header and tabs in short windows.
+pub const INSTANCE_PAGE_MIN_HEIGHT: Rems = rems(30.0);
+pub const INSTANCE_TILE_WIDTH: Rems = rems(17.0);
 
 /// Instance icon in a page header.
 pub const ICON_HERO: Rems = rems(3.5);

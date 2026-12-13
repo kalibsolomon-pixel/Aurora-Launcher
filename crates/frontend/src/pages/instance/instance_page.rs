@@ -147,6 +147,7 @@ pub fn instance_chips(entry: &InstanceEntry, cx: &App) -> Div {
         .unwrap_or_default();
 
     let mut chips = h_flex()
+        .flex_wrap()
         .gap(SPACE_1)
         .child(components::chip(configuration.minecraft_version.as_str().to_owned(), false, cx))
         .child(components::chip(loader, false, cx));
@@ -197,20 +198,37 @@ impl InstancePage {
 
         components::card(cx)
             .flex()
-            .flex_row()
+            .flex_none()
+            .flex_wrap()
             .items_center()
             .gap(SPACE_3)
-            .child(crate::ui::instance_icon(&entry, ICON_HERO, cx))
-            .child(v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(SPACE_2)
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(entry.name.clone()))
-                .child(chips))
-            .child(restore_points)
-            .child(benchmark)
-            .child(open_folder)
-            .child(status_actions(&entry, &self.data, cx))
+            .child(
+                h_flex()
+                    .flex_grow(1.0)
+                    .flex_basis(INSTANCE_TILE_WIDTH)
+                    .min_w_0()
+                    .gap(SPACE_3)
+                    .child(crate::ui::instance_icon(&entry, ICON_HERO, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(SPACE_2)
+                            .child(
+                                div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(entry.name.clone()),
+                            )
+                            .child(chips),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(SPACE_3)
+                    .child(restore_points)
+                    .child(benchmark)
+                    .child(open_folder)
+                    .child(status_actions(&entry, &self.data, cx)),
+            )
     }
 }
 
@@ -262,7 +280,11 @@ impl Render for InstancePage {
             tabs.push((t::instance::live_game_output(), InstanceSubpageType::LiveGameOutput));
         }
 
-        use crate::aurora_ui::{components, tokens::SPACE_3};
+        use crate::aurora_ui::{
+            components,
+            tokens::{INSTANCE_PAGE_MIN_HEIGHT, SPACE_3},
+        };
+        use gpui_component::scroll::ScrollableElement;
         let selected = self.subpage.page_type();
         let mut tab_strip = components::page_tab_bar(cx);
         for (label, page_type) in tabs {
@@ -270,13 +292,15 @@ impl Render for InstancePage {
                 .on_click(move |_, _, cx| InterfaceConfig::get_mut(cx).instance_subpage = page_type));
         }
 
-        v_flex()
+        let page = v_flex()
             .size_full()
+            .min_h(INSTANCE_PAGE_MIN_HEIGHT)
             .p(SPACE_3)
             .gap(SPACE_3)
             .child(self.header(cx))
             .child(tab_strip)
-            .child(div().flex_1().min_h_0().child(self.subpage.clone().into_any_element()))
+            .child(div().flex_1().min_h_0().child(self.subpage.clone().into_any_element()));
+        v_flex().size_full().child(page).overflow_y_scrollbar()
     }
 }
 

@@ -17,7 +17,7 @@ pub struct PlayerModelWidget {
     animating_animation: bool,
     variant: SkinVariant,
     last_drag: Option<Point<Pixels>>,
-    last_render: Instant,
+    last_render: Option<Instant>,
 }
 
 impl PlayerModelWidget {
@@ -49,7 +49,7 @@ impl PlayerModelWidget {
             animating_animation: false,
             variant,
             last_drag: None,
-            last_render: Instant::now(),
+            last_render: None,
         }
     }
 
@@ -119,8 +119,13 @@ impl PlayerModelWidget {
             return;
         }
 
+        // GPUI refreshes on activation. Resume from the paused pose without advancing through missed frames.
+        if !window.is_window_active() && cx.global::<crate::entity::GameplayActivity>().quiet_launcher {
+            self.last_render = None;
+            return;
+        }
         let now = Instant::now();
-        let delta = now - self.last_render;
+        let delta = now - self.last_render.replace(now).unwrap_or(now);
         self.player_model_state.update(cx, |state, cx| {
             if self.animating_yaw {
                 state.yaw += delta.as_secs_f64()*360.0/8.0;
@@ -162,7 +167,6 @@ impl PlayerModelWidget {
             }
         });
 
-        self.last_render = now;
         window.request_animation_frame();
     }
 }
@@ -354,7 +358,7 @@ impl Render for PlayerModelWidget {
                             .label(if self.animating_yaw { t::aurora::skins_stop() } else { t::aurora::skins_view_spin() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_yaw = !widget.animating_yaw;
-                                widget.last_render = Instant::now();
+                                widget.last_render = Some(Instant::now());
                                 cx.notify();
                             }))))
                     .child(Slider::new(&self.yaw_slider_state)))
@@ -367,7 +371,7 @@ impl Render for PlayerModelWidget {
                             .label(if self.animating_pitch { t::aurora::skins_stop() } else { t::aurora::skins_view_tilt() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_pitch = !widget.animating_pitch;
-                                widget.last_render = Instant::now();
+                                widget.last_render = Some(Instant::now());
                                 cx.notify();
                             }))))
                     .child(Slider::new(&self.pitch_slider_state)))
@@ -380,7 +384,7 @@ impl Render for PlayerModelWidget {
                             .label(if self.animating_animation { t::aurora::skins_stop() } else { t::aurora::skins_view_walk() })
                             .on_click(cx.listener(|widget, _, _, cx| {
                                 widget.animating_animation = !widget.animating_animation;
-                                widget.last_render = Instant::now();
+                                widget.last_render = Some(Instant::now());
                                 cx.notify();
                             }))))
                     .child(Slider::new(&self.animation_slider_state)))

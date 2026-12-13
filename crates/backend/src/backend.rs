@@ -12,6 +12,7 @@ use auth::{
 use bridge::{
     handle::{BackendHandle, BackendReceiver, FrontendHandle}, install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath}, instance::{ContentFolder, ContentType, InstanceContentSummary, InstanceID, ModpackFile, ModpackFilePath, ModpackFileSource}, manual_download::ManualCurseforgeDownload, message::{EmbeddedOrRaw, MessageToFrontend}, modal_action::{ModalAction, ModalActionVisitUrl, ProgressTracker, ProgressTrackerFinishType}, quit::QuitCoordinator, safe_path::SafePath
 };
+use bridge::message::{DownloadSession, GameplayControl};
 use image::ImageFormat;
 use indexmap::IndexSet;
 use parking_lot::{Mutex, RwLock};
@@ -38,6 +39,34 @@ pub struct HttpClientProvider {
     config: Arc<RwLock<HttpClientConfig>>,
     client: Arc<RwLock<Option<reqwest::Client>>>,
     redirecting: Arc<RwLock<Option<reqwest::Client>>>,
+    paced: Arc<RwLock<Option<reqwest::Client>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HttpProfile {
+    SameOrigin,
+    Redirecting,
+    PacedDownload,
+}
+
+impl HttpProfile {
+    fn configure_http2(self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        if self == Self::PacedDownload {
+            // Limit read-ahead on the wire as well as pacing consumption of response chunks.
+            // A separate connection pool keeps unrelated metadata and sign-in requests responsive.
+            builder
+                .http2_adaptive_window(false)
+                .http2_initial_stream_window_size(32 * 1024)
+                .http2_initial_connection_window_size(65_535)
+                .http2_max_frame_size(16 * 1024)
+        } else {
+            builder
+                .http2_adaptive_window(true)
+                .http2_initial_stream_window_size(1024 * 1024)
+                .http2_initial_connection_window_size(4 * 1024 * 1024)
+                .http2_max_frame_size(64 * 1024)
+        }
+    }
 }
 
 impl HttpClientProvider {
@@ -50,6 +79,7 @@ impl HttpClientProvider {
             })),
             client: Arc::new(RwLock::new(None)),
             redirecting: Arc::new(RwLock::new(None)),
+            paced: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -61,29 +91,27 @@ impl HttpClientProvider {
         };
         *self.client.write() = None;
         *self.redirecting.write() = None;
+        *self.paced.write() = None;
     }
 
-    fn build_one(config: &HttpClientConfig, allow_cross_origin_redirects: bool) -> reqwest::Client {
+    fn build_one(config: &HttpClientConfig, profile: HttpProfile) -> reqwest::Client {
         const MAX_REDIRECT_COUNT: usize = 5;
         let proxy_url = config.proxy_config.to_url(config.proxy_password.as_deref());
 
-        let mut builder = reqwest::ClientBuilder::new()
+        let mut builder = profile
+            .configure_http2(reqwest::ClientBuilder::new())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(30))
             .pool_max_idle_per_host(32)
             .pool_idle_timeout(Duration::from_secs(15))
-            .http2_adaptive_window(true)
-            .http2_initial_stream_window_size(1024 * 1024)
-            .http2_initial_connection_window_size(4 * 1024 * 1024)
-            .http2_max_frame_size(64 * 1024)
             .http2_keep_alive_interval(Duration::from_secs(30))
             .http2_keep_alive_while_idle(false)
             .use_rustls_tls()
             .user_agent(&config.user_agent);
 
-        builder = if allow_cross_origin_redirects {
+        builder = if profile != HttpProfile::SameOrigin {
             builder.redirect(Policy::limited(MAX_REDIRECT_COUNT))
         } else {
             builder.redirect(Policy::custom(|attempt| {
@@ -123,29 +151,23 @@ impl HttpClientProvider {
     }
 
     pub fn client(&self) -> reqwest::Client {
-        if let Some(existing) = self.client.read().as_ref() {
-            return existing.clone();
-        }
-        let mut guard = self.client.write();
-        if let Some(existing) = guard.as_ref() {
-            return existing.clone();
-        }
-        let built = Self::build_one(&self.config.read(), false);
-        *guard = Some(built.clone());
-        built
+        self.cached(HttpProfile::SameOrigin)
     }
 
     pub fn redirecting(&self) -> reqwest::Client {
-        if let Some(existing) = self.redirecting.read().as_ref() {
+        self.cached(HttpProfile::Redirecting)
+    }
+
+    fn cached(&self, profile: HttpProfile) -> reqwest::Client {
+        let slot = match profile {
+            HttpProfile::SameOrigin => &self.client,
+            HttpProfile::Redirecting => &self.redirecting,
+            HttpProfile::PacedDownload => &self.paced,
+        };
+        if let Some(existing) = slot.read().as_ref() {
             return existing.clone();
         }
-        let mut guard = self.redirecting.write();
-        if let Some(existing) = guard.as_ref() {
-            return existing.clone();
-        }
-        let built = Self::build_one(&self.config.read(), true);
-        *guard = Some(built.clone());
-        built
+        slot.write().get_or_insert_with(|| Self::build_one(&self.config.read(), profile)).clone()
     }
 }
 
@@ -160,6 +182,8 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
 
     runtime.spawn(async move {
         let dirs_for_cache = Arc::clone(&directories);
+        let gameplay = Arc::<aurora::gameplay::Gameplay>::default();
+        let cache_gameplay = gameplay.clone();
         let init_handle = tokio::task::spawn_blocking(move || {
             crate::verify_cache::init(dirs_for_cache.root_launcher_dir.join("cache").join("verified_sha1.bin"));
             let _ = std::fs::create_dir_all(&dirs_for_cache.instances_dir);
@@ -172,6 +196,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
             let mod_metadata_manager = ModMetadataManager::load(
                 dirs_for_cache.content_meta_dir.clone(),
                 dirs_for_cache.content_library_dir.clone(),
+                cache_gameplay,
             );
             (config, mod_metadata_manager)
         });
@@ -218,6 +243,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
         let state_instances = BackendStateInstances {
             instances: IdSlab::default(),
             instances_generation: 0,
+            download_session: None,
         };
 
         let mut state_file_watching = BackendStateFileWatching {
@@ -231,13 +257,13 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
 
         let state = BackendState {
             self_handle,
-            send: send.clone(),
+            send,
             http_client_provider,
             meta: Arc::clone(&meta),
             instance_state: Arc::new(RwLock::new(state_instances)),
             file_watching: Arc::new(RwLock::new(state_file_watching)),
             directories: Arc::clone(&directories),
-            launcher: Launcher::new(meta, directories, send),
+            launcher: Launcher::new(meta, directories, gameplay.clone()),
             mod_metadata_manager: Arc::new(mod_metadata_manager),
             account_info: Arc::new(RwLock::new(account_info)),
             config: Arc::new(Mutex::new(config)),
@@ -251,11 +277,14 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
             quit_coordinator: quit_handler,
             should_quit: AtomicBool::new(false),
             content_install_semaphore: Semaphore::new(20),
+            gameplay,
             manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
             discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
         };
 
         log::debug!("Doing initial backend load");
+        state.publish_java_launch_defaults();
+        state.publish_competitive_preferences(None);
         state.load_all_instances().await;
         state.sync_discord_presence();
         state.start(recv, watcher_rx).await;
@@ -281,6 +310,28 @@ pub enum WatchTarget {
 pub struct BackendStateInstances {
     pub instances: IdSlab<Instance>,
     pub instances_generation: usize,
+    download_session: Option<DownloadSession>,
+}
+
+fn download_session(
+    previous: Option<DownloadSession>,
+    config: schema::backend_config::CompetitiveConfig,
+    playing: bool,
+    request: Option<DownloadSession>,
+) -> Option<DownloadSession> {
+    if !playing || !config.enabled {
+        return None;
+    }
+    let saved = config.download_limit;
+    let mut session = previous.filter(|old| old.saved == saved).unwrap_or_else(|| DownloadSession {
+        id: uuid::Uuid::new_v4(),
+        saved,
+        current: saved,
+    });
+    if let Some(edit) = request.filter(|edit| edit.id == session.id) {
+        session.current = edit.current;
+    }
+    Some(session)
 }
 
 pub struct BackendStateFileWatching {
@@ -289,6 +340,379 @@ pub struct BackendStateFileWatching {
     watch_target_to_path: HashMap<WatchTarget, Arc<Path>>,
     symlink_src_to_links: HashMap<Arc<Path>, IndexSet<Arc<Path>>>,
     symlink_link_to_src: HashMap<Arc<Path>, Arc<Path>>,
+}
+
+fn gameplay_limits(config: schema::backend_config::CompetitiveConfig, playing: bool) -> aurora::gameplay::Limits {
+    if !playing || !config.enabled {
+        return Default::default();
+    }
+    aurora::gameplay::Limits {
+        competitive_active: true,
+        quiet_launcher: config.quiet_launcher,
+        defer_network: config.defer_network,
+        pause_new_downloads: config.download_limit == schema::backend_config::DownloadLimit::AfterPlay,
+        download_kbps: config.download_limit.kbps(),
+    }
+}
+
+async fn run_with_gameplay_controls(
+    receiver: &mut BackendReceiver,
+    work: impl Future<Output = ()>,
+    mut change: impl FnMut(GameplayControl),
+    mut check_processes: impl FnMut(),
+) {
+    let mut work = std::pin::pin!(work);
+    let mut next_check = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut work => return,
+            _ = tokio::time::sleep_until(next_check) => {
+                check_processes();
+                next_check = tokio::time::Instant::now() + Duration::from_secs(1);
+            }
+            Some(settings) = receiver.competitive_change() => change(settings),
+        }
+    }
+}
+
+#[cfg(test)]
+mod gameplay_tests {
+    use super::{
+        DownloadSession, GameplayControl, HttpProfile, download_session, gameplay_limits, run_with_gameplay_controls,
+    };
+    use bridge::message::MessageToBackend;
+    use schema::backend_config::{CompetitiveConfig, DownloadLimit};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn unpack_keeps_the_archive_on_cancel_error_or_a_source_change() {
+        use aurora::gameplay::{Gameplay, Limits};
+        use bridge::modal_action::ModalAction;
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("aurora-unpack-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let archive = root.join("sample.mrpack");
+        let _cleanup = scopeguard::guard((), |_| {
+            let _ = fs::remove_file(&archive);
+            let _ = fs::remove_dir(&root);
+        });
+        fs::write(&archive, b"selected").unwrap();
+        let expected = crate::fs::get_sha1_hash(&archive).unwrap();
+        let action = ModalAction::default();
+        let mode = Gameplay::default();
+        mode.set_limits(Limits {
+            pause_new_downloads: true,
+            ..Default::default()
+        });
+        let mut queued = std::pin::pin!(action.cancellable_download(mode.begin_download()));
+        assert!(futures::poll!(&mut queued).is_pending());
+        action.request_cancel.cancel();
+        assert!(queued.await.is_none());
+        super::finish_unpack(&action, &root, &archive, expected, || panic!("cancelled")).unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), b"selected");
+
+        let failed = ModalAction::default();
+        failed.set_finished_with_error("Download failed".into());
+        super::finish_unpack(&failed, &root, &archive, expected, || panic!("failed")).unwrap();
+        let ready = ModalAction::default();
+        let unpack = |copy| super::finish_unpack(&ready, &root, &archive, expected, copy);
+        assert!(unpack(|| Err(std::io::Error::other("copy failed"))).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), b"selected");
+        assert!(super::finish_unpack(&ready, &root, &archive, expected, || fs::write(&archive, b"new")).is_err());
+        assert!(super::finish_unpack(&ready, &root, &archive, expected, || panic!("replaced")).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), b"new");
+        let current = crate::fs::get_sha1_hash(&archive).unwrap();
+        super::finish_unpack(&ready, &root, &archive, current, || Ok(())).unwrap();
+        assert!(!archive.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quiet_staging_keeps_the_last_override_and_never_links_the_original() {
+        use super::{BackendState, PrelaunchModCopy, PrelaunchModCopySource};
+        use aurora::gameplay::{Gameplay, Limits};
+        use bridge::modal_action::ModalAction;
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("aurora-stage-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let original = root.join("original");
+        let staged = root.join("staged");
+        let _cleanup = scopeguard::guard((), |_| {
+            for path in ["player.jar", "pack.jar", "nested/child.jar"] {
+                let _ = fs::remove_file(staged.join(path));
+            }
+            let _ = fs::remove_file(original.join("player.jar"));
+            let _ = fs::remove_dir(staged.join("nested"));
+            let _ = fs::remove_dir(&staged);
+            let _ = fs::remove_dir(&original);
+            let _ = fs::remove_dir(&root);
+        });
+        fs::create_dir(&original).unwrap();
+        fs::create_dir(&staged).unwrap();
+        fs::write(original.join("player.jar"), b"original").unwrap();
+        let mode = Gameplay::default();
+        let tracker = ModalAction::default().push_tracker("Copy".into());
+        let builtin = |path: &str, data: &[u8]| PrelaunchModCopy {
+            path: path.into(),
+            source: PrelaunchModCopySource::FromBytes { bytes: data.into() },
+        };
+        for quiet_launcher in [true, false] {
+            mode.set_limits(Limits {
+                quiet_launcher,
+                ..Default::default()
+            });
+            let copies = vec![
+                PrelaunchModCopy {
+                    path: "player.jar".into(),
+                    source: PrelaunchModCopySource::FromOriginalMods,
+                },
+                builtin("pack.jar", b"first"),
+                builtin("nested/child.jar", b"child"),
+                builtin("pack.jar", b"last"),
+            ];
+            tracker.set_count(0);
+            mode.run_file_work_in_place(|parallel| {
+                assert_eq!(parallel, !quiet_launcher);
+                BackendState::apply_copies_to_mods_dir_static(&root, &original, copies, &staged, &tracker, parallel)
+                    .unwrap();
+            })
+            .await;
+            assert_eq!(tracker.get(), (3, 3));
+            assert_eq!(fs::read(staged.join("nested/child.jar")).unwrap(), b"child");
+            assert_eq!(fs::read(staged.join("pack.jar")).unwrap(), b"last");
+            assert_eq!(fs::read(staged.join("player.jar")).unwrap(), b"original");
+            fs::write(staged.join("player.jar"), b"changed during play").unwrap();
+            assert_eq!(fs::read(original.join("player.jar")).unwrap(), b"original");
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_download_accepts_live_limits_without_reordering_regular_work() {
+        let (mut receiver, send, _, _) = bridge::handle::create_pair();
+        let mode = aurora::gameplay::Gameplay::default();
+        let mut config = CompetitiveConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        mode.set_limits(gameplay_limits(config, true));
+        send.send(MessageToBackend::Sleep5s);
+        config.download_limit = DownloadLimit::Kbps250;
+        send.send(MessageToBackend::GameplayControl(GameplayControl::Save(config)));
+        config.download_limit = DownloadLimit::Unlimited;
+        send.send(MessageToBackend::GameplayControl(GameplayControl::Save(config)));
+        let mut changes = Vec::new();
+        let slow_download = run_with_gameplay_controls(
+            &mut receiver,
+            mode.pace(1_250_000),
+            |control| {
+                let GameplayControl::Save(settings) = control else {
+                    panic!("unexpected session change")
+                };
+                changes.push(settings);
+                mode.set_limits(gameplay_limits(settings, true));
+            },
+            || {},
+        );
+        tokio::time::timeout(Duration::from_secs(2), slow_download).await.unwrap();
+        assert_eq!(changes, [config]);
+        assert!(mode.quiet());
+        assert!(matches!(receiver.try_recv(), Some(MessageToBackend::Sleep5s)));
+        assert!(receiver.try_recv().is_none());
+    }
+
+    #[tokio::test]
+    async fn exit_detection_during_a_blocked_handler_releases_the_download_queue() {
+        let (mut receiver, _send, _, _) = bridge::handle::create_pair();
+        let mode = aurora::gameplay::Gameplay::default();
+        let config = CompetitiveConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        mode.set_limits(gameplay_limits(config, true));
+        let _transfer = mode.begin_download().await;
+        let waiting = run_with_gameplay_controls(
+            &mut receiver,
+            async {
+                let _next = mode.begin_download().await;
+            },
+            |_| panic!("no changes expected"),
+            || {
+                mode.set_limits(gameplay_limits(config, false));
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(3), waiting).await.unwrap();
+        assert!(!mode.downloads_limited());
+    }
+
+    #[tokio::test]
+    async fn session_speed_resumes_a_waiting_download_without_changing_future_games() {
+        let config = CompetitiveConfig {
+            enabled: true,
+            download_limit: DownloadLimit::AfterPlay,
+            ..Default::default()
+        };
+        let session = download_session(None, config, true, None).unwrap();
+        let mode = aurora::gameplay::Gameplay::default();
+        mode.set_limits(gameplay_limits(config, true));
+        let (mut receiver, send, _, _) = bridge::handle::create_pair();
+        let edit = DownloadSession {
+            current: DownloadLimit::Kbps500,
+            ..session
+        };
+        send.send(MessageToBackend::GameplayControl(GameplayControl::SessionLimit(edit)));
+        let mut active = Some(session);
+        let wait = run_with_gameplay_controls(
+            &mut receiver,
+            async {
+                let _permit = mode.begin_download().await;
+            },
+            |control| {
+                let GameplayControl::SessionLimit(request) = control else {
+                    panic!("unexpected save")
+                };
+                active = download_session(active, config, true, Some(request));
+                let effective = CompetitiveConfig {
+                    download_limit: active.unwrap().current,
+                    ..config
+                };
+                mode.set_limits(gameplay_limits(effective, true));
+            },
+            || {},
+        );
+        tokio::time::timeout(Duration::from_secs(2), wait).await.unwrap();
+        assert_eq!(active, Some(edit));
+        let other = CompetitiveConfig {
+            quiet_launcher: false,
+            ..config
+        };
+        assert_eq!(download_session(active, other, true, None), active);
+        assert_eq!(download_session(active, config, true, Some(session)), Some(session));
+        let inactive = download_session(active, config, false, None);
+        assert_eq!(inactive, None);
+        let next = download_session(inactive, config, true, Some(edit)).unwrap();
+        assert_ne!(next.id, edit.id);
+        assert_eq!(next.current, DownloadLimit::AfterPlay);
+        assert_eq!(download_session(active, CompetitiveConfig::default(), true, Some(edit)), None);
+        let changed = CompetitiveConfig {
+            download_limit: DownloadLimit::Mbps2,
+            ..config
+        };
+        let saved = download_session(active, changed, true, Some(edit)).unwrap();
+        assert_ne!(saved.id, session.id);
+        assert_eq!(saved.current, DownloadLimit::Mbps2);
+    }
+
+    #[tokio::test]
+    async fn settings_readback_sees_the_latest_competitive_change_first() {
+        let (mut receiver, send, _, _) = bridge::handle::create_pair();
+        let config = CompetitiveConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        send.send(MessageToBackend::GameplayControl(GameplayControl::Save(config)));
+        let (channel, _result) = tokio::sync::oneshot::channel();
+        send.send(MessageToBackend::GetBackendConfiguration { channel });
+        assert!(
+            matches!(receiver.recv().await, Some(MessageToBackend::GameplayControl(GameplayControl::Save(saved))) if saved == config)
+        );
+        assert!(matches!(receiver.recv().await, Some(MessageToBackend::GetBackendConfiguration { .. })));
+    }
+
+    #[tokio::test]
+    async fn paced_http2_advertises_a_small_receive_window() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = HttpProfile::PacedDownload
+            .configure_http2(reqwest::Client::builder().no_proxy().http2_prior_knowledge())
+            .build()
+            .unwrap();
+        let request = client.get(format!("http://{address}/download")).send();
+        let settings = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut preface = [0; 24];
+            stream.read_exact(&mut preface).await.unwrap();
+            assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+            let mut header = [0; 9];
+            stream.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[3], 4); // SETTINGS
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            assert_eq!(length % 6, 0);
+            for _ in 0..length / 6 {
+                let setting = stream.read_u16().await.unwrap();
+                let value = stream.read_u32().await.unwrap();
+                if setting == 4 {
+                    // SETTINGS_INITIAL_WINDOW_SIZE
+                    return value;
+                }
+            }
+            panic!("client did not advertise a stream window");
+        };
+        tokio::select! {
+            value = settings => assert_eq!(value, 32 * 1024),
+            result = request => panic!("request ended before settings arrived: {result:?}"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("no HTTP/2 settings"),
+        }
+    }
+
+    #[test]
+    fn quick_play_filter_tracks_matching_games_without_affecting_solo_sessions() {
+        use bridge::message::QuickPlayLaunch;
+
+        let mut config = CompetitiveConfig {
+            enabled: true,
+            multiplayer_quick_play_only: true,
+            ..Default::default()
+        };
+        let ordinary = None;
+        let solo = Some(QuickPlayLaunch::Singleplayer("world".into()));
+        let server = Some(QuickPlayLaunch::Multiplayer("localhost".into()));
+        let realm = Some(QuickPlayLaunch::Realms("1".into()));
+        let applies = |cfg: CompetitiveConfig, target: &Option<QuickPlayLaunch>| {
+            cfg.applies_to(target.as_ref().is_some_and(QuickPlayLaunch::is_multiplayer))
+        };
+        assert!(!applies(config, &ordinary));
+        assert!(!applies(config, &solo));
+        assert!(applies(config, &server));
+        assert!(applies(config, &realm));
+        let mut games = vec![solo, server, realm];
+        for expected in [true, true, false] {
+            let selected = games.iter().any(|target| applies(config, target));
+            assert_eq!(gameplay_limits(config, selected).competitive_active, expected);
+            games.pop();
+        }
+        config.multiplayer_quick_play_only = false;
+        assert!(applies(config, &ordinary));
+    }
+
+    #[test]
+    fn mode_requires_both_opt_in_and_a_game() {
+        let mut config = CompetitiveConfig::default();
+        assert_eq!(gameplay_limits(config, true), Default::default());
+        config.enabled = true;
+        assert_eq!(gameplay_limits(config, false), Default::default());
+        let limits = gameplay_limits(config, true);
+        assert!(limits.quiet_launcher && limits.defer_network);
+        assert_eq!(limits.download_kbps.unwrap().get(), 1_000);
+        config.download_limit = DownloadLimit::AfterPlay;
+        let waiting = gameplay_limits(config, true);
+        assert!(waiting.pause_new_downloads);
+        assert_eq!(waiting.download_kbps.unwrap().get(), 250);
+        assert!(!gameplay_limits(config, false).pause_new_downloads);
+        config.download_limit = DownloadLimit::Kbps250;
+        assert_eq!(gameplay_limits(config, true).download_kbps.unwrap().get(), 250);
+        config.download_limit = DownloadLimit::Unlimited;
+        config.defer_network = false;
+        let limits = gameplay_limits(config, true);
+        assert!(limits.quiet_launcher && !limits.defer_network);
+        assert!(limits.download_kbps.is_none());
+        config.quiet_launcher = false;
+        assert!(gameplay_limits(config, true).competitive_active);
+        assert!(!gameplay_limits(config, false).competitive_active);
+    }
 }
 
 pub struct BackendState {
@@ -315,6 +739,7 @@ pub struct BackendState {
     pub quit_coordinator: QuitCoordinator,
     pub should_quit: AtomicBool,
     pub content_install_semaphore: Semaphore,
+    pub(crate) gameplay: Arc<aurora::gameplay::Gameplay>,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
     pub discord_rpc: crate::discord_rpc::DiscordRpcManager,
 }
@@ -340,6 +765,16 @@ impl CachedMinecraftProfile {
     }
 }
 
+impl aurora::gameplay::DownloadClient for HttpClientProvider {
+    fn for_download(&self, limited: bool) -> reqwest::Client {
+        if limited {
+            self.cached(HttpProfile::PacedDownload)
+        } else {
+            self.redirecting()
+        }
+    }
+}
+
 impl BackendState {
     pub async fn create_manual_curseforge_download_session(&self, files: Vec<ManualCurseforgeDownload>) {
         self.manual_curseforge_downloads.start(files, self).await;
@@ -361,7 +796,7 @@ impl BackendState {
         self.file_watching.write().watch_filesystem(self.directories.instances_dir.clone(), WatchTarget::InstancesDir);
 
         let instances_dir = self.directories.instances_dir.clone();
-        let loaded = tokio::task::spawn_blocking(move || {
+        let loaded = self.gameplay.run_file_work(move |parallel| {
             use rayon::prelude::*;
             let Ok(read_dir) = std::fs::read_dir(&instances_dir) else {
                 return Vec::new();
@@ -413,7 +848,7 @@ impl BackendState {
 
             // Avoid spinning up the Rayon thread pool when there are 0-2 instances.
             let mut results: Vec<(PathBuf, SystemTime, Result<Instance, crate::instance::InstanceLoadError>)> =
-                if candidate_paths.len() > 2 {
+                if parallel && candidate_paths.len() > 2 {
                     crate::ensure_rayon_pool();
                     candidate_paths.into_par_iter().map(load_one).collect()
                 } else {
@@ -440,6 +875,7 @@ impl BackendState {
         let mut instance_state = self.instance_state.write();
 
         if let Some(instance) = instance_state.instances.remove(id) {
+            self.sync_gameplay(&mut instance_state);
             self.send.send(MessageToFrontend::InstanceRemoved { id });
             if instance.should_send_notifications() {
                 self.send.send_info(format!("Instance '{}' removed", instance.name));
@@ -456,7 +892,7 @@ impl BackendState {
         &self,
         path: &Path,
         instance: Result<Instance, crate::instance::InstanceLoadError>,
-        mut show_errors: bool,
+        show_errors: bool,
         show_success: bool,
     ) -> Option<InstanceID> {
 
@@ -465,17 +901,21 @@ impl BackendState {
             let instance_state = &mut *instance_state_guard;
 
             let Ok(mut instance) = instance else {
+                let mut removed = false;
                 instance_state.instances.retain_mut(|existing| {
                     if &*existing.root_path == path {
                         self.send.send(MessageToFrontend::InstanceRemoved { id: existing.id});
-                        show_errors = true;
+                        removed = true;
                         false
                     } else {
                         true
                     }
                 });
 
-                if show_errors {
+                if removed {
+                    self.sync_gameplay(instance_state);
+                }
+                if show_errors || removed {
                     let error = instance.unwrap_err();
                     self.send.send_error(format!("Unable to load instance from {:?}:\n{}", &path, &error));
                     log::error!("Error loading instance: {:?}", &error);
@@ -549,6 +989,7 @@ impl BackendState {
         let mut last_activity = started_at;
         let mut last_trim: Option<Instant> = None;
         let mut last_tick = started_at;
+        let mut last_housekeeping = started_at;
 
         loop {
             #[cfg(unix)]
@@ -571,7 +1012,7 @@ impl BackendState {
                 message = backend_recv.recv() => {
                     if let Some(message) = message {
                         last_activity = Instant::now();
-                        self.handle_message(message).await;
+                        self.service_gameplay(&mut backend_recv, self.handle_message(message)).await;
                     } else {
                         log::info!("Backend receiver has shut down");
                         break;
@@ -580,7 +1021,7 @@ impl BackendState {
                 event = watcher_rx.recv() => {
                     if let Some(event) = event {
                         last_activity = Instant::now();
-                        self.handle_filesystem(event).await;
+                        self.service_gameplay(&mut backend_recv, self.handle_filesystem(event)).await;
                     } else {
                         log::info!("Backend filesystem has shut down");
                         break;
@@ -588,11 +1029,16 @@ impl BackendState {
                 },
                 _ = signal_recv => {
                     last_activity = Instant::now();
-                    self.check_child_processes();
+                    self.check_child_processes(false);
                 },
                 _ = tokio::time::sleep_until(tick_deadline) => {
                     last_tick = Instant::now();
-                    self.handle_tick();
+                    // Keep exit detection and the close grace period responsive during quiet play.
+                    let housekeeping = !self.gameplay.quiet() || last_housekeeping.elapsed() >= Duration::from_secs(15);
+                    if housekeeping {
+                        last_housekeeping = last_tick;
+                    }
+                    self.handle_tick(housekeeping);
                     if !self.has_active_work() && last_activity.elapsed() >= Duration::from_secs(4) {
                         let should_trim = match last_trim {
                             None => true,
@@ -610,7 +1056,7 @@ impl BackendState {
                 while let Some(message) = backend_recv.try_recv() {
                     self.handle_message(message).await;
                 }
-                self.handle_tick();
+                self.handle_tick(true);
                 break;
             }
         }
@@ -619,6 +1065,59 @@ impl BackendState {
         self.mod_metadata_manager.write_changes();
         self.discord_rpc.shutdown().await;
         self.send.send(MessageToFrontend::Quit);
+    }
+
+    /// Preserve ordering of instance mutations while continuing to observe game exits
+    /// and changes to the bandwidth cap during a long-running backend request.
+    async fn service_gameplay(&self, receiver: &mut BackendReceiver, work: impl Future<Output = ()>) {
+        run_with_gameplay_controls(
+            receiver,
+            work,
+            |control| self.handle_gameplay_control(control),
+            || self.check_child_processes(false),
+        )
+        .await;
+    }
+
+    /// Share eligibility with open instance settings without sending environment values or flags.
+    pub(crate) fn publish_java_launch_defaults(&self) {
+        use aurora::performance;
+        let flags = self.config.lock().get().jvm_flags.clone().filter(|config| config.enabled);
+        let manual_workers = performance::inherited_worker_options()
+            || flags.as_ref().is_some_and(|config| performance::custom_worker_options(&config.flags));
+        let manual_heap = performance::InheritedHeap::read().overrides_maximum()
+            || flags.as_ref().is_some_and(|config| performance::overrides_heap_maximum(&config.flags));
+        let manual_gc = performance::inherited_gc_options()
+            || flags.as_ref().is_some_and(|config| performance::custom_gc_options(&config.flags));
+        let reduced_count = std::thread::available_parallelism()
+            .ok()
+            .and_then(|count| aurora::performance::reduced_processor_count(count.get()));
+        self.send.send(MessageToFrontend::JavaLaunchDefaults {
+            manual_workers,
+            manual_heap,
+            manual_gc,
+            reduced_count,
+        });
+    }
+
+    pub(crate) fn publish_competitive_preferences(&self, requested: Option<schema::backend_config::CompetitiveConfig>) {
+        let saved = self.config.lock().get().competitive;
+        self.send.send(MessageToFrontend::CompetitivePreferences { saved, requested });
+    }
+
+    pub(crate) fn handle_gameplay_control(&self, control: GameplayControl) {
+        match control {
+            GameplayControl::Save(config) => {
+                if let Err(error) = self.config.lock().try_modify(|settings| settings.competitive = config) {
+                    self.send.send_error(format!("Could not save Competitive mode settings: {error}"));
+                }
+                self.publish_competitive_preferences(Some(config));
+                self.sync_gameplay(&mut self.instance_state.write());
+            },
+            GameplayControl::SessionLimit(edit) => {
+                self.apply_gameplay(&mut self.instance_state.write(), Some(edit));
+            },
+        }
     }
 
     fn has_active_work(&self) -> bool {
@@ -631,30 +1130,58 @@ impl BackendState {
         })
     }
 
-    fn handle_tick(&self) {
-        self.meta.expire();
-        self.mod_metadata_manager.write_changes_background();
-        crate::verify_cache::flush_if_dirty_background();
-        self.check_child_processes();
+    /// Called under the instance lock so a concurrent spawn and exit cannot publish stale limits.
+    pub(crate) fn sync_gameplay(&self, state: &mut BackendStateInstances) {
+        self.apply_gameplay(state, None);
     }
 
-    fn check_child_processes(&self) {
-        // Fast idle check under a read lock: skip write locks, per-instance disk stats, and
-        // Discord RPC syncs when nothing is running, closing, launching, or frozen.
-        let needs_work = {
-            let instance_state = self.instance_state.read();
-            instance_state.instances.iter().any(|instance| {
-                !instance.processes.is_empty()
-                    || !instance.closing_processes.is_empty()
-                    || instance.launch_keepalive.is_some()
-                    || instance.frozen_mods_folder
-            })
-        };
-        if !needs_work {
+    fn apply_gameplay(&self, state: &mut BackendStateInstances, request: Option<DownloadSession>) {
+        use bridge::instance::GameActivity;
+        let activity = GameActivity::from_statuses(state.instances.iter().map(Instance::status));
+        self.quit_coordinator.set_can_quit(activity == GameActivity::Idle);
+        let mut config = self.config.lock().get().competitive;
+        let mut competitive_active = false;
+        for instance in state.instances.iter_mut() {
+            let closing = instance.closing_processes.iter_mut().map(|(game, _)| game);
+            for game in instance.processes.iter_mut().chain(closing) {
+                let selected = config.applies_to(game.multiplayer_quick_play);
+                competitive_active |= selected;
+                #[cfg(windows)]
+                if let Err(error) = game.process.set_game_priority(selected && config.prioritize_game) {
+                    log::warn!("Windows could not change Minecraft CPU priority: {error}");
+                }
+            }
+        }
+        let session = download_session(state.download_session, config, competitive_active, request);
+        if let Some(session) = session {
+            config.download_limit = session.current;
+        }
+        let limits = gameplay_limits(config, competitive_active);
+        if self.gameplay.set_limits(limits) || state.download_session != session {
+            state.download_session = session;
+            self.send.send(MessageToFrontend::GameplayActivity {
+                session,
+                quiet_launcher: limits.quiet_launcher,
+                defer_network: limits.defer_network,
+            });
+        }
+    }
+
+    fn handle_tick(&self, housekeeping: bool) {
+        if housekeeping {
+            self.meta.expire();
+            self.mod_metadata_manager.write_changes_background();
+            crate::verify_cache::flush_if_dirty_background(&self.gameplay);
+        }
+        self.check_child_processes(housekeeping);
+    }
+
+    fn check_child_processes(&self, housekeeping: bool) {
+        if !self.has_active_work() {
             return;
         }
 
-        let mut any_process_alive = false;
+        let mut exited = false;
         let mut crashed_instances: Vec<(InstanceID, Arc<str>, Arc<Path>, Option<i32>)> = Vec::new();
 
         {
@@ -663,7 +1190,8 @@ impl BackendState {
                 let mut killed = false;
                 let mut unexpected_crash_code: Option<Option<i32>> = None;
 
-                instance.processes.retain_mut(|process| {
+                instance.processes.retain_mut(|game| {
+                    let process = &mut game.process;
                     match process.try_wait() {
                         Ok(None) => true,
                         Ok(Some(status)) => {
@@ -681,7 +1209,8 @@ impl BackendState {
                         },
                     }
                 });
-                instance.closing_processes.retain_mut(|(process, _)| {
+                instance.closing_processes.retain_mut(|(game, _)| {
+                    let process = &mut game.process;
                     match process.try_wait() {
                         Ok(None) => true,
                         Ok(Some(status)) => {
@@ -701,7 +1230,8 @@ impl BackendState {
                 let to_kill = instance.closing_processes.extract_if(.., |(_, deadline)| {
                     now > *deadline
                 });
-                for (process, _) in to_kill {
+                for (game, _) in to_kill {
+                    let process = game.process;
                     log::info!("Force killed process {}", process.id());
                     let result = process.kill();
                     killed = true;
@@ -712,11 +1242,12 @@ impl BackendState {
                 }
 
                 if killed {
+                    exited = true;
                     instance.update_session();
                     self.send.send(instance.create_modify_message());
                 } else if let Some(launch_keepalive) = &instance.launch_keepalive && !launch_keepalive.is_alive() {
                     self.send.send(instance.create_modify_message());
-                } else if instance.has_active_session() {
+                } else if housekeeping && instance.has_active_session() {
                     self.send.send(MessageToFrontend::InstancePlaytimeUpdated {
                         id: instance.id,
                         playtime: instance.playtime(),
@@ -732,8 +1263,11 @@ impl BackendState {
                     ));
                 }
 
-                self.restore_mods_folder_if_stopped_with_check(instance, true);
-                any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
+                // Idle folders were already checked when registered. Always recover on exit or a frozen folder.
+                self.restore_mods_folder_if_stopped_with_check(instance, killed || housekeeping);
+            }
+            if exited {
+                self.sync_gameplay(&mut instance_state);
             }
         }
 
@@ -753,8 +1287,7 @@ impl BackendState {
             });
         }
 
-        self.quit_coordinator.set_can_quit(!any_process_alive);
-        if !self.should_quit.load(Ordering::Relaxed) {
+        if (housekeeping || exited) && !self.should_quit.load(Ordering::Relaxed) {
             self.sync_discord_presence();
         }
     }
@@ -1171,44 +1704,61 @@ impl BackendState {
             }
         }
 
-        let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version, &mods, &dot_minecraft_dir, &mods_dir, modal_action).await;
-
-        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-            instance.frozen_mods_folder = true;
-        }
-
-        let original_mods_dir = root_dir.join("original_mods");
-        if let Err(err) = std::fs::rename(&mods_dir, &original_mods_dir) {
-            log::error!("Unable to move mods dir ({:?}) to {:?}:\n{:?}", &mods_dir, &original_mods_dir, err);
+        let Some(plan) = self.prepare_mods(loader, minecraft_version, &mods, &mods_dir, modal_action).await else {
             return;
-        }
-
-        _ = std::fs::create_dir_all(&mods_dir);
-
-        let copy_tracker = modal_action.push_tracker("Copying immutable mods directory".into());
-        let content_library_dir = self.directories.content_library_dir.clone();
-        let mods_dir_clone = mods_dir.clone();
-        let original_mods_dir_clone = original_mods_dir.clone();
-        let copy_tracker_clone = copy_tracker.clone();
-        let copy = move || {
-            Self::apply_copies_to_mods_dir_static(
-                &content_library_dir,
-                &original_mods_dir_clone,
-                mod_copies,
-                &mods_dir_clone,
-                &copy_tracker_clone,
-            );
         };
-        // Copy without an await point: a cancelled launch drops this future and restores `original_mods`
-        // over `mods`, so a detached copy could otherwise keep writing into the restored user folder.
-        if tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-            tokio::task::block_in_place(copy);
-        } else {
-            copy();
-        }
-        copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
 
-        // Copy any additional files which aren't mods
+        // Queue before moving the original folder. A cancelled launch must never leave a
+        // detached copy writing into the user's restored mods directory.
+        self.gameplay.run_file_work_in_place(|parallel| {
+            if modal_action.has_requested_cancel() || modal_action.get_finished_at().is_some() {
+                return;
+            }
+            let mod_copies = match self.apply_modpack_files(plan, &dot_minecraft_dir, modal_action) {
+                Ok(copies) => copies,
+                Err(err) => {
+                    modal_action.set_finished_with_error(format!("Could not prepare modpack files: {err}").into());
+                    return;
+                }
+            };
+            let original_mods_dir = root_dir.join("original_mods");
+            {
+                let mut state = self.instance_state.write();
+                let Some(instance) = state.instances.get_mut(id) else { return };
+                if instance.root_path != root_dir || !instance.processes.is_empty() || instance.frozen_mods_folder {
+                    return;
+                }
+                if let Err(err) = std::fs::rename(&mods_dir, &original_mods_dir) {
+                    log::error!("Unable to move mods dir ({:?}) to {:?}:\n{:?}", &mods_dir, &original_mods_dir, err);
+                    return;
+                }
+                instance.frozen_mods_folder = true;
+            }
+            _ = std::fs::create_dir_all(&mods_dir);
+            let copy_tracker = modal_action.push_tracker("Copying immutable mods directory".into());
+            let copied = Self::apply_copies_to_mods_dir_static(
+                &self.directories.content_library_dir,
+                &original_mods_dir,
+                mod_copies,
+                &mods_dir,
+                &copy_tracker,
+                parallel,
+            );
+            copy_tracker.set_finished(ProgressTrackerFinishType::from_err(copied.is_err()));
+            if let Err(err) = copied {
+                modal_action.set_finished_with_error(format!("Could not stage mods: {err}").into());
+                return;
+            }
+            Self::copy_extra_mod_files(&original_mods_dir, &mods_dir, other_files, modal_action);
+        }).await;
+    }
+
+    fn copy_extra_mod_files(
+        original_mods_dir: &Path,
+        mods_dir: &Path,
+        other_files: Vec<PathBuf>,
+        modal_action: &ModalAction,
+    ) {
         if !other_files.is_empty() {
             let tracker = modal_action.push_tracker("Copying extra files into mods directory".into());
             tracker.set_total(other_files.len());
@@ -1247,14 +1797,15 @@ impl BackendState {
         }
     }
 
-    pub async fn apply_modpack_and_collect_mods(self: &Arc<Self>, loader: Loader, minecraft_version: Ustr, mods: &[InstanceContentSummary], dot_minecraft_dir: &Path, mod_dir: &Path, modal_action: &ModalAction) -> Vec<PrelaunchModCopy> {
+    async fn prepare_mods(
+        self: &Arc<Self>,
+        loader: Loader,
+        minecraft_version: Ustr,
+        mods: &[InstanceContentSummary],
+        mod_dir: &Path,
+        modal_action: &ModalAction,
+    ) -> Option<ModpackPlan> {
         let mut mod_copies = Vec::new();
-
-        struct ModpackInstall {
-            aux_path: Option<PathBuf>,
-            files: Vec<ModpackFile>
-        }
-
         let mut modpack_installs = Vec::new();
         let content_library_dir = self.directories.content_library_dir.clone();
 
@@ -1263,8 +1814,22 @@ impl BackendState {
                 continue;
             }
 
-            let content_summary = if self.download_modpack_children(summary, loader, minecraft_version, modal_action).await {
-                self.mod_metadata_manager.get_path(&summary.path)
+            let refresh = self.download_modpack_children(summary, loader, minecraft_version, modal_action).await;
+            if modal_action.has_requested_cancel() || modal_action.get_finished_at().is_some() {
+                return None;
+            }
+            let content_summary = if refresh {
+                let metadata = self.mod_metadata_manager.clone();
+                let path = summary.path.clone();
+                match self.gameplay.run_file_work(move |_| metadata.get_path(&path)).await {
+                    Ok(current) if current.hash == summary.content_summary.hash && current.extra.modpack_files().is_some() => current,
+                    _ => {
+                        modal_action.set_finished_with_error(
+                            "The modpack changed during download. Refresh and try again.".into(),
+                        );
+                        return None;
+                    },
+                }
             } else {
                 summary.content_summary.clone()
             };
@@ -1324,6 +1889,22 @@ impl BackendState {
             }
         }
 
+        Some(ModpackPlan {
+            mod_copies,
+            modpack_installs,
+        })
+    }
+
+    fn apply_modpack_files(
+        &self,
+        plan: ModpackPlan,
+        dot_minecraft_dir: &Path,
+        modal_action: &ModalAction,
+    ) -> std::io::Result<Vec<PrelaunchModCopy>> {
+        let ModpackPlan {
+            mut mod_copies,
+            modpack_installs,
+        } = plan;
         for modpack_install in modpack_installs {
             let content_library_dir = &self.directories.content_library_dir.clone();
             let mut aux: Option<AuxiliaryContentMeta> = if let Some(aux_path) = &modpack_install.aux_path {
@@ -1391,7 +1972,7 @@ impl BackendState {
                                     aux_changed = true;
                                 }
 
-                                _ = crate::fs::write_atomic(&dest_path, &bytes);
+                                crate::fs::write_atomic(&dest_path, &bytes)?;
                             }
                         }
                     } else {
@@ -1414,8 +1995,8 @@ impl BackendState {
                                     aux_changed = true;
                                 }
 
-                                _ = std::fs::create_dir_all(dest_path.parent().unwrap());
-                                _ = crate::fs::fastcopy(&content_path, &dest_path, true, false);
+                                std::fs::create_dir_all(dest_path.parent().unwrap())?;
+                                crate::fs::fastcopy(&content_path, &dest_path, true, false)?;
                             }
                         }
                     }
@@ -1424,26 +2005,55 @@ impl BackendState {
                 }
 
                 if let Some(aux_path) = &modpack_install.aux_path && aux_changed {
-                    if let Ok(bytes) = serde_json::to_vec(aux.as_ref().unwrap()) {
-                        _ = crate::fs::write_safe(&aux_path, &bytes);
-                    }
+                    let bytes = serde_json::to_vec(aux.as_ref().unwrap())?;
+                    crate::fs::write_safe(&aux_path, &bytes)?;
                 }
 
                 tracker.set_finished(ProgressTrackerFinishType::Normal);
             }
         }
 
-        mod_copies
+        Ok(mod_copies)
     }
 
-    pub fn apply_copies_to_mods_dir(&self, mod_copies: Vec<PrelaunchModCopy>, mods_dir: &Path, tracker: &ProgressTracker) {
-        Self::apply_copies_to_mods_dir_static(
-            &self.directories.content_library_dir,
-            mods_dir,
-            mod_copies,
-            mods_dir,
-            tracker,
-        );
+    pub(crate) async fn unpack_modpack(
+        self: &Arc<Self>,
+        loader: Loader,
+        minecraft_version: Ustr,
+        summary: &InstanceContentSummary,
+        game_dir: &Path,
+        mods_dir: &Path,
+        action: &ModalAction,
+    ) {
+        let Some(plan) = self
+            .prepare_mods(loader, minecraft_version, std::slice::from_ref(summary), mods_dir, action)
+            .await
+        else {
+            return;
+        };
+        if plan.modpack_installs.len() != 1 {
+            action.set_finished_with_error("Select an enabled modpack to unpack.".into());
+            return;
+        }
+        let result = self.gameplay.run_file_work_in_place(|parallel| {
+            finish_unpack(action, mods_dir, &summary.path, summary.content_summary.hash, || {
+                let copies = self.apply_modpack_files(plan, game_dir, action)?;
+                let tracker = action.push_tracker("Copying mod files".into());
+                let copied = Self::apply_copies_to_mods_dir_static(
+                    &self.directories.content_library_dir,
+                    mods_dir,
+                    copies,
+                    mods_dir,
+                    &tracker,
+                    parallel,
+                );
+                tracker.set_finished(ProgressTrackerFinishType::from_err(copied.is_err()));
+                copied
+            })
+        }).await;
+        if let Err(err) = result {
+            action.set_finished_with_error(format!("Could not unpack the modpack: {err}").into());
+        }
     }
 
     fn apply_copies_to_mods_dir_static(
@@ -1452,7 +2062,8 @@ impl BackendState {
         mod_copies: Vec<PrelaunchModCopy>,
         mods_dir: &Path,
         tracker: &ProgressTracker,
-    ) {
+        parallel: bool,
+    ) -> std::io::Result<()> {
         use rayon::prelude::*;
 
         // Copies run in parallel, so keep only the last copy for each destination. This preserves the
@@ -1474,46 +2085,42 @@ impl BackendState {
             }
         }
         for parent in parent_dirs {
-            _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
 
-        let copy_one = |mod_copy: PrelaunchModCopy| {
+        let copy_one = |mod_copy: PrelaunchModCopy| -> std::io::Result<()> {
             let target_path = mods_dir.join(&mod_copy.path);
             match mod_copy.source {
                 PrelaunchModCopySource::FromContentLibrary { hash } => {
                     let extension = mod_copy.path.extension();
                     let path = crate::fs::create_content_library_path_osstrext(content_library_dir, hash, extension);
 
-                    if !path.exists() {
-                        log::error!("Unable to copy from content library because path doesn't exist: {:?}", path);
-                    } else if let Err(err) = crate::fs::fastcopy(&path, &target_path, true, false) {
-                        log::error!("Error copying mod from {:?} to {:?}:\n{:?}", path, target_path, err);
+                    if !path.is_file() {
+                        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Missing cached mod file"));
                     }
+                    crate::fs::fastcopy(&path, &target_path, true, false)?;
                 },
                 PrelaunchModCopySource::FromOriginalMods => {
                     // Never hard link: the game writes into the staged folder, and a shared link would
                     // write through into the user's original mod.
                     let src_path = original_mods_dir.join(&mod_copy.path);
-                    if src_path == target_path {
-                        // Already in place; fastcopy would delete the source before copying it.
-                    } else if let Err(err) = crate::fs::fastcopy(&src_path, &target_path, true, false) {
-                        log::error!("Error copying mod from {:?} to {:?}:\n{:?}", src_path, target_path, err);
+                    if src_path != target_path {
+                        crate::fs::fastcopy(&src_path, &target_path, true, false)?;
                     }
                 },
                 PrelaunchModCopySource::FromBytes { bytes } => {
-                    if let Err(err) = std::fs::write(&target_path, &bytes) {
-                        log::error!("Error writing mod to {:?}:\n{:?}", target_path, err);
-                    }
+                    std::fs::write(&target_path, &bytes)?;
                 },
             }
             tracker.add_count(1);
+            Ok(())
         };
 
-        if mod_copies.len() > 2 {
+        if parallel && mod_copies.len() > 2 {
             crate::ensure_rayon_pool();
-            mod_copies.into_par_iter().for_each(copy_one);
+            mod_copies.into_par_iter().try_for_each(copy_one)
         } else {
-            mod_copies.into_iter().for_each(copy_one);
+            mod_copies.into_iter().try_for_each(copy_one)
         }
     }
 
@@ -2007,7 +2614,55 @@ impl LoginError {
     }
 }
 
-pub struct PrelaunchModCopy {
+/// The download queue can outlive the file the player selected. Check the source again
+/// before unpacking and before removing it, and keep it if copying failed or was cancelled.
+fn finish_unpack(
+    action: &ModalAction,
+    mods: &Path,
+    archive: &Path,
+    expected: [u8; 20],
+    unpack: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let stopped = || action.has_requested_cancel() || action.get_finished_at().is_some();
+    if stopped() {
+        return Ok(());
+    }
+    let check_source = || -> std::io::Result<()> {
+        if archive.parent() != Some(mods)
+            || !archive.symlink_metadata()?.is_file()
+            || archive.canonicalize()?.parent() != Some(mods.canonicalize()?.as_path())
+            || !crate::fs::check_sha1_hash(archive, expected)?
+        {
+            return Err(std::io::Error::other("The selected modpack changed. Refresh and try again."));
+        }
+        Ok(())
+    };
+    check_source()?;
+    if stopped() {
+        return Ok(());
+    }
+    unpack()?;
+    if stopped() {
+        return Ok(());
+    }
+    check_source()?;
+    if !stopped() {
+        std::fs::remove_file(archive)?;
+    }
+    Ok(())
+}
+
+struct ModpackInstall {
+    aux_path: Option<PathBuf>,
+    files: Vec<ModpackFile>,
+}
+
+struct ModpackPlan {
+    mod_copies: Vec<PrelaunchModCopy>,
+    modpack_installs: Vec<ModpackInstall>,
+}
+
+struct PrelaunchModCopy {
     path: PathBuf,
     source: PrelaunchModCopySource
 }

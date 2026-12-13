@@ -1,6 +1,10 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use bridge::{instance::InstanceStatus, message::{BridgeNotificationType, MessageToFrontend}, quit::QuitCoordinator};
+use bridge::{
+    instance::{GameActivity, InstanceStatus},
+    message::{BridgeNotificationType, MessageToFrontend},
+    quit::QuitCoordinator,
+};
 use gpui::{AnyWindowHandle, App, SharedString, Window};
 use gpui_component::{notification::{Notification, NotificationType}, Root, WindowExt};
 
@@ -10,16 +14,22 @@ pub struct Processor {
     data: DataEntities,
     main_window_handle: Option<AnyWindowHandle>,
     main_window_hidden: Arc<AtomicBool>,
+    motion_before_play: Option<bool>,
     waiting_for_window: Vec<MessageToFrontend>,
-    quit_coordinator: QuitCoordinator,
+    quit_coordinator: Arc<QuitCoordinator>,
 }
 
 impl Processor {
-    pub fn new(data: DataEntities, main_window_hidden: Arc<AtomicBool>, quit_coordinator: QuitCoordinator) -> Self {
+    pub fn new(
+        data: DataEntities,
+        main_window_hidden: Arc<AtomicBool>,
+        quit_coordinator: Arc<QuitCoordinator>,
+    ) -> Self {
         Self {
             data,
             main_window_handle: None,
             main_window_hidden,
+            motion_before_play: None,
             waiting_for_window: Vec::new(),
             quit_coordinator,
         }
@@ -33,6 +43,18 @@ impl Processor {
     pub fn process_messages_waiting_for_window(&mut self, cx: &mut App) {
         for message in std::mem::take(&mut self.waiting_for_window) {
             self.process(message, cx);
+        }
+    }
+
+    fn restore_after_play(&mut self, cx: &mut App) {
+        if self.main_window_handle.is_some() || !self.main_window_hidden.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let instances = self.data.instances.read(cx);
+        let activity = GameActivity::from_statuses(instances.entries.values().map(|entry| entry.read(cx).status));
+        if activity != GameActivity::Playing {
+            // A pending launch can still need the main window for sign-in or errors.
+            self.process(MessageToFrontend::OpenOrFocusMainWindow, cx);
         }
     }
 
@@ -50,6 +72,48 @@ impl Processor {
 
     pub fn process(&mut self, message: MessageToFrontend, cx: &mut App) {
         match message {
+            MessageToFrontend::CompetitivePreferences { saved, requested } => {
+                if cx.global_mut::<crate::settings::CompetitivePreferences>().receive(saved, requested) {
+                    cx.refresh_windows();
+                }
+            },
+            MessageToFrontend::JavaLaunchDefaults {
+                manual_workers,
+                manual_heap,
+                manual_gc,
+                reduced_count,
+            } => {
+                let defaults = crate::entity::JavaLaunchDefaults {
+                    manual_workers,
+                    manual_heap,
+                    manual_gc,
+                    reduced_count,
+                };
+                if cx.global::<crate::entity::JavaLaunchDefaults>() != &defaults {
+                    cx.set_global(defaults);
+                    cx.refresh_windows();
+                }
+            },
+            MessageToFrontend::GameplayActivity {
+                session,
+                quiet_launcher,
+                defer_network,
+            } => {
+                // Stop repeating GPUI animations (spinners, placeholders and animated images)
+                // during quiet play. A live bandwidth edit must not overwrite the saved preference.
+                if quiet_launcher {
+                    self.motion_before_play.get_or_insert_with(|| cx.reduce_motion());
+                    cx.set_reduce_motion(true);
+                } else if let Some(saved) = self.motion_before_play.take() {
+                    cx.set_reduce_motion(saved);
+                }
+                cx.set_global(crate::entity::GameplayActivity {
+                    session,
+                    quiet_launcher,
+                    defer_network,
+                });
+                cx.refresh_windows();
+            },
             MessageToFrontend::AccountsUpdated {
                 accounts,
                 selected_account,
@@ -85,6 +149,7 @@ impl Processor {
             },
             MessageToFrontend::InstanceRemoved { id } => {
                 InstanceEntries::remove(&self.data.instances, id, cx);
+                self.restore_after_play(cx);
             },
             MessageToFrontend::InstanceModified {
                 id,
@@ -96,21 +161,20 @@ impl Processor {
                 playtime,
                 status,
             } => {
-                if status == InstanceStatus::Running {
-                    if InterfaceConfig::get(cx).hide_main_window_on_launch {
-                        if let Some(handle) = self.main_window_handle.take() {
-                            self.main_window_hidden.store(true, std::sync::atomic::Ordering::SeqCst);
-                            _ = handle.update(cx, |_, window, _| {
-                                window.remove_window();
-                            });
-                        }
-                    }
-                } else if status == InstanceStatus::NotRunning {
-                    if self.main_window_handle.is_none() && self.main_window_hidden.load(std::sync::atomic::Ordering::SeqCst) {
-                        self.quit_coordinator.set_can_quit(false);
-                        self.main_window_handle = Some(crate::open_main_window(&self.data, cx));
+                if status == InstanceStatus::Running
+                    && InterfaceConfig::get(cx).hide_main_window_on_launch
+                    && self
+                        .data
+                        .instances
+                        .read(cx)
+                        .entries
+                        .get(&id)
+                        .is_some_and(|entry| entry.read(cx).status != InstanceStatus::Running)
+                    && let Some(handle) = self.main_window_handle.take()
+                {
+                    self.main_window_hidden.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if handle.update(cx, |_, window, _| window.remove_window()).is_err() {
                         self.main_window_hidden.store(false, std::sync::atomic::Ordering::SeqCst);
-                        self.process_messages_waiting_for_window(cx);
                     }
                 }
 
@@ -126,6 +190,9 @@ impl Processor {
                     status,
                     cx,
                 );
+                if matches!(status, InstanceStatus::NotRunning | InstanceStatus::Launching) {
+                    self.restore_after_play(cx);
+                }
             },
             MessageToFrontend::InstancePlaytimeUpdated { id, playtime } => {
                 InstanceEntries::set_playtime(&self.data.instances, id, playtime, cx);
@@ -184,14 +251,6 @@ impl Processor {
             },
             MessageToFrontend::Quit => {
                 cx.quit();
-            },
-            MessageToFrontend::CloseModal => {
-                let Some(handle) = self.main_window_handle else {
-                    return;
-                };
-                _ = handle.update(cx, |_, window, cx| {
-                    window.close_all_dialogs(cx);
-                });
             },
             MessageToFrontend::MoveInstanceToTop { id } => {
                 InstanceEntries::move_to_top(&self.data.instances, id, cx);

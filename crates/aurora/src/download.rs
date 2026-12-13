@@ -21,6 +21,45 @@ use crate::{
 
 static CACHE_OPERATIONS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// The blocking writer owns the partial until verification succeeds. A dropped download
+/// future cannot race a still-open file or leave a detached writer to publish the result.
+pub struct StagedDownload {
+    partial: Option<PathBuf>,
+}
+
+impl StagedDownload {
+    pub fn create(path: PathBuf) -> std::io::Result<(Self, std::fs::File)> {
+        if path.extension().is_none_or(|ext| ext != "part") {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        checked_metadata(&path)?;
+        let file = std::fs::File::create_new(&path)?;
+        Ok((Self { partial: Some(path) }, file))
+    }
+
+    /// Only the request owner can publish the verified file, in the same cache directory.
+    pub fn publish(mut self, target: &Path) -> std::io::Result<()> {
+        let path = self.partial.as_deref().unwrap();
+        if path.parent() != target.parent() || !checked_metadata(path)?.is_some_and(|m| m.is_file()) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        checked_metadata(target)?;
+        std::fs::rename(path, target)?;
+        self.partial = None;
+        Ok(())
+    }
+}
+
+impl Drop for StagedDownload {
+    fn drop(&mut self) {
+        if let Some(path) = self.partial.take()
+            && matches!(checked_metadata(&path), Ok(Some(meta)) if meta.is_file())
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// One async lock per digest, so concurrent acquisitions of the same JAR download it once.
 static DIGEST_LOCKS: LazyLock<Mutex<HashMap<[u8; 32], Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
@@ -103,11 +142,20 @@ pub struct PruneReport {
 #[derive(Clone, Debug)]
 pub struct JarCache {
     dir: PathBuf,
+    gameplay: Arc<crate::gameplay::Gameplay>,
 }
 
 impl JarCache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            gameplay: Arc::default(),
+        }
+    }
+
+    pub fn with_gameplay(mut self, gameplay: Arc<crate::gameplay::Gameplay>) -> Self {
+        self.gameplay = gameplay;
+        self
     }
 
     /// Removes stale `.part` temp files and old unreferenced cached JARs while preserving anything in `keep_hashes`.
@@ -180,7 +228,11 @@ impl JarCache {
     }
 
     /// Returns the verified JAR for `asset`, downloading it when the cache has no intact copy.
-    pub async fn acquire(&self, client: &reqwest::Client, asset: &ReleaseAsset) -> Result<VerifiedJar, Error> {
+    pub async fn acquire(
+        &self,
+        client: &dyn crate::gameplay::DownloadClient,
+        asset: &ReleaseAsset,
+    ) -> Result<VerifiedJar, Error> {
         // A concurrent acquisition of the same JAR finishes first; this one then reuses its verified copy.
         let digest_lock = digest_lock(asset.sha256);
         let _same_digest = digest_lock.lock().await;
@@ -192,14 +244,13 @@ impl JarCache {
         let target = self.dir.join(format!("{digest}.jar"));
         let partial = self.dir.join(format!(".{digest}-{}.part", mutation_id()));
         let active = Arc::new(ActiveDownload::new(target.clone(), partial.clone()));
-        let sha1 = if let Some(sha1) = verify_file(&target, asset).await? {
+        let sha1 = if let Some(sha1) = verify_file(&target, asset, &self.gameplay).await? {
             sha1
         } else {
-            let sha1 = download(client, asset, &partial).await?;
-            if let Err(error) = checked_metadata(&target).and_then(|_| std::fs::rename(&partial, &target)) {
-                _ = std::fs::remove_file(&partial);
+            let (staged, sha1) = download(client, asset, &partial, &self.gameplay).await?;
+            if let Err(error) = staged.publish(&target) {
                 // Another acquisition may have completed the same object first.
-                verify_file(&target, asset).await?.ok_or(error)?
+                verify_file(&target, asset, &self.gameplay).await?.ok_or(error)?
             } else {
                 sha1
             }
@@ -222,10 +273,14 @@ fn remove_inactive(path: &Path) -> bool {
 }
 
 /// Hashes an existing cache object. Missing or damaged objects require a verified replacement.
-async fn verify_file(path: &Path, asset: &ReleaseAsset) -> Result<Option<[u8; 20]>, Error> {
+async fn verify_file(
+    path: &Path,
+    asset: &ReleaseAsset,
+    gameplay: &crate::gameplay::Gameplay,
+) -> Result<Option<[u8; 20]>, Error> {
     let path = path.to_owned();
     let expected = asset.clone();
-    tokio::task::spawn_blocking(move || -> Result<Option<[u8; 20]>, Error> {
+    let verify = move |_| -> Result<Option<[u8; 20]>, Error> {
         let Some(meta) = checked_metadata(&path)? else {
             return Ok(None);
         };
@@ -257,18 +312,28 @@ async fn verify_file(path: &Path, asset: &ReleaseAsset) -> Result<Option<[u8; 20
                 Ok(None)
             },
         }
-    })
-    .await
-    .map_err(|_| invalid("Verifying a cached JAR failed"))?
+    };
+    gameplay
+        .run_file_work(verify)
+        .await
+        .map_err(|_| invalid("Verifying a cached JAR failed"))?
 }
 
-async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path) -> Result<[u8; 20], Error> {
+async fn download(
+    clients: &dyn crate::gameplay::DownloadClient,
+    asset: &ReleaseAsset,
+    partial: &Path,
+    gameplay: &crate::gameplay::Gameplay,
+) -> Result<(StagedDownload, [u8; 20]), Error> {
     check_url(&asset.url)?;
-    let mut response = client
-        .get(&asset.url)
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
+    let (transfer, client) = gameplay.begin_request(clients).await;
+    // Keep a five-minute network budget independent of time spent yielding to a game.
+    // The effective share can change mid-file as other transfers start or stop.
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let timed_out = || Error::Unavailable(format!("Downloading {} timed out", asset.file_name));
+    let mut response = tokio::time::timeout_at(deadline, client.get(&asset.url).send())
         .await
+        .map_err(|_| timed_out())?
         .map_err(|error| download_error(asset, &error))?;
     check_url(response.url().as_str())?;
     if !response.status().is_success() {
@@ -286,8 +351,8 @@ async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path
     let asset_owned = asset.clone();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
 
-    let writer_task = tokio::task::spawn_blocking(move || -> Result<[u8; 20], Error> {
-        let file = std::fs::File::create_new(&partial_owned)?;
+    let writer_task = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        let (staged, file) = StagedDownload::create(partial_owned)?;
         let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
         let mut hashes = Hashes::default();
         while let Some(chunk) = rx.blocking_recv() {
@@ -300,36 +365,41 @@ async fn download(client: &reqwest::Client, asset: &ReleaseAsset, partial: &Path
         writer.flush()?;
         writer.get_ref().sync_all()?;
         drop(writer);
-        hashes.finish(&asset_owned)
+        Ok((staged, hashes.finish(&asset_owned)?))
     });
 
     let mut download_err: Option<Error> = None;
-    while let Some(chunk_res) = response.chunk().await.transpose() {
-        match chunk_res {
-            Ok(chunk) => {
+    loop {
+        match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                let start = tokio::time::Instant::now();
+                gameplay.pace(chunk.len()).await;
+                deadline += start.elapsed();
                 if tx.send(chunk).await.is_err() {
                     break;
                 }
             },
-            Err(error) => {
+            Ok(Ok(None)) => break,
+            Ok(Err(error)) => {
                 download_err = Some(download_error(asset, &error));
+                break;
+            },
+            Err(_) => {
+                download_err = Some(timed_out());
                 break;
             },
         }
     }
     drop(tx);
+    drop(transfer);
 
-    let result = match download_err {
+    match download_err {
         Some(err) => {
             let _ = writer_task.await;
             Err(err)
         },
         None => writer_task.await.map_err(|_| invalid("Writing downloaded JAR failed"))?,
-    };
-    if result.is_err() {
-        let _ = std::fs::remove_file(partial);
     }
-    result
 }
 
 fn download_error(asset: &ReleaseAsset, error: &reqwest::Error) -> Error {
@@ -453,6 +523,94 @@ pub(crate) mod tests {
         drop((verified, again));
         assert_eq!(cache.prune(&HashSet::new(), 0, Duration::ZERO).removed_files, 1);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn paced_download_verifies_bytes_and_cache_hits_bypass_the_transfer_queue() {
+        use crate::gameplay::{Gameplay, Limits};
+
+        let bytes = vec![42; 25_000];
+        let base = serve(vec![("/paced.jar".into(), bytes.clone())]);
+        let dir = temp_dir("paced");
+        let gameplay = Arc::new(Gameplay::default());
+        gameplay.set_limits(Limits {
+            quiet_launcher: true,
+            download_kbps: std::num::NonZeroU32::new(250),
+            ..Limits::default()
+        });
+        let cache = JarCache::new(&dir).with_gameplay(gameplay.clone());
+        let asset = asset_for(format!("{base}/paced.jar"), &bytes);
+        let client = reqwest::Client::new();
+        let start = std::time::Instant::now();
+        let jar = cache.acquire(&client, &asset).await.unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(785));
+        assert_eq!(std::fs::read(&jar.path).unwrap(), bytes);
+
+        let _occupied = gameplay.begin_download().await;
+        gameplay.set_limits(Limits {
+            quiet_launcher: true,
+            pause_new_downloads: true,
+            download_kbps: std::num::NonZeroU32::new(250),
+            ..Limits::default()
+        });
+        let hit = tokio::time::timeout(Duration::from_secs(2), cache.acquire(&client, &asset))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(jar, hit);
+        drop((jar, hit));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn staging_never_claims_existing_files_or_publishes_outside_its_directory() {
+        let root = temp_dir("stage");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let partial = cache.join("entry.part");
+        let (staged, file) = StagedDownload::create(partial.clone()).unwrap();
+        drop(file);
+        assert!(StagedDownload::create(partial.clone()).is_err());
+        assert!(partial.exists());
+        assert!(staged.publish(&root.join("other.jar")).is_err());
+        assert!(!partial.exists());
+        assert!(!root.join("other.jar").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_paced_jar_removes_the_partial_and_releases_the_queue() {
+        let bytes = vec![17; 100_000];
+        let base = serve(vec![("/cancel.jar".into(), bytes.clone())]);
+        let dir = temp_dir("cancel-paced");
+        let gameplay = Arc::new(crate::gameplay::Gameplay::default());
+        gameplay.set_limits(crate::gameplay::Limits {
+            download_kbps: std::num::NonZeroU32::new(250),
+            ..Default::default()
+        });
+        let cache = JarCache::new(&dir).with_gameplay(gameplay.clone());
+        let asset = asset_for(format!("{base}/cancel.jar"), &bytes);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let partial = || std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some());
+        let request = tokio::spawn(async move { cache.acquire(&client, &asset).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !partial() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        let _next = tokio::time::timeout(Duration::from_secs(1), gameplay.begin_download()).await.unwrap();
+        let removed = tokio::time::timeout(Duration::from_secs(2), async {
+            while partial() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(removed.is_ok(), "cancelled download left a partial JAR");
     }
 
     #[tokio::test]

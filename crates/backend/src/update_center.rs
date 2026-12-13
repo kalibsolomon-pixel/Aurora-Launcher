@@ -191,7 +191,7 @@ impl BackendState {
             details.push(detail);
         }
 
-        let renderer_conflicts: Vec<AuroraModConflict> = tokio::task::spawn_blocking(move || {
+        let renderer_conflicts: Vec<AuroraModConflict> = self.gameplay.run_file_work(move |_| {
             conflicts::conflicting_renderer_mods(&conflicts::scan_mods_dir(&mods_dir))
         })
         .await
@@ -289,11 +289,18 @@ impl BackendState {
                 instance_ids.push(*id);
             }
         }
+        let checking = modal_action.push_download_tracker("Checking selected updates".into());
+        checking.set_total(instance_ids.len());
         for id in instance_ids {
-            if let Some((plan, ..)) = self.plan_instance(id).await {
+            let Some(review) = modal_action.cancellable_download(self.plan_instance(id)).await else {
+                break;
+            };
+            if let Some((plan, ..)) = review {
                 plans.push(plan);
             }
+            checking.add_count(1);
         }
+        checking.set_finished(ProgressTrackerFinishType::Fast);
         let selection = resolve_selection(&plans, &items);
         let batch = order_selection(&plans, &selection);
         let mut results = Vec::with_capacity(items.len());
@@ -301,6 +308,7 @@ impl BackendState {
             if !batch.iter().any(|item| item.instance == *id && product_of(item.product) == *product) {
                 let plan = plans.iter().find(|plan| plan.id == *id);
                 let reason = match plan.map(InstancePlan::status) {
+                    _ if modal_action.has_requested_cancel() => "Cancelled before this update started.",
                     Some(PlanStatus::Blocked(reason)) => reason.message(),
                     Some(PlanStatus::UpToDate) => "Already up to date.",
                     _ => "The update is no longer available. Refresh the Update Center.",

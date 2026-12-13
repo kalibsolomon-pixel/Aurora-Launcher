@@ -47,6 +47,9 @@ pub struct InstanceSettingsSubpage {
     sandbox: bool,
 
     performance_mode: PerformanceMode,
+    reduce_java_workers: bool,
+    custom_worker_options: bool,
+    custom_gc_options: bool,
     host_memory: Option<aurora::performance::HostMemory>,
     window_width_input_state: Entity<InputState>,
     window_height_input_state: Entity<InputState>,
@@ -128,6 +131,7 @@ impl InstanceSettingsSubpage {
         let memory = entry.configuration.memory.unwrap_or_default();
         let game_window = entry.configuration.window.unwrap_or_default();
         let performance_mode = entry.configuration.performance_mode;
+        let reduce_java_workers = entry.configuration.reduce_java_workers;
         let wrapper_command = entry.configuration.wrapper_command.clone().unwrap_or_default();
         let jvm_flags = entry.configuration.jvm_flags.clone().unwrap_or_default();
         let jvm_binary = entry.configuration.jvm_binary.clone().unwrap_or_default();
@@ -266,6 +270,8 @@ impl InstanceSettingsSubpage {
         cx.subscribe(&wrapper_command_input_state, Self::on_wrapper_command_changed).detach();
 
         let jvm_overrides_heap = aurora::performance::overrides_heap_maximum(&jvm_flags.flags);
+        let custom_worker_options = aurora::performance::custom_worker_options(&jvm_flags.flags);
+        let custom_gc_options = aurora::performance::custom_gc_options(&jvm_flags.flags);
         let jvm_flags_input_state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -291,6 +297,9 @@ impl InstanceSettingsSubpage {
             sandbox_available,
             sandbox,
             performance_mode,
+            reduce_java_workers,
+            custom_worker_options,
+            custom_gc_options,
             host_memory: aurora::performance::host_memory(),
             window_width_input_state,
             window_height_input_state,
@@ -1161,14 +1170,18 @@ impl InstanceSettingsSubpage {
                 )),
             );
         }
+        let defaults = cx.global::<crate::entity::JavaLaunchDefaults>();
         let help = match self.performance_mode {
             PerformanceMode::Efficient => t::aurora::performance_efficient_help(),
             PerformanceMode::Balanced => t::aurora::performance_balanced_help(),
+            PerformanceMode::Performance if defaults.manual_gc || (self.jvm_flags_enabled && self.custom_gc_options) => {
+                t::aurora::performance_manual_gc()
+            }
             PerformanceMode::Performance => t::aurora::performance_performance_help(),
         };
         let muted = cx.theme().muted_foreground;
         let advice = match self.memory_advice() {
-            _ if self.jvm_flags_enabled && self.jvm_overrides_heap => {
+            _ if defaults.manual_heap || (self.jvm_flags_enabled && self.jvm_overrides_heap) => {
                 div().text_sm().text_color(muted).child(t::aurora::memory_advice_custom()).into_any_element()
             },
             Some(advice) => {
@@ -1193,13 +1206,33 @@ impl InstanceSettingsSubpage {
             None => div().text_sm().text_color(muted).child(t::aurora::memory_advice_none()).into_any_element(),
         };
 
+        let workers = defaults.worker_count(self.jvm_flags_enabled && self.custom_worker_options);
         crate::labelled(
             t::aurora::performance(),
             v_flex()
                 .gap(SPACE_2)
                 .child(h_flex().child(modes))
                 .child(div().text_sm().text_color(muted).child(help))
-                .child(advice),
+                .child(advice)
+                .child(
+                    Switch::new("reduce-java-workers")
+                        .label_leading()
+                        .label(t::aurora::reduce_java_workers())
+                        .checked(self.reduce_java_workers)
+                        .disabled(workers.is_err() && !self.reduce_java_workers)
+                        .on_click(cx.listener(|page, enabled, _, cx| {
+                            page.reduce_java_workers = *enabled;
+                            page.backend_handle.send(MessageToBackend::SetInstanceReduceJavaWorkers {
+                                id: page.instance_id,
+                                enabled: *enabled,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_sm().text_color(muted).child(match workers {
+                    Ok(count) => t::aurora::reduce_java_workers_help(&count.to_string()).to_string(),
+                    Err(reason) => reason.to_string(),
+                })),
         )
     }
 
@@ -1300,8 +1333,10 @@ impl InstanceSettingsSubpage {
     ) {
         match event {
             InputEvent::Change => {
-                self.jvm_overrides_heap =
-                    aurora::performance::overrides_heap_maximum(&self.jvm_flags_input_state.read(cx).value());
+                let flags = self.jvm_flags_input_state.read(cx).value();
+                self.jvm_overrides_heap = aurora::performance::overrides_heap_maximum(&flags);
+                self.custom_worker_options = aurora::performance::custom_worker_options(&flags);
+                self.custom_gc_options = aurora::performance::custom_gc_options(&flags);
                 self._jvm_flags_save_task = cx.spawn(async move |page, cx| {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     let _ = page.update(cx, |page, cx| {

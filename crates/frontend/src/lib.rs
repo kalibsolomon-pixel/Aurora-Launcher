@@ -101,6 +101,7 @@ pub fn start(
         cx.on_app_quit(InterfaceConfig::force_save).detach();
 
         let main_window_hidden = Arc::new(AtomicBool::new(false));
+        let quit_coordinator = Arc::new(quit_coordinator);
 
         cx.on_window_closed({
             let main_window_hidden = main_window_hidden.clone();
@@ -151,6 +152,10 @@ pub fn start(
             }
         });
 
+        cx.set_global(entity::GameplayActivity::default());
+        cx.set_global(settings::CompetitivePreferences::new(backend_handle.clone()));
+        cx.set_global(entity::JavaLaunchDefaults::default());
+        DataEntities::init_globals(cx);
         let instances = cx.new(|_| InstanceEntries {
             entries: IndexMap::new(),
         });
@@ -182,6 +187,17 @@ pub fn start(
                 });
             }
         }).detach();
+    });
+}
+
+/// GPUI drops its Windows window by revoking drag-and-drop and destroying the HWND.
+/// Consume WM_CLOSE after asking GPUI to remove the window so DefWindowProc does not
+/// destroy it first. This also follows the same shutdown path as hiding during play.
+#[cfg(windows)]
+pub(crate) fn handle_windows_close(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, |window, _| {
+        window.remove_window();
+        false
     });
 }
 
@@ -218,6 +234,8 @@ pub fn open_main_window(data: &DataEntities, cx: &mut App) -> AnyWindowHandle {
             ..Default::default()
         },
         |window, cx| {
+            #[cfg(windows)]
+            handle_windows_close(window, cx);
             let launcher_root = cx.new(|cx| {
                 cx.observe_window_bounds(window, move |_, window, cx| {
                     let origin = window.bounds().origin;
@@ -266,9 +284,9 @@ pub fn open_main_window(data: &DataEntities, cx: &mut App) -> AnyWindowHandle {
                 LauncherRoot::new(&data, window, cx)
             });
 
-            DataEntities::init_globals(cx);
             cx.set_global(LauncherRootGlobal {
-                root: launcher_root.clone(),
+                ui: launcher_root.read(cx).ui.downgrade(),
+                instances: data.instances.clone(),
             });
             cx.new(|cx| Root::new(launcher_root, window, cx))
         },

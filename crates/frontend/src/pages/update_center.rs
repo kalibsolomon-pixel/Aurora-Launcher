@@ -375,7 +375,7 @@ impl Render for UpdateCenterPage {
                     .p(SPACE_4)
                     .child(Spinner::new().small())
                     .child(div().text_sm().text_color(muted).child(t::aurora::update_center_checking())),
-            );
+            ).children(crate::settings::download_panel("update-center-limit", cx));
         }
         if let Some(results) = &self.results {
             let failed = results.iter().filter(|result| result.result.is_err()).count();

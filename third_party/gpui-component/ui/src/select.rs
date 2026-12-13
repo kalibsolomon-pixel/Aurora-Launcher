@@ -133,6 +133,7 @@ where
 {
     id: ElementId,
     state: Entity<SelectState<D>>,
+    accessibility_label: Option<SharedString>,
     options: SelectOptions,
     empty: Option<Box<dyn Fn(&mut Window, &App) -> AnyElement + 'static>>,
 }
@@ -602,10 +603,17 @@ where
     pub fn new(state: &Entity<SelectState<D>>) -> Self {
         Self {
             id: ("select", state.entity_id()).into(),
+            accessibility_label: None,
             state: state.clone(),
             options: SelectOptions::default(),
             empty: None,
         }
+    }
+
+    /// Name a dropdown whose visible label is rendered separately.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// Set the width of the dropdown menu, default: `Length::Auto`.
@@ -775,6 +783,7 @@ where
         let open_state = self.state.clone();
 
         BaseSelect::new(self.id)
+            .when_some(self.accessibility_label, |this, label| this.accessibility_label(label))
             .open(is_open)
             .disabled(disabled)
             .focus_handle(&focus_handle)

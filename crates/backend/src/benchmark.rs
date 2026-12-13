@@ -1,7 +1,5 @@
-//! The A/B benchmark runner (`aurora::benchmark`) on a real instance: toggles Ephemera with the same safe rename the
-//! mods list uses, switches the performance mode, launches through the normal launch path with Quick Play, measures
-//! for the requested time, closes the game and reads its metrics. The instance's original Ephemera files and
-//! performance mode are restored by `aurora::benchmark::StateGuard` however the comparison ends.
+//! Benchmark runs use temporary launch settings. Only comparisons that toggle Ephemera need to
+//! inspect and restore its JARs. The state guard also stops the game on a failed or cancelled run.
 
 use std::{
     collections::BTreeMap,
@@ -25,7 +23,11 @@ use bridge::{
     },
     modal_action::{ModalAction, ProgressTrackerFinishType},
 };
-use schema::{instance::PerformanceMode, loader::Loader};
+use schema::{
+    backend_config::BackendConfig,
+    instance::{InstanceConfiguration, PerformanceMode},
+    loader::Loader,
+};
 
 use crate::{
     BackendState,
@@ -59,7 +61,41 @@ pub(crate) fn to_config(variant: BenchmarkVariant) -> BenchmarkConfig {
     BenchmarkConfig {
         ephemera_enabled: variant.ephemera_enabled,
         preset: variant.performance_mode.map(to_preset),
+        reduce_java_workers: variant.reduce_java_workers,
     }
+}
+
+/// A default-worker run only needs the extra Java checks if the other side requests fewer workers.
+pub(crate) struct BenchmarkLaunch {
+    pub config: BenchmarkConfig,
+    pub require_worker_support: bool,
+}
+
+fn check_worker_request(
+    configs: [BenchmarkConfig; 2],
+    saved: &InstanceConfiguration,
+    global: &BackendConfig,
+    available: usize,
+    inherited: bool,
+) -> Result<bool, Arc<str>> {
+    if !configs.iter().any(|config| config.reduce_java_workers == Some(true)) {
+        return Ok(false);
+    }
+    if aurora::performance::reduced_processor_count(available).is_none() {
+        return Err(Arc::from("Reducing Java workers requires at least six available logical CPUs."));
+    }
+    let mut launch = saved.clone();
+    crate::launch::apply_global_launch_defaults(&mut launch, global);
+    if inherited
+        || launch
+            .jvm_flags
+            .is_some_and(|flags| flags.enabled && aurora::performance::custom_worker_options(&flags.flags))
+    {
+        return Err(Arc::from(
+            "Check custom thread counts and options files in the instance, launcher defaults and Java environment before comparing Java workers.",
+        ));
+    }
+    Ok(true)
 }
 
 fn to_bridge_metrics(metrics: &FrameMetrics) -> BenchmarkMetrics {
@@ -149,8 +185,7 @@ pub(crate) fn read_run_metrics(game_dir: &Path, since: SystemTime) -> Result<Fra
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstanceSnapshot {
     /// Ephemera JARs by their enabled file name, with whether each was enabled.
-    ephemera: BTreeMap<String, bool>,
-    performance_mode: PerformanceMode,
+    ephemera: Option<BTreeMap<String, bool>>,
 }
 
 /// Puts each Ephemera JAR in `mods_dir` back to its state in `original`. JARs not in the snapshot are left alone.
@@ -213,6 +248,8 @@ fn stop_game_blocking(backend: &BackendState, id: InstanceID) -> Result<(), Benc
 struct InstanceBenchmark {
     backend: Arc<BackendState>,
     id: InstanceID,
+    require_worker_support: bool,
+    compare_ephemera: bool,
     mods_dir: PathBuf,
     game_dir: PathBuf,
     quick_play: Option<QuickPlayLaunch>,
@@ -235,22 +272,6 @@ impl InstanceBenchmark {
             .is_none_or(|(status, frozen)| status == InstanceStatus::NotRunning && !frozen)
     }
 
-    fn set_performance_mode(&self, mode: PerformanceMode) -> Result<(), BenchmarkError> {
-        let mut state = self.backend.instance_state.write();
-        let instance = state
-            .instances
-            .get_mut(self.id)
-            .ok_or_else(|| BenchmarkError::Failed("The instance no longer exists.".into()))?;
-        if instance.configuration.get().performance_mode != mode {
-            instance
-                .configuration
-                .try_modify(|configuration| configuration.performance_mode = mode)
-                .map_err(|err| BenchmarkError::Failed(format!("Could not change the performance mode: {err}")))?;
-            self.backend.send.send(instance.create_modify_message());
-        }
-        Ok(())
-    }
-
     fn track(&self, title: String) -> bridge::modal_action::ProgressTracker {
         self.modal_action.push_tracker(Arc::from(title))
     }
@@ -260,55 +281,46 @@ impl BenchmarkTarget for InstanceBenchmark {
     type Snapshot = InstanceSnapshot;
 
     fn capture(&mut self) -> Result<InstanceSnapshot, BenchmarkError> {
-        let performance_mode = {
-            let mut state = self.backend.instance_state.write();
-            let instance = state
-                .instances
-                .get_mut(self.id)
-                .ok_or_else(|| BenchmarkError::Failed("The instance no longer exists.".into()))?;
-            instance.configuration.get().performance_mode
-        };
+        if self.status().is_none() {
+            return Err(BenchmarkError::Failed("The instance no longer exists.".into()));
+        }
         Ok(InstanceSnapshot {
-            ephemera: capture_ephemera(&self.mods_dir),
-            performance_mode,
+            ephemera: self.compare_ephemera.then(|| capture_ephemera(&self.mods_dir)),
         })
     }
 
-    fn apply(&mut self, config: &BenchmarkConfig) -> Result<(), BenchmarkError> {
+    fn apply(&mut self, config: &BenchmarkConfig, original: &InstanceSnapshot) -> Result<(), BenchmarkError> {
         if !self.is_stopped() {
             return Err(BenchmarkError::Failed(
                 "Close Minecraft before the benchmark changes the instance.".into(),
             ));
         }
-        if let Some(enabled) = config.ephemera_enabled {
-            let ephemera = capture_ephemera(&self.mods_dir);
-            if ephemera.is_empty() {
-                return Err(BenchmarkError::Failed("Ephemera isn't installed on this instance.".into()));
-            }
-            let target = ephemera.keys().map(|name| (name.clone(), enabled)).collect();
-            restore_ephemera(&self.mods_dir, &target).map_err(BenchmarkError::Failed)?;
+        let Some(ephemera) = &original.ephemera else {
+            return Ok(());
+        };
+        if ephemera.is_empty() {
+            return Err(BenchmarkError::Failed("Ephemera isn't installed on this instance.".into()));
         }
-        if let Some(preset) = config.preset {
-            self.set_performance_mode(from_preset(preset))?;
-        }
+        let target = ephemera
+            .iter()
+            .map(|(name, original)| (name.clone(), config.ephemera_enabled.unwrap_or(*original)))
+            .collect();
+        restore_ephemera(&self.mods_dir, &target).map_err(BenchmarkError::Failed)?;
         tokio::task::spawn(Instance::load_content(self.backend.clone(), self.id, ContentFolder::Mods));
         Ok(())
     }
 
     fn restore(&mut self, snapshot: &InstanceSnapshot) -> Result<(), BenchmarkError> {
         let stopped = stop_game_blocking(&self.backend, self.id);
-        // Both are attempted even if the game is still closing: the mode is only a setting, and renaming the JAR
-        // back is refused safely while it is still open.
-        let mode = self.set_performance_mode(snapshot.performance_mode);
-        let mods = restore_ephemera(&self.mods_dir, &snapshot.ephemera).map_err(BenchmarkError::Failed);
+        let Some(ephemera) = &snapshot.ephemera else {
+            return stopped;
+        };
+        let mods = restore_ephemera(&self.mods_dir, ephemera).map_err(BenchmarkError::Failed);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(Instance::load_content(self.backend.clone(), self.id, ContentFolder::Mods));
         }
-        let problems: Vec<String> = [stopped, mode, mods]
-            .into_iter()
-            .filter_map(Result::err)
-            .map(|err| err.to_string())
-            .collect();
+        let problems: Vec<String> =
+            [stopped, mods].into_iter().filter_map(Result::err).map(|err| err.to_string()).collect();
         if problems.is_empty() {
             Ok(())
         } else {
@@ -332,10 +344,20 @@ impl BenchmarkTarget for InstanceBenchmark {
             tracker.set_total(total);
             let result = async {
                 let started_at = SystemTime::now();
-                let launch = ModalAction::default();
+                if self.modal_action.has_requested_cancel() {
+                    return Err(BenchmarkError::Cancelled);
+                }
+                let launch = self.modal_action.child_with_shared_progress();
+                let settings = BenchmarkLaunch {
+                    config: *config,
+                    require_worker_support: self.require_worker_support,
+                };
                 self.backend
-                    .start_instance(self.id, self.quick_play.clone(), false, None, launch.clone())
+                    .start_instance(self.id, self.quick_play.clone(), false, None, launch.clone(), Some(settings))
                     .await;
+                if self.modal_action.has_requested_cancel() {
+                    return Err(BenchmarkError::Cancelled);
+                }
                 if let Some(error) = launch.get_error_message() {
                     return Err(BenchmarkError::Failed(format!("Run {label} could not launch: {error}")));
                 }
@@ -376,14 +398,12 @@ impl BackendState {
         request: BenchmarkRequest,
         modal_action: ModalAction,
     ) -> Result<BenchmarkComparison, Arc<str>> {
-        let config_a = to_config(request.config_a);
-        let config_b = to_config(request.config_b);
-        benchmark::validate_request(&config_a, &config_b, request.run_seconds)
-            .map_err(|err| Arc::from(err.to_string()))?;
+        let mut config_a = to_config(request.config_a);
+        let mut config_b = to_config(request.config_b);
         if request.load_seconds > MAX_LOAD_SECONDS {
             return Err(Arc::from(format!("Allow at most {MAX_LOAD_SECONDS} seconds for loading.")));
         }
-        let (name, root_path, game_dir) = {
+        let (name, root_path, game_dir, require_worker_support) = {
             let _maintenance = self
                 .maintenance
                 .try_acquire()
@@ -393,10 +413,35 @@ impl BackendState {
             if instance.is_running_or_launching() || instance.frozen_mods_folder {
                 return Err(Arc::from("Close Minecraft before starting a benchmark."));
             }
-            if instance.configuration.get().loader != Loader::Fabric {
+            let saved = instance.configuration.get();
+            if saved.loader != Loader::Fabric {
                 return Err(Arc::from("Benchmarks need a Fabric instance."));
             }
-            (instance.name.to_string(), instance.root_path.clone(), instance.dot_minecraft_path.clone())
+            // Resolve Keep against the same saved choices for both runs before checking for duplicates.
+            if config_a.preset.is_some() || config_b.preset.is_some() {
+                let current = to_preset(saved.performance_mode);
+                config_a.preset.get_or_insert(current);
+                config_b.preset.get_or_insert(current);
+            }
+            [config_a.reduce_java_workers, config_b.reduce_java_workers] = benchmark::worker_choices(
+                [config_a.reduce_java_workers, config_b.reduce_java_workers],
+                saved.reduce_java_workers,
+            );
+            benchmark::validate_request(&config_a, &config_b, request.run_seconds)
+                .map_err(|err| Arc::from(err.to_string()))?;
+            let require_worker_support = check_worker_request(
+                [config_a, config_b],
+                saved,
+                self.config.lock().get(),
+                std::thread::available_parallelism().map_or(0, |count| count.get()),
+                aurora::performance::inherited_worker_options(),
+            )?;
+            (
+                instance.name.to_string(),
+                instance.root_path.clone(),
+                instance.dot_minecraft_path.clone(),
+                require_worker_support,
+            )
         };
         if *game_dir != *root_path.join(".minecraft") {
             return Err(Arc::from("The game folder is outside the instance's folder."));
@@ -405,13 +450,17 @@ impl BackendState {
             return Err(Arc::from("A benchmark is already running on this instance."));
         }
         let this = self.clone();
-        let _benchmarking = scopeguard::guard((), move |()| {
+        // The backend can be idle between runs. Keep Aurora alive through the final restore.
+        let _benchmarking = scopeguard::guard(self.quit_coordinator.fork(), move |hold| {
             this.benchmarking.lock().remove(&id);
+            hold.set_can_quit(true);
         });
 
         let target = InstanceBenchmark {
             backend: self.clone(),
             id,
+            require_worker_support,
+            compare_ephemera: config_a.ephemera_enabled.is_some() || config_b.ephemera_enabled.is_some(),
             mods_dir: game_dir.join("mods"),
             game_dir: game_dir.to_path_buf(),
             quick_play: request.quick_play.clone(),
@@ -511,6 +560,44 @@ mod tests {
     }
 
     #[test]
+    fn worker_checks_only_apply_when_either_side_requests_fewer_workers() {
+        let mut saved = InstanceConfiguration::new("1.21.11".into(), Loader::Fabric);
+        saved.reduce_java_workers = true;
+        let mut global = BackendConfig::default();
+        let default = BenchmarkConfig {
+            reduce_java_workers: Some(false),
+            ..Default::default()
+        };
+        let fewer = BenchmarkConfig {
+            reduce_java_workers: Some(true),
+            ..Default::default()
+        };
+        let other_preset = BenchmarkConfig {
+            preset: Some(PerformancePreset::Balanced),
+            ..default
+        };
+        assert!(!check_worker_request([default, other_preset], &saved, &global, 4, true).unwrap());
+        for configs in [[default, fewer], [fewer, default], [fewer, fewer]] {
+            assert!(check_worker_request(configs, &saved, &global, 4, false).is_err());
+            assert!(check_worker_request(configs, &saved, &global, 8, true).is_err());
+            assert!(check_worker_request(configs, &saved, &global, 8, false).unwrap());
+        }
+        saved.jvm_flags = Some(schema::instance::InstanceJvmFlagsConfiguration {
+            enabled: true,
+            flags: "-Dlabel=demo".into(),
+        });
+        global.jvm_flags = Some(schema::instance::InstanceJvmFlagsConfiguration {
+            enabled: true,
+            flags: "-XX:ParallelGCThreads=3".into(),
+        });
+        assert!(check_worker_request([default, fewer], &saved, &global, 8, false).is_err());
+        global.jvm_flags.as_mut().unwrap().enabled = false;
+        assert!(check_worker_request([default, fewer], &saved, &global, 8, false).unwrap());
+        assert_eq!(&*saved.jvm_flags.as_ref().unwrap().flags, "-Dlabel=demo");
+        assert!(saved.reduce_java_workers);
+    }
+
+    #[test]
     fn maps_presets_and_variants() {
         for mode in PerformanceMode::ALL {
             assert_eq!(from_preset(to_preset(mode)), mode);
@@ -518,7 +605,9 @@ mod tests {
         let config = to_config(BenchmarkVariant {
             ephemera_enabled: Some(false),
             performance_mode: Some(PerformanceMode::Performance),
+            reduce_java_workers: Some(true),
         });
+        assert_eq!(config.reduce_java_workers, Some(true));
         assert_eq!(config.ephemera_enabled, Some(false));
         assert_eq!(config.preset, Some(PerformancePreset::Performance));
         assert_eq!(
@@ -577,10 +666,12 @@ mod tests {
             BenchmarkConfig {
                 ephemera_enabled: Some(false),
                 preset: None,
+                reduce_java_workers: None,
             },
             BenchmarkConfig {
                 ephemera_enabled: Some(true),
                 preset: None,
+                reduce_java_workers: None,
             },
             metrics(100.0),
             metrics(125.0),

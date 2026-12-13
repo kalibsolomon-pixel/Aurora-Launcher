@@ -19,6 +19,7 @@ pub mod reorderable;
 pub mod resize_panel;
 pub mod responsive_grid;
 pub mod search_helper;
+mod server_connection;
 pub mod shrinking_text;
 
 pub fn create_styled_text(text: &schema::text_component::FlatTextComponent) -> gpui::StyledText {

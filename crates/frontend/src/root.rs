@@ -16,7 +16,9 @@ use rustc_hash::FxHashSet;
 use crate::{Backwards, CloseWindow, Forwards, OpenSettings, entity::DataEntities, game_output::{GameOutput, GameOutputRoot}, interface_config::{InterfaceConfig, LiveGameOutputDisplay}, modals, pages::instance::instance_page::InstanceSubpageType, ui::{LauncherUI, PageType}};
 
 pub struct LauncherRootGlobal {
-    pub root: Entity<LauncherRoot>,
+    // A hidden window should release its cached pages, subscriptions and rendering state.
+    pub ui: WeakEntity<LauncherUI>,
+    pub instances: Entity<crate::entity::instance::InstanceEntries>,
 }
 
 impl Global for LauncherRootGlobal {}
@@ -159,7 +161,7 @@ pub fn start_new_account_login(
 }
 
 pub(crate) fn instance_entry(id: InstanceID, cx: &App) -> Option<Entity<crate::entity::instance::InstanceEntry>> {
-    cx.try_global::<LauncherRootGlobal>()?.root.read(cx).data.instances.read(cx).entries.get(&id).cloned()
+    cx.try_global::<LauncherRootGlobal>()?.instances.read(cx).entries.get(&id).cloned()
 }
 
 pub(crate) fn instance_is_stopped(id: InstanceID, cx: &App) -> bool {
@@ -274,6 +276,8 @@ fn launch_instance_now(
                     ..Default::default()
                 };
                 _ = cx.open_window(options, |window, cx| {
+                    #[cfg(windows)]
+                    crate::handle_windows_close(window, cx);
                     let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
                     let game_output_root = cx.new(|cx| GameOutputRoot::new(game_output.clone(), window, cx));
                     window.activate_window();
@@ -415,11 +419,9 @@ pub fn switch_page(
     window: &mut Window,
     cx: &mut App,
 ) {
-    cx.update_global::<LauncherRootGlobal, ()>(|global, cx| {
-        global.root.update(cx, |launcher_root, cx| {
-            launcher_root.ui.update(cx, |ui, cx| {
-                ui.switch_page(page, breadcrumbs, window, cx);
-            });
+    if let Some(ui) = cx.try_global::<LauncherRootGlobal>().and_then(|global| global.ui.upgrade()) {
+        ui.update(cx, |ui, cx| {
+            ui.switch_page(page, breadcrumbs, window, cx);
         });
-    });
+    }
 }

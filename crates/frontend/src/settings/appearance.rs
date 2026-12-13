@@ -13,6 +13,19 @@ use gpui_component::{
 
 use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot}};
 
+pub(super) fn hide_main_window(advanced: bool) -> SettingItem {
+    SettingItem {
+        title: t::settings::appearance::window::hide_main_window,
+        description: t::settings::appearance::window::hide_main_window_desc,
+        widget: SettingItemWidget::Switch(
+            |cfg| cfg.hide_main_window_on_launch,
+            |cfg, value| cfg.hide_main_window_on_launch = value,
+        ),
+        advanced,
+        ..Default::default()
+    }
+}
+
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
     SettingPage {
         id: "appearance",
@@ -115,13 +128,7 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         advanced: true,
                         ..Default::default()
                     },
-                    SettingItem {
-                        title: t::settings::appearance::window::hide_main_window,
-                        description: t::settings::appearance::window::hide_main_window_desc,
-                        widget: SettingItemWidget::Switch(|cfg| cfg.hide_main_window_on_launch, |cfg, val| cfg.hide_main_window_on_launch = val),
-                        advanced: true,
-                        ..Default::default()
-                    },
+                    hide_main_window(true),
                     SettingItem {
                         title: t::settings::appearance::window::quit_when_main_window_closed,
                         description: t::settings::appearance::window::quit_when_main_window_closed_desc,

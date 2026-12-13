@@ -44,6 +44,49 @@ pub enum InstanceStatus {
     Stopping,
 }
 
+/// A pending launch keeps Aurora alive, but only a live game needs bandwidth reserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameActivity {
+    Idle,
+    Preparing,
+    Playing,
+}
+
+impl GameActivity {
+    pub fn from_statuses(statuses: impl IntoIterator<Item = InstanceStatus>) -> Self {
+        let mut activity = Self::Idle;
+        for status in statuses {
+            match status {
+                InstanceStatus::Running | InstanceStatus::Stopping => return Self::Playing,
+                InstanceStatus::Launching => activity = Self::Preparing,
+                InstanceStatus::NotRunning => {},
+            }
+        }
+        activity
+    }
+}
+
+#[cfg(test)]
+mod game_activity_tests {
+    use super::{GameActivity, InstanceStatus::*};
+
+    #[test]
+    fn the_last_live_process_controls_gameplay_limits_including_shutdown() {
+        for live in [Running, Stopping] {
+            assert_eq!(GameActivity::from_statuses([NotRunning, live]), GameActivity::Playing);
+            assert_eq!(GameActivity::from_statuses([live, Launching]), GameActivity::Playing);
+            assert_eq!(GameActivity::from_statuses([Launching, live]), GameActivity::Playing);
+        }
+    }
+
+    #[test]
+    fn pending_launch_can_use_full_bandwidth_until_it_starts_or_is_cancelled() {
+        assert_eq!(GameActivity::from_statuses([Launching, NotRunning]), GameActivity::Preparing);
+        assert_eq!(GameActivity::from_statuses([NotRunning, NotRunning]), GameActivity::Idle);
+        assert_eq!(GameActivity::from_statuses([]), GameActivity::Idle);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InstancePlaytime {
     pub total_secs: u64,
@@ -65,6 +108,46 @@ pub struct InstanceWorldSummary {
     pub level_path: Arc<Path>,
     pub last_played: i64,
     pub png_icon: Option<UniqueBytes>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum PingAdapter {
+    Ethernet,
+    Wifi,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PingTraffic {
+    pub received_mbps: f64,
+    pub sent_mbps: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PingConnection {
+    pub adapter: PingAdapter,
+    pub traffic: Option<PingTraffic>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PreviousPing {
+    pub median: Duration,
+    pub connection: Option<PingConnection>,
+    pub age: Duration,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ConnectionCheck {
+    Busy,
+    Paused,
+    Unavailable,
+    Measured {
+        median: Duration,
+        fastest: Duration,
+        slowest: Duration,
+        replies: usize,
+        connection: Option<PingConnection>,
+        previous: Option<PreviousPing>,
+    },
 }
 
 #[derive(Debug, Clone)]

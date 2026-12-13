@@ -20,25 +20,34 @@ pub fn show_notification(
     show_notification_with_note(window, cx, error_title, modal_action, Notification::new());
 }
 
+/// Notify retains a pending permit, so updates during the cooldown collapse into one refresh.
+/// Never hold a clone of the action here: the views use its reference count to detect completion.
+fn watch_progress(window: &mut Window, cx: &mut App, modal_action: &ModalAction) -> Task<()> {
+    let notify = modal_action.get_notify();
+    window.spawn(cx, async move |cx| {
+        loop {
+            notify.notified().await;
+            let Ok(quiet) = cx.update_window(cx.window_handle(), |_, window, cx| {
+                window.refresh();
+                cx.global::<crate::entity::GameplayActivity>().quiet_launcher
+            }) else {
+                break;
+            };
+            if quiet {
+                cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    })
+}
+
 pub fn show_notification_with_note(
     window: &mut Window,
     cx: &mut App,
     error_title: SharedString,
     modal_action: ModalAction,
-    notification: Notification
+    notification: Notification,
 ) {
-    let notify = modal_action.get_notify();
-    let task = window.spawn(cx, async move |cx| {
-        loop {
-            notify.notified().await;
-            let res = cx.update_window(cx.window_handle(), |_, window, _| {
-                window.refresh();
-            });
-            if res.is_err() {
-                break;
-            }
-        }
-    });
+    let task = watch_progress(window, cx, &modal_action);
 
     let notification = notification
         .autohide(false)
@@ -54,10 +63,21 @@ pub fn show_notification_with_note(
                 notification.dismiss(window, cx);
             }
 
-            let (mut progress_entries, needs_animation) = render_progress_trackers(&modal_action, 0.0);
+            let (mut progress_entries, needs_animation) = render_progress_trackers(&modal_action, 0.0, cx);
             if needs_animation {
                 window.request_animation_frame();
             }
+
+        if modal_action.can_cancel_download() {
+            let cancel = modal_action.request_cancel.clone();
+            progress_entries.push(div().child(Button::new("cancel-download").label(t::common::cancel()).on_click(
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    cancel.cancel();
+                    window.refresh();
+                },
+            )));
+        }
 
             if let Some(visit_url) = modal_action.get_visit_url() {
                 let message = SharedString::new(Arc::clone(&visit_url.message));
@@ -102,6 +122,7 @@ struct ModalRoot {
     focus: FocusHandle,
     should_move: Arc<AtomicBool>,
     opened_browser: Arc<AtomicBool>,
+    dismiss_pending: Arc<AtomicBool>,
     modal_action: ModalAction,
     title: SharedString,
     error_title: SharedString,
@@ -115,9 +136,22 @@ impl Focusable for ModalRoot {
 }
 
 impl ModalRoot {
-    fn render_modal(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn refresh_on_dismiss(&self, delay: std::time::Duration, window: &mut Window, cx: &mut App) {
+        if self.dismiss_pending.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let pending = self.dismiss_pending.clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(delay).await;
+                pending.store(false, Ordering::Relaxed);
+                // Check again in render. An error or a result link may now need attention.
+                let _ = cx.update_window(cx.window_handle(), |_, window, _| window.refresh());
+            })
+            .detach();
+    }
 
+    fn render_modal(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (content, footer, confirm_to_dismiss, opacity) = if let Some(error) = self.modal_action.get_error_message() {
             let error_widget = ErrorAlert::new(self.error_title.clone(), error.clone().into());
             let dismiss = Button::new("ok")
@@ -131,33 +165,33 @@ impl ModalRoot {
                 1.0
             )
         } else {
-            if self.modal_action.refcnt() <= 1 {
+            if self.modal_action.refcnt() <= 1 && self.modal_action.get_finished_at().is_none() {
                 self.modal_action.set_finished();
             }
 
             let visit_url = self.modal_action.get_visit_url();
 
-            let mut is_finishing = false;
+            let is_finishing = self.modal_action.get_finished_at().is_some();
             let mut modal_opacity = 1.0;
             let mut elapsed_modal = 0.0;
-            if let Some(finished_at) = self.modal_action.get_finished_at() {
-                is_finishing = true;
-
-                let prevent_finish = visit_url.as_ref().map(|v| v.prevent_auto_finish).unwrap_or(false);
-
-                if !prevent_finish {
-                    elapsed_modal = finished_at.elapsed().as_secs_f32();
-                    window.request_animation_frame();
-                    if elapsed_modal >= 2.0 {
+            if let Some(finished_at) = auto_dismiss_start(&self.modal_action) {
+                let elapsed = finished_at.elapsed();
+                elapsed_modal = elapsed.as_secs_f32();
+                match finish_frame(elapsed, cx.reduce_motion()) {
+                    FinishFrame::Dismiss => {
                         window.remove_window();
                         modal_opacity = 0.0;
-                    } else if elapsed_modal >= 1.0 {
-                        modal_opacity = 2.0 - elapsed_modal;
+                    },
+                    FinishFrame::Wait(delay) => self.refresh_on_dismiss(delay, window, cx),
+                    FinishFrame::Fade(opacity) => {
+                        window.request_animation_frame();
+                        modal_opacity = opacity;
                     }
                 }
             }
 
-            let (mut progress_entries, needs_animation) = render_progress_trackers(&self.modal_action, elapsed_modal);
+            let (mut progress_entries, needs_animation) =
+                render_progress_trackers(&self.modal_action, elapsed_modal, cx);
 
             if needs_animation {
                 window.request_animation_frame();
@@ -207,6 +241,7 @@ impl ModalRoot {
         };
 
         let cancel = self.modal_action.request_cancel.clone();
+        let theme = cx.theme();
         v_flex()
             .id("root")
             .role(accesskit::Role::Dialog)
@@ -269,16 +304,48 @@ impl ModalRoot {
     }
 }
 
-fn render_progress_trackers(modal_action: &ModalAction, elapsed_modal: f32) -> (Vec<Div>, bool) {
+fn auto_dismiss_start(action: &ModalAction) -> Option<std::time::Instant> {
+    action.get_finished_at().filter(|_| {
+        action.get_error_message().is_none() && !action.get_visit_url().is_some_and(|url| url.prevent_auto_finish)
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum FinishFrame {
+    Wait(std::time::Duration),
+    Fade(f32),
+    Dismiss,
+}
+
+fn finish_frame(elapsed: std::time::Duration, reduce_motion: bool) -> FinishFrame {
+    const DISMISS: std::time::Duration = std::time::Duration::from_secs(2);
+    if elapsed >= DISMISS {
+        FinishFrame::Dismiss
+    } else if reduce_motion {
+        FinishFrame::Wait(DISMISS - elapsed)
+    } else {
+        FinishFrame::Fade((DISMISS - elapsed).as_secs_f32().min(1.0))
+    }
+}
+
+fn render_progress_trackers(modal_action: &ModalAction, elapsed_modal: f32, cx: &App) -> (Vec<Div>, bool) {
+    let quiet = cx.reduce_motion();
     modal_action.write_trackers(|trackers| {
         let mut progress_entries = Vec::with_capacity(trackers.len());
         let mut needs_animation = false;
+
+        if trackers.iter().any(|tracker| tracker.is_active_download()) {
+            let id = ("change-download-limit", &**modal_action as *const _ as usize);
+            progress_entries.extend(crate::settings::download_panel(id, cx));
+        }
 
         let mut finishing_tracker_slots = 8;
         trackers.retain(|tracker| {
             if let Some(finished_at) = tracker.get_finished_at() {
                 let finish_type = tracker.finish_type();
-                if finish_type == ProgressTrackerFinishType::Fast {
+                if finish_type == ProgressTrackerFinishType::Fast
+                    || (quiet && finish_type == ProgressTrackerFinishType::Normal)
+                {
                     return false;
                 }
 
@@ -318,11 +385,11 @@ fn render_progress_trackers(modal_action: &ModalAction, elapsed_modal: f32) -> (
                 } else {
                     progress_bar.color = ProgressBarColor::Success;
                 }
-                if elapsed <= 0.5 {
+                if !quiet && elapsed <= 0.5 {
                     progress_bar.color_scale = elapsed * 2.0;
                 }
 
-                needs_animation = true;
+                needs_animation = !quiet;
             }
 
             let title = tracker.get_title();
@@ -444,19 +511,9 @@ pub fn show_modal(
         window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
     }, move |window, cx| {
-        let notify = modal_action.get_notify();
-        let task = window.spawn(cx, async move |cx| {
-            loop {
-                notify.notified().await;
-                let res = cx.update_window(cx.window_handle(), |_, window, _| {
-                    window.refresh();
-                });
-                if res.is_err() {
-                    break;
-                }
-            }
-        });
-
+        #[cfg(windows)]
+        crate::handle_windows_close(window, cx);
+        let task = watch_progress(window, cx, &modal_action);
 
         let focus = cx.focus_handle();
 
@@ -467,7 +524,7 @@ pub fn show_modal(
         window.on_focus_out(&focus, cx, {
             let modal_action = modal_action.clone();
             move |_, window, _| {
-                if modal_action.get_finished_at().is_some() && modal_action.get_error_message().is_none() {
+                if auto_dismiss_start(&modal_action).is_some() {
                     window.remove_window();
                 }
             }
@@ -477,10 +534,49 @@ pub fn show_modal(
             focus,
             should_move: Arc::new(AtomicBool::new(false)),
             opened_browser: Arc::new(AtomicBool::new(false)),
+            dismiss_pending: Arc::new(AtomicBool::new(false)),
             modal_action,
             title,
             error_title,
             _notify_task: Arc::new(task),
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{FinishFrame, ModalAction, auto_dismiss_start, finish_frame};
+
+    #[test]
+    fn a_late_error_or_result_link_prevents_automatic_dismissal() {
+        let action = ModalAction::default();
+        assert_eq!(auto_dismiss_start(&action), None);
+        action.set_finished();
+        assert!(auto_dismiss_start(&action).is_some());
+        action.set_visit_url(bridge::modal_action::ModalActionVisitUrl {
+            message: "View result".into(),
+            url: "https://example.invalid/".into(),
+            prevent_auto_finish: true,
+            auto_open: false,
+        });
+        assert_eq!(auto_dismiss_start(&action), None);
+        action.unset_visit_url();
+        assert!(auto_dismiss_start(&action).is_some());
+        action.set_finished_with_error("save failed".into());
+        assert_eq!(auto_dismiss_start(&action), None);
+    }
+
+    #[test]
+    fn quiet_progress_waits_without_fading_and_dismisses_at_the_same_deadline() {
+        let ms = Duration::from_millis;
+        assert_eq!(finish_frame(ms(0), true), FinishFrame::Wait(ms(2000)));
+        assert_eq!(finish_frame(ms(1500), true), FinishFrame::Wait(ms(500)));
+        assert_eq!(finish_frame(ms(1500), false), FinishFrame::Fade(0.5));
+        for quiet in [true, false] {
+            assert_eq!(finish_frame(ms(2000), quiet), FinishFrame::Dismiss);
+            assert_eq!(finish_frame(ms(2100), quiet), FinishFrame::Dismiss);
+        }
+    }
 }

@@ -4541,7 +4541,7 @@ ru = "Скрывать главное окно при запуске Minecraft"
 fr = "Masquer la fenêtre principale au démarrage"
 it = "Nascondi la finestra principale all'avvio"
 [settings.appearance.window.hide_main_window_desc]
-en = "Hide the main Aurora Launcher window when the game is launched, and reopen the window after the game is closed"
+en = "Close the main window when Minecraft starts to free memory. Aurora reopens it after the last game closes. This also works with Competitive mode off."
 tr = "Oyun başlatıldığında ana Aurora Launcher penceresini gizle ve oyun kapatıldıktan sonra pencereyi yeniden aç"
 ru = "Скрывать главное окно Aurora Launcher при запуске игры и снова показывать после её закрытия"
 hu = "A fő Aurora Launcher ablak elrejtése a játék indulásakor, majd megjelenítése a játék bezárása után"
@@ -5351,6 +5351,186 @@ en = "Not syncing"
 en = "These instances are in no group. Add them to a group with Edit members."
 [aurora.sync_save]
 en = "Save"
+[aurora.gameplay]
+en = "Gameplay"
+[aurora.match_preset]
+en = "Match preset"
+[aurora.match_preset_desc]
+en = "Turn on Competitive mode, reduce launcher activity, pause background requests and set downloads to After play. Finish required installs before joining."
+[aurora.apply_match_preset]
+en = "Apply preset"
+[aurora.undo_match_preset]
+en = "Undo preset"
+[aurora.match_preset_applied]
+en = "Preset applied"
+[aurora.competitive_mode]
+en = "Competitive mode"
+[aurora.competitive_mode_desc]
+en = "Reduce background activity while Minecraft runs. Aurora resumes normal activity when the last matching game closes."
+[aurora.multiplayer_quick_play_only]
+en = "Only for multiplayer Quick Play"
+[aurora.multiplayer_quick_play_only_desc]
+en = "Activate for games launched directly into a server or Realm. Joining from the Minecraft menu won’t activate this mode."
+[aurora.competitive_ready]
+en = "Ready"
+[aurora.launcher_window]
+en = "Launcher window"
+[aurora.competitive_active]
+en = "Active"
+[aurora.quiet_launcher]
+en = "Reduce launcher activity"
+[aurora.quiet_launcher_desc]
+en = "Use one worker for scans, file checks and mod staging. Refresh logs and progress less often. Pause loading animations and background skin previews. Additional launches may take longer."
+[aurora.skip_live_output]
+en = "Skip live game output"
+[aurora.skip_live_output_desc]
+en = "Skip collecting and displaying live logs on the next launch. Minecraft still writes its own logs. Turn this off before troubleshooting."
+[aurora.server_ping_paused]
+en = "Ping paused"
+[aurora.retry_ping]
+en = "Retry ping"
+[aurora.check_connection]
+en = "Check connection with three server pings"
+[aurora.checking_connection]
+en = "Checking server latency…"
+[aurora.connection_busy]
+en = "A connection check is already running."
+[aurora.connection_unavailable]
+en = "Couldn’t measure latency. The server may be offline or limiting status requests."
+[aurora.connection_result]
+en = "Median ${median: &str} ms · Range ${fastest: &str}–${slowest: &str} ms · ${replies: &str} of 3 replies"
+[aurora.connection_single]
+en = "Only one of three pings returned (${millis: &str} ms). Try again before judging this connection."
+[aurora.previous_ping]
+en = "Previous median ${median: &str} ms · ${ago: &str}"
+[aurora.check_seconds_ago]
+en = "${seconds: &str} s ago"
+[aurora.check_minutes_ago]
+en = "${minutes: &str} min ago"
+[aurora.prioritize_game]
+en = "Give Minecraft more CPU priority"
+[aurora.prioritize_game_desc]
+en = "Ask Windows to raise Minecraft from Normal to Above normal priority, even during play. Other apps may respond more slowly. Skips custom launch wrappers."
+[aurora.in_game_network]
+en = "Network while playing"
+[aurora.defer_network]
+en = "Pause background requests"
+[aurora.defer_network_desc]
+en = "Stop saved-server pings and pause automatic avatar and artwork downloads during play. Opening Skins still loads previews."
+[aurora.download_limit]
+en = "Content download speed"
+[aurora.download_limit_desc]
+en = "Share this limit across mods, packs, game files and updates. After play holds new downloads until the last matching game closes. Open transfers share 250 kbps."
+[aurora.download_after_play]
+en = "After play"
+[aurora.this_session]
+en = "This session"
+[aurora.session_download_limit]
+en = "This session · ${rate: &str}"
+[aurora.saved_download_limit]
+en = "${rate: &str} (saved)"
+[aurora.active_download_wait]
+en = "New downloads wait until play ends. Current downloads share 250 kbps."
+[aurora.active_download_unlimited]
+en = "Competitive mode · Unlimited downloads"
+[aurora.download_unlimited]
+en = "Unlimited"
+[aurora.active_download_limit]
+en = "Shared download limit · ${rate: &str}"
+[aurora.system_activity]
+en = "PC and network activity"
+[aurora.system_activity_desc]
+en = "Sample CPU and network use for two seconds. Receiving and Sending include local traffic on physical adapters. Check app CPU also shows the busiest app names in this window."
+[aurora.check_app_cpu]
+en = "Check app CPU"
+[aurora.busy_apps]
+en = "Other apps by CPU use · Latest check"
+[aurora.busy_apps_idle]
+en = "No measured app used at least 0.1% of total CPU."
+[aurora.busy_apps_unknown]
+en = "App CPU readings unavailable. Try Task Manager."
+[aurora.check_activity]
+en = "Check activity"
+[aurora.check_activity_again]
+en = "Check again"
+[aurora.clear_activity]
+en = "Clear results"
+[aurora.activity_reading]
+en = "Reading"
+[aurora.activity_latest]
+en = "Latest · ${time: &str}"
+[aurora.activity_previous]
+en = "Previous · ${time: &str}"
+[aurora.open_task_manager]
+en = "Open Task Manager"
+[aurora.task_manager_failed]
+en = "Aurora couldn’t open Task Manager. Try Ctrl+Shift+Esc."
+[aurora.sampling_activity]
+en = "Checking activity…"
+[aurora.cpu_load]
+en = "Total CPU"
+[aurora.launcher_cpu]
+en = "Launcher CPU"
+[aurora.launcher_downloads]
+en = "Aurora downloads"
+[aurora.launcher_downloads_advice]
+en = "Aurora received game files or updates during this check. If downloads affect your match, lower Content download speed in Competitive mode."
+[aurora.available_memory]
+en = "Available RAM"
+[aurora.active_adapter]
+en = "Active adapter"
+[aurora.adapter_ethernet]
+en = "Ethernet"
+[aurora.adapter_wifi]
+en = "Wi-Fi"
+[aurora.ping_adapter]
+en = "Server check over ${adapter: &str}"
+[aurora.ping_traffic]
+en = "Adapter traffic · ${down: &str} in · ${up: &str} out"
+[aurora.adapter_other]
+en = "Other"
+[aurora.adapter_multiple]
+en = "Multiple"
+[aurora.adapter_errors]
+en = "Adapter errors"
+[aurora.adapter_discards]
+en = "Adapter discards"
+[aurora.adapter_advice]
+en = "Check again. If the counters keep rising, compare the same server over Ethernet or another Wi-Fi connection. These local counts can’t measure packet loss to the server."
+[aurora.adapter_unavailable]
+en = "Aurora couldn’t get two readings from the same active adapters. Check your connection and try again."
+[aurora.receiving]
+en = "Receiving"
+[aurora.sending]
+en = "Sending"
+[aurora.activity_unknown]
+en = "Unavailable"
+[aurora.activity_advice]
+en = "If usage looks high before you play, check CPU and Network in Task Manager. Pause large downloads or cloud sync, then check again."
+[aurora.windows_settings]
+en = "Windows settings"
+[aurora.open_windows_settings]
+en = "Open settings"
+[aurora.game_mode]
+en = "Game Mode"
+[aurora.game_mode_desc]
+en = "Check whether Windows Game Mode is on. Changes here apply to all games and stay in effect after you close Aurora."
+[aurora.captures]
+en = "Background recording"
+[aurora.captures_desc]
+en = "If you don’t save instant replays, turn off recording in the background under Captures."
+[aurora.startup_apps]
+en = "Startup apps"
+[aurora.startup_apps_desc]
+en = "Choose which apps open when you sign in. Disabling a startup app leaves its current session running."
+[aurora.network_status]
+en = "Network & internet"
+[aurora.network_status_desc]
+en = "Review your active connections. If ping varies on Wi-Fi, try Ethernet and check the same saved server again."
+[aurora.update_bandwidth]
+en = "Windows Update bandwidth"
+[aurora.update_bandwidth_desc]
+en = "Review the download and upload limits for Delivery Optimization if Windows updates compete with your game."
 [aurora.performance]
 en = "Performance mode"
 [aurora.performance_efficient]
@@ -5364,13 +5544,23 @@ en = "Suggests a smaller memory size. Suits light instances and machines with li
 [aurora.performance_balanced_help]
 en = "The standard launch, with a moderate memory suggestion."
 [aurora.performance_performance_help]
-en = "Smoother frame times: a low-latency garbage collector on Java 17 and newer, and on Windows the game is kept out of power throttling. Skipped when your JVM arguments choose a collector."
+en = "Try a low-latency garbage collector on Java 17 or newer when memory allows. On Windows, Aurora also asks the system to keep Minecraft out of power throttling."
+[aurora.performance_manual_gc]
+en = "Aurora will skip automatic garbage collector tuning. Check collector flags, options files and Java environment settings."
+[aurora.reduce_java_workers]
+en = "Use fewer Java workers"
+[aurora.reduce_java_workers_help]
+en = "Size Java’s worker pools for ${count: &str} logical CPUs to reduce competition with other apps. Loading may take longer. Requires Java 17 or newer. Custom thread settings take precedence."
+[aurora.reduce_java_workers_unavailable]
+en = "This option requires at least six available logical CPUs."
+[aurora.reduce_java_workers_custom]
+en = "Aurora will skip worker tuning. Check thread counts, options files and quoting in the instance’s JVM flags, launcher Java defaults and Java environment."
 [aurora.memory_advice]
 en = "Suggested for this machine: ${amount: &str} MiB"
 [aurora.memory_advice_none]
 en = "Too little memory is free right now to suggest a size."
 [aurora.memory_advice_custom]
-en = "Your JVM flags set the maximum memory. Remove -Xmx or -XX:MaxHeapSize from those flags to use the launcher's suggestion."
+en = "JVM flags set the maximum memory. Check the instance, launcher Java defaults and _JAVA_OPTIONS before applying a suggestion."
 [aurora.memory_advice_apply]
 en = "Use suggestion"
 [aurora.window]
@@ -5948,6 +6138,28 @@ en = "Minecraft"
 en = "Mods & tools"
 [aurora.home_continue_playing]
 en = "Continue playing"
+[aurora.playtime_empty]
+en = "Your playtime will appear here."
+[aurora.no_worlds]
+en = "No worlds yet"
+[aurora.no_worlds_hint]
+en = "Create a world in Minecraft to launch it from here."
+[aurora.no_servers]
+en = "No saved servers"
+[aurora.no_servers_hint]
+en = "Save a server in Minecraft’s Multiplayer menu to join it from here."
+[aurora.no_favourite_servers]
+en = "No favorite servers yet"
+[aurora.no_matching_servers]
+en = "No servers match your filters"
+[aurora.no_matching_worlds]
+en = "No worlds match your search"
+[aurora.no_matching_instances]
+en = "No instances match your filters"
+[aurora.clear_filters]
+en = "Clear filters"
+[aurora.clear_search]
+en = "Clear search"
 [aurora.settings_subtitle]
 en = "Settings"
 [aurora.aurora_not_installed]
@@ -6094,6 +6306,8 @@ en = "Launches the instance twice, once with each configuration, and compares fr
 en = "Ephemera off vs on"
 [aurora.benchmark_preset_gc]
 en = "Balanced vs Performance"
+[aurora.benchmark_preset_workers]
+en = "Default vs fewer Java workers"
 [aurora.benchmark_config]
 en = "Configuration ${side: &str}"
 [aurora.benchmark_mode]
@@ -6113,7 +6327,7 @@ en = "Loading time"
 [aurora.benchmark_length]
 en = "Measured time"
 [aurora.benchmark_restore_note]
-en = "The instance's mods and performance mode are restored afterwards, even if a run fails or is cancelled. Frame times come from Aurora's frame benchmark (aurora-benchmark.json or the game log)."
+en = "Keep uses your original settings for either run. Aurora restores Ephemera afterwards and leaves your saved Java settings unchanged. Frame times come from Aurora’s benchmark report or the game log."
 [aurora.benchmark_close_first]
 en = "Close Minecraft before running a benchmark."
 [aurora.benchmark_same_configs]

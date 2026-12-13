@@ -35,10 +35,114 @@ impl Default for SkinManager {
     }
 }
 
+#[cfg(test)]
+mod avatar_tests {
+    use super::*;
+    use aurora::gameplay::{Gameplay, Limits};
+    use tokio::{
+        sync::oneshot,
+        time::{Duration, timeout},
+    };
+
+    #[test]
+    fn observed_changes_during_a_scan_reload_after_releasing_the_library_lock() {
+        let library = RwLock::new(SkinManager::default());
+        let state = library.read().skin_library_state.clone();
+        state.load_started();
+        state.set_observed();
+        state.set_dirty();
+        assert!(!state.should_load());
+        let mut reloaded = false;
+        SkinManager::finish_library_load(library.write(), || {
+            let manager = library.try_write().expect("reload must be able to claim the library");
+            assert!(manager.skin_library_state.should_load());
+            manager.skin_library_state.load_started();
+            reloaded = true;
+        });
+        assert!(reloaded);
+        SkinManager::finish_library_load(library.write(), || panic!("no changes during the second scan"));
+    }
+
+    #[tokio::test]
+    async fn in_flight_avatar_pauses_until_preview_or_game_exit() {
+        for open_preview in [true, false] {
+            let gameplay = Gameplay::default();
+            let manager = RwLock::new(SkinManager::default());
+            manager.write().skins_download.insert(
+                "current".into(),
+                SkinEntry::Loading {
+                    accounts: vec![Uuid::nil()],
+                    frontend_requests: Vec::new(),
+                    preview: None,
+                },
+            );
+            let attempts = std::cell::Cell::new(0);
+            let mut waiting = std::pin::pin!(SkinManager::fetch_avatar(&manager, &gameplay, "current", || async {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    std::future::pending::<()>().await;
+                }
+                attempts.get()
+            }));
+            assert!(futures::poll!(&mut waiting).is_pending());
+            assert_eq!(attempts.get(), 1);
+            gameplay.set_limits(Limits {
+                defer_network: true,
+                ..Default::default()
+            });
+            assert!(timeout(Duration::from_millis(10), &mut waiting).await.is_err());
+            assert_eq!(attempts.get(), 1);
+            let (send, _request) = oneshot::channel();
+            if open_preview {
+                let mut guard = manager.write();
+                let Some(SkinEntry::Loading {
+                    frontend_requests,
+                    preview,
+                    ..
+                }) = guard.skins_download.get_mut("current")
+                else {
+                    panic!("interrupted avatar must still be pending");
+                };
+                frontend_requests.push((SkinVariant::Classic, send));
+                preview.take().unwrap().send(()).unwrap();
+            } else {
+                gameplay.set_limits(Default::default());
+            }
+            assert_eq!(timeout(Duration::from_secs(1), waiting).await.unwrap(), Some(2));
+            assert_eq!(gameplay.network_deferred(), open_preview);
+        }
+    }
+
+    #[test]
+    fn dropped_preview_and_superseded_avatar_are_not_fetched() {
+        let mut manager = SkinManager::default();
+        let (send, request) = oneshot::channel();
+        manager.skins_download.insert(
+            "old".into(),
+            SkinEntry::Loading {
+                accounts: Vec::new(),
+                frontend_requests: vec![(SkinVariant::Classic, send)],
+                preview: None,
+            },
+        );
+        assert!(matches!(manager.avatar_action("old", true), Some(AvatarAction::Preview)));
+        drop(request);
+        assert!(manager.avatar_action("old", false).is_none());
+        assert!(!manager.skins_download.contains_key("old"));
+    }
+}
+
+enum AvatarAction {
+    Wait(tokio::sync::oneshot::Receiver<()>),
+    Background,
+    Preview,
+}
+
 enum SkinEntry {
     Loading {
         accounts: Vec<Uuid>,
         frontend_requests: Vec<(SkinVariant, Sender<AccountSkinResult>)>,
+        preview: Option<Sender<()>>,
     },
     Loaded {
         skin: UniqueBytes,
@@ -84,8 +188,16 @@ impl SkinManager {
             let mut skin_manager = backend.skin_manager.write();
             if let Some(existing) = skin_manager.skins_download.get_mut(&skin_url) {
                 match existing {
-                    SkinEntry::Loading { frontend_requests, .. } => {
+                    SkinEntry::Loading {
+                        frontend_requests,
+                        preview,
+                        ..
+                    } => {
                         frontend_requests.push((skin_variant, send));
+                        // Opening the Skins page promotes a deferred avatar to an explicit request.
+                        if let Some(wake) = preview.take() {
+                            let _ = wake.send(());
+                        }
                     },
                     SkinEntry::Loaded { skin, .. } => {
                         let skin = skin.clone();
@@ -101,7 +213,8 @@ impl SkinManager {
             }
             skin_manager.skins_download.insert(skin_url.clone(), SkinEntry::Loading {
                 accounts: Vec::new(),
-                frontend_requests: vec![(skin_variant, send)]
+                frontend_requests: vec![(skin_variant, send)],
+                preview: None,
             });
         }
 
@@ -111,6 +224,12 @@ impl SkinManager {
     pub fn update_account(backend: &BackendState, account: Uuid, skin_url: Arc<str>) {
         {
             let mut skin_manager = backend.skin_manager.write();
+            // Only the latest account image should be applied if it changes during a match.
+            for entry in skin_manager.skins_download.values_mut() {
+                if let SkinEntry::Loading { accounts, .. } = entry {
+                    accounts.retain(|id| *id != account);
+                }
+            }
             if let Some(existing) = skin_manager.skins_download.get_mut(&skin_url) {
                 match existing {
                     SkinEntry::Loading { accounts, .. } => {
@@ -129,7 +248,14 @@ impl SkinManager {
                 }
                 return;
             }
-            skin_manager.skins_download.insert(skin_url.clone(), SkinEntry::Loading { accounts: vec![account], frontend_requests: Vec::new() });
+            skin_manager.skins_download.insert(
+                skin_url.clone(),
+                SkinEntry::Loading {
+                    accounts: vec![account],
+                    frontend_requests: Vec::new(),
+                    preview: None,
+                },
+            );
         }
 
         Self::download_skin(backend, skin_url);
@@ -152,19 +278,18 @@ impl SkinManager {
         }
     }
 
-    pub fn download_skin(backend: &BackendState, skin_url: Arc<str>) {
+    fn download_skin(backend: &BackendState, skin_url: Arc<str>) {
         let skin_manager = backend.skin_manager.clone();
         let account_info = backend.account_info.clone();
-        let http_client = backend.http_client_provider.client();
+        let clients = backend.http_client_provider.clone();
+        let gameplay = backend.gameplay.clone();
 
         tokio::task::spawn(async move {
-            log::info!("Downloading skin from {}", skin_url);
-            let Ok(response) = http_client.get(&*skin_url).send().await else {
-                log::warn!("Http error while requesting skin from {}", skin_url);
-                Self::set_failed(skin_manager, skin_url);
+            let request = || async { clients.client().get(&*skin_url).send().await?.error_for_status()?.bytes().await };
+            let Some(result) = Self::fetch_avatar(&skin_manager, &gameplay, &skin_url, request).await else {
                 return;
             };
-            let Ok(bytes) = response.bytes().await else {
+            let Ok(bytes) = result else {
                 log::warn!("Http error while downloading skin bytes from {}", skin_url);
                 Self::set_failed(skin_manager, skin_url);
                 return;
@@ -211,7 +336,12 @@ impl SkinManager {
 
             drop(skin_manager_guard);
 
-            let Some(SkinEntry::Loading { accounts, frontend_requests }) = previous else {
+            let Some(SkinEntry::Loading {
+                accounts,
+                frontend_requests,
+                ..
+            }) = previous
+            else {
                 return;
             };
 
@@ -235,6 +365,56 @@ impl SkinManager {
                 }
             });
         });
+    }
+
+    async fn fetch_avatar<T, F: Future<Output = T>>(
+        manager: &RwLock<Self>,
+        gameplay: &aurora::gameplay::Gameplay,
+        url: &str,
+        request: impl Fn() -> F,
+    ) -> Option<T> {
+        loop {
+            // Recheck the account and any preview requests after each pause or wake.
+            let action = manager.write().avatar_action(url, gameplay.network_deferred())?;
+            match action {
+                AvatarAction::Wait(wake) => tokio::select! {
+                    _ = gameplay.wait_for_background() => {},
+                    _ = wake => {},
+                },
+                AvatarAction::Preview => return Some(request().await),
+                AvatarAction::Background => {
+                    if let Some(result) = gameplay.until_network_paused(request()).await {
+                        return Some(result);
+                    }
+                },
+            }
+        }
+    }
+
+    fn avatar_action(&mut self, url: &str, deferred: bool) -> Option<AvatarAction> {
+        let Some(SkinEntry::Loading {
+            accounts,
+            frontend_requests,
+            preview,
+        }) = self.skins_download.get_mut(url)
+        else {
+            return None;
+        };
+        *preview = None;
+        frontend_requests.retain(|(_, send)| !send.is_closed());
+        if !frontend_requests.is_empty() {
+            return Some(AvatarAction::Preview);
+        }
+        if accounts.is_empty() {
+            self.skins_download.remove(url);
+            return None;
+        }
+        if deferred {
+            let (wake, wait) = tokio::sync::oneshot::channel();
+            *preview = Some(wake);
+            return Some(AvatarAction::Wait(wait));
+        }
+        Some(AvatarAction::Background)
     }
 
     pub fn skin_library_mark_dirty(backend: &Arc<BackendState>, changes: FolderChanges) {
@@ -274,11 +454,12 @@ impl SkinManager {
             skin_manager.skin_library_changes.take()
         };
 
+        let gameplay = backend.gameplay.clone();
         let backend = backend.clone();
         backend.file_watching.write().watch_filesystem(backend.directories.skin_library_dir.clone(), crate::WatchTarget::SkinLibraryDir);
 
         if all_dirty {
-            tokio::task::spawn_blocking(move || {
+            gameplay.spawn_file_work(move || {
                 let Ok(read_dir) = std::fs::read_dir(&backend.directories.skin_library_dir) else {
                     let mut skin_manager = backend.skin_manager.write();
                     skin_manager.skin_library_last = Default::default();
@@ -291,10 +472,7 @@ impl SkinManager {
                             folder: backend.directories.skin_library_dir.clone(),
                         }
                     });
-                    skin_manager.skin_library_state.load_finished();
-                    if skin_manager.skin_library_state.should_load() {
-                        SkinManager::load_skin_library(&backend);
-                    }
+                    Self::finish_library_load(skin_manager, || Self::load_skin_library(&backend));
                     return;
                 };
 
@@ -348,13 +526,10 @@ impl SkinManager {
                         folder: backend.directories.skin_library_dir.clone(),
                     }
                 });
-                skin_manager.skin_library_state.load_finished();
-                if skin_manager.skin_library_state.should_load() {
-                    SkinManager::load_skin_library(&backend);
-                }
+                Self::finish_library_load(skin_manager, || Self::load_skin_library(&backend));
             });
         } else {
-            tokio::task::spawn_blocking(move || {
+            gameplay.spawn_file_work(move || {
                 let mut skins = Vec::new();
                 for path in &dirty_paths {
                     let mut time = SystemTime::UNIX_EPOCH;
@@ -404,11 +579,19 @@ impl SkinManager {
                         folder: backend.directories.skin_library_dir.clone(),
                     }
                 });
-                skin_manager.skin_library_state.load_finished();
-                if skin_manager.skin_library_state.should_load() {
-                    SkinManager::load_skin_library(&backend);
-                }
+                Self::finish_library_load(skin_manager, || Self::load_skin_library(&backend));
             });
+        }
+    }
+
+    fn finish_library_load(manager: parking_lot::RwLockWriteGuard<'_, Self>, reload: impl FnOnce()) {
+        manager.skin_library_state.load_finished();
+        let dirty = manager.skin_library_state.should_load();
+        // An observed file change can have arrived while this scan was queued. The next
+        // scan takes the same write lock to claim the accumulated changes.
+        drop(manager);
+        if dirty {
+            reload();
         }
     }
 }

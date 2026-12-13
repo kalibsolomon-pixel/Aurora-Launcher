@@ -5,11 +5,11 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Stateful, Styled, div, hsla, linear_color_stop, linear_gradient,
     prelude::FluentBuilder, white,
 };
-use gpui_component::{ActiveTheme, h_flex};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 
 use super::{
     bevel::{self, Bevel, Glaze},
-    theme::lifted,
+    theme::{accent_text, lifted},
     tokens::{BEVEL_MD, BEVEL_SM, CONTROL_LG, GROOVE, ICON_HERO, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_HALF, TAB_HEIGHT},
 };
 
@@ -27,6 +27,10 @@ pub fn raised_face(cx: &App) -> Div {
 fn raised_face_top(cx: &App) -> Hsla {
     let theme = cx.theme();
     if theme.is_dark() { theme.secondary_hover } else { theme.secondary }
+}
+
+pub fn link_color(cx: &App) -> Hsla {
+    accent_text(cx.theme().primary, cx.theme().secondary_hover)
 }
 
 /// A satin raised edge for a neutral raised control (tiered glaze, as in Aurora Client).
@@ -51,6 +55,19 @@ pub fn card(cx: &App) -> Div {
 /// A sunken well for fields, tab strips, charts and chips. Its padding is the caller's, from the tokens.
 pub fn well(cx: &App) -> Div {
     div().relative().bg(cx.theme().tab_bar).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
+}
+
+pub fn filter_empty(message: &'static str, reset: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .flex_grow(1.0)
+        .items_center()
+        .justify_center()
+        .text_center()
+        .py(super::tokens::SPACE_6)
+        .gap(SPACE_3)
+        .child(div().text_color(cx.theme().muted_foreground).child(crate::icon::PandoraIcon::Search))
+        .child(div().font_weight(FontWeight::MEDIUM).child(message))
+        .child(reset)
 }
 
 /// A warning the user should read before acting: an icon and text on a faint warning-tinted panel.
@@ -91,7 +108,7 @@ pub fn chip(label: impl Into<SharedString>, accent: bool, cx: &App) -> AnyElemen
             .py(SPACE_HALF)
             .text_xs()
             .bg(color.opacity(0.18))
-            .text_color(lifted(lifted(color)))
+            .text_color(accent_text(color, cx.theme().secondary_hover.blend(color.opacity(0.18))))
             .child(label)
             .into_any_element()
     } else {
@@ -222,9 +239,9 @@ pub fn icon_frame(art: impl IntoElement, size: Rems, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The sunken bar that holds a page's `page_tab`s: full width and `CONTROL_LG` tall, the tabs sharing it equally.
+/// Allow an extra line before adjacent tab labels run into one another.
 pub fn page_tab_bar(cx: &App) -> Div {
-    well(cx).flex().flex_row().flex_none().items_center().w_full().h(CONTROL_LG).gap(SPACE_1).p(SPACE_1)
+    tab_strip(cx).w_full().flex_wrap()
 }
 
 /// One tab in a `page_tab_bar`: raised with bright, heavier text when selected, a raised hover otherwise.
@@ -247,11 +264,11 @@ pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, select
     base.id(id)
         .flex()
         .flex_grow(1.0)
-        .min_w_0()
+        .flex_shrink(0.0)
         .items_center()
         .justify_center()
-        .h_full()
-        .px(SPACE_3)
+        .h(CONTROL_LG - SPACE_2)
+        .px(SPACE_2)
         .cursor_pointer()
         .whitespace_nowrap()
         .child(label.into())

@@ -56,6 +56,7 @@ const CACHE_PRUNE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 impl BackendState {
     fn aurora_jar_cache(&self) -> JarCache {
         JarCache::new(self.directories.root_launcher_dir.join("aurora").join("jars"))
+            .with_gameplay(self.gameplay.clone())
     }
 
     /// The Java major Mojang requires for a Minecraft version, which is what Pandora launches it with.
@@ -86,11 +87,11 @@ impl BackendState {
         newer_than: Option<&str>,
         modal_action: &ModalAction,
     ) -> Result<Discovery, String> {
-        let tracker = modal_action.push_tracker(format!("Finding {}", product.display_name()).into());
+        let tracker = modal_action.push_download_tracker(format!("Finding {}", product.display_name()).into());
         tracker.set_total(1);
         let result = aurora::discover::latest_compatible(
             &self.http_client_provider.client(),
-            &self.http_client_provider.redirecting(),
+            &self.http_client_provider,
             &self.aurora_jar_cache(),
             product,
             environment,
@@ -129,7 +130,10 @@ impl BackendState {
         icon: Option<EmbeddedOrRaw>,
         modal_action: &ModalAction,
     ) -> Result<(), String> {
-        let java_major = self.java_major_for(minecraft).await?;
+        let Some(java_major) = modal_action.cancellable_download(self.java_major_for(minecraft)).await else {
+            return Ok(());
+        };
+        let java_major = java_major?;
         // Fabric Loader and Fabric API are left unset: Pandora launches the latest stable loader and installs the
         // newest Fabric API for this Minecraft version, both of which satisfy the products' requirements.
         let environment = Environment {
@@ -139,15 +143,18 @@ impl BackendState {
             fabric_api: None,
         };
 
-        let (client_result, ephemera_result) = if include_ephemera {
-            let (client_res, ephemera_res) = futures::future::join(
-                self.find_aurora_release(Product::Client, &environment, None, modal_action),
-                self.find_aurora_release(Product::Ephemera, &environment, None, modal_action),
-            )
-            .await;
-            (client_res, Some(ephemera_res))
-        } else {
-            (self.find_aurora_release(Product::Client, &environment, None, modal_action).await, None)
+        let releases = async {
+            let client = self.find_aurora_release(Product::Client, &environment, None, modal_action);
+            if include_ephemera {
+                let ephemera = self.find_aurora_release(Product::Ephemera, &environment, None, modal_action);
+                let (client, ephemera) = futures::future::join(client, ephemera).await;
+                (client, Some(ephemera))
+            } else {
+                (client.await, None)
+            }
+        };
+        let Some((client_result, ephemera_result)) = modal_action.cancellable_download(releases).await else {
+            return Ok(());
         };
 
         let client = match client_result? {
@@ -173,24 +180,19 @@ impl BackendState {
             }
         }
 
-        let tracker = modal_action.push_tracker("Creating instance".into());
-        tracker.set_total(1);
-        let path = self
-            .create_instance_sanitized(&name, &minecraft, Loader::Fabric, icon)
-            .ok_or("The instance could not be created")?;
-        let instance = self
-            .load_instance_from_path(&path, true, false)
-            .ok_or("The new instance could not be loaded")?;
-        tracker.set_count(1);
-        tracker.set_finished(ProgressTrackerFinishType::Normal);
-
+        if modal_action.has_requested_cancel() {
+            return Ok(());
+        }
+        // Fabric API can wait behind a match. Prepare every required file before creating the folder.
         let content = ContentInstall {
-            target: InstallTarget::Instance(instance),
+            target: InstallTarget::NewInstance {
+                name: Some(name.as_str().into()),
+            },
             loader: Loader::Fabric,
             minecraft_version: minecraft,
             files: files.into(),
         };
-        self.install_content(content, modal_action.clone()).await;
+        self.install_content_with_icon(content, modal_action.clone(), icon).await;
         self.prune_aurora_jar_cache(&keep_hashes);
         Ok(())
     }
@@ -235,7 +237,7 @@ impl BackendState {
         };
         let result = aurora::discover::latest_compatible(
             &self.http_client_provider.client(),
-            &self.http_client_provider.redirecting(),
+            &self.http_client_provider,
             &self.aurora_jar_cache(),
             product,
             &environment,
@@ -333,14 +335,14 @@ impl BackendState {
         let (jar, fabric_loader_upgrade) = tokio::try_join!(
             async {
                 self.aurora_jar_cache()
-                    .acquire(&self.http_client_provider.redirecting(), &update.asset)
+                    .acquire(&self.http_client_provider, &update.asset)
                     .await
                     .map_err(|error| error.to_string())
             },
             self.planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement),
         )?;
         let path = jar.path.clone();
-        let (candidate_info, installed) = tokio::task::spawn_blocking(move || {
+        let (candidate_info, installed) = self.gameplay.run_file_work(move |_| {
             let candidate_info = aurora::jar::inspect(&path).map_err(|error| error.to_string())?;
             Ok::<_, String>((candidate_info, conflicts::scan_mods_dir(&mods_dir)))
         }).await.map_err(|err| err.to_string())??;
@@ -442,21 +444,29 @@ impl BackendState {
     ) -> Result<(), String> {
         let (update, old, loader, minecraft, pinned_loader, root_path, mods_dir) =
             self.pending_aurora_update(instance_id, content_id)?;
-        let (jar, loader_upgrade) = tokio::try_join!(
-            async {
-                self.aurora_jar_cache()
-                    .acquire(&self.http_client_provider.redirecting(), &update.asset)
-                    .await
-                    .map_err(|error| error.to_string())
-            },
-            self.planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement),
-        )?;
-        if modal_action.has_requested_cancel() {
-            return Err("Update cancelled.".into());
-        }
+        let tracker = modal_action.push_download_tracker(format!("Preparing {}", update.product.display_name()).into());
+        let prepared = modal_action
+            .cancellable_download(async {
+                tokio::try_join!(
+                    async {
+                        self.aurora_jar_cache()
+                            .acquire(&self.http_client_provider, &update.asset)
+                            .await
+                            .map_err(|error| error.to_string())
+                    },
+                    self.planned_fabric_loader_upgrade(pinned_loader, &update.fabric_loader_requirement),
+                )
+            })
+            .await;
+        tracker.set_finished(ProgressTrackerFinishType::Fast);
+        let (jar, loader_upgrade) = prepared.ok_or("Update cancelled.")??;
 
         let this = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let cancel = modal_action.request_cancel.clone();
+        self.gameplay.run_file_work(move |_| {
+            if cancel.is_cancelled() {
+                return Err("Update cancelled.".into());
+            }
             let _maintenance = this.maintenance.try_acquire().map_err(|_| "Another maintenance operation is active.")?;
             let (current_update, current, current_loader, current_minecraft, current_pin, current_root, current_mods) =
                 this.pending_aurora_update(instance_id, content_id)?;
@@ -630,7 +640,7 @@ impl BackendState {
             .map(|inst| inst.root_path.clone())
             .collect();
 
-        tokio::task::spawn_blocking(move || {
+        self.gameplay.spawn_file_work(move || {
             for root in &instance_roots {
                 if let Err(err) = std::fs::symlink_metadata(root) {
                     log::warn!(
@@ -754,7 +764,7 @@ impl BackendState {
         let product = from_bridge_product(product);
         let (minecraft, pinned_loader, mods_dir) = self.require_stopped_fabric_instance(instance_id, product)?;
         let mods = mods_dir.clone();
-        let installed = tokio::task::spawn_blocking(move || conflicts::scan_mods_dir(&mods))
+        let installed = self.gameplay.run_file_work(move |_| conflicts::scan_mods_dir(&mods))
             .await.map_err(|err| err.to_string())?;
         let installed_fabric_api = conflicts::installed_fabric_api_version(&installed);
         let java_major = self.java_major_for(minecraft).await?;
@@ -766,7 +776,7 @@ impl BackendState {
         };
         let discovery = aurora::discover::latest_compatible(
             &self.http_client_provider.client(),
-            &self.http_client_provider.redirecting(),
+            &self.http_client_provider,
             &self.aurora_jar_cache(),
             product,
             &environment,
@@ -833,7 +843,7 @@ impl BackendState {
     ) -> Result<(), String> {
         let (minecraft, _, mods_dir) = self.require_stopped_fabric_instance(instance_id, product)?;
         let mods = mods_dir.clone();
-        let installed = tokio::task::spawn_blocking(move || conflicts::scan_mods_dir(&mods))
+        let installed = self.gameplay.run_file_work(move |_| conflicts::scan_mods_dir(&mods))
             .await.map_err(|err| err.to_string())?;
         let installed_fabric_api = conflicts::installed_fabric_api_version(&installed);
         let java_major = self.java_major_for(minecraft).await?;
@@ -845,7 +855,11 @@ impl BackendState {
         };
 
         // Acquire and SHA-256 verify the release JAR before touching any existing mod.
-        let candidate = match self.find_aurora_release(product, &environment, None, modal_action).await? {
+        let release = self.find_aurora_release(product, &environment, None, modal_action);
+        let Some(discovery) = modal_action.cancellable_download(release).await else {
+            return Ok(());
+        };
+        let candidate = match discovery? {
             Discovery::Found(candidate) => candidate,
             other => return Err(unavailable_message(product, &minecraft, other)),
         };
@@ -855,16 +869,20 @@ impl BackendState {
             pinned_loader, candidate.info.requirement("fabricloader").unwrap_or("*"),
         ).await?;
         let fabric_api = if product == Product::Client && installed_fabric_api.is_none() {
-            Some(self.prepare_mod_dependency(instance_id, minecraft, fabric_api_install(), modal_action).await?)
+            let dependency = self.prepare_mod_dependency(instance_id, minecraft, fabric_api_install(), modal_action);
+            let Some(file) = modal_action.cancellable_download(dependency).await else {
+                return Ok(());
+            };
+            Some(file?)
         } else {
             None
         };
-        if modal_action.has_requested_cancel() {
-            return Err("Installation cancelled.".into());
-        }
-
         let this = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let cancel = modal_action.request_cancel.clone();
+        self.gameplay.run_file_work(move |_| {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             let _maintenance = this.maintenance.try_acquire().map_err(|_| "Another maintenance operation is active.")?;
             let (current_mc, current_pin, current_mods) = this.require_stopped_fabric_instance(instance_id, product)?;
             if current_mc != minecraft || current_pin != pinned_loader || current_mods != mods_dir {

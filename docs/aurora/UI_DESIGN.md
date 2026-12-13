@@ -100,6 +100,23 @@ trapezoid facets with crisp creases on the corner diagonals.
 - Surfaces: window `#16171D`, sidebar and panels `#1C1E26`, raised faces
   `#262934` to `#2D303C`, wells `#121318`. Text `#E7E9F1`, muted `#8D92A6`.
 - Light and Auto modes use the same geometry with a light surface ladder.
+- Primary labels use black or white according to the accent's relative
+  luminance. Links and managed badges keep the accent hue and adjust
+  lightness for contrast against the card or tinted badge.
+
+## Compact windows
+
+- Below `COMPACT_WINDOW` the sidebar shows icons. Widening the window
+  restores the user's preferred sidebar width.
+- On Home and Overview, Playtime and Quick play stack when their preferred
+  widths no longer fit together. The page scrolls so the chart keeps its
+  full height. Instance tiles wrap independently.
+- Instance actions and tabs can wrap. Below `WORLD_LISTS_WINDOW`, Worlds
+  and Servers share one pane with the same switch as Quick play. Each
+  list keeps its search text when switching. Server addresses are searchable
+  only when visible.
+- An empty library explains how to add a world or server in Minecraft.
+  A search or filter with no matches offers a reset for that list.
 
 ## Customization
 

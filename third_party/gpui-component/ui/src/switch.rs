@@ -23,6 +23,7 @@ pub struct Switch {
     checked: bool,
     disabled: bool,
     label: Option<Text>,
+    accessibility_label: Option<SharedString>,
     label_side: Side,
     on_click: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     size: Size,
@@ -40,6 +41,7 @@ impl Switch {
             checked: false,
             disabled: false,
             label: None,
+            accessibility_label: None,
             on_click: None,
             label_side: Side::Right,
             size: Size::Medium,
@@ -51,6 +53,12 @@ impl Switch {
     /// Set the checked state of the switch.
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    /// Name a switch whose visible label is rendered separately, such as in a settings row.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -164,7 +172,7 @@ impl RenderOnce for Switch {
                 .checked(checked)
                 .disabled(self.disabled)
                 .when_some(
-                    self.label.as_ref().map(|l| l.get_text(cx)),
+                    self.accessibility_label.or_else(|| self.label.as_ref().map(|l| l.get_text(cx))),
                     |this, label| this.accessibility_label(label),
                 )
                 .when_some(on_click, |this, on_click| {

@@ -40,6 +40,8 @@ pub struct InstanceConfiguration {
     /// How the launcher tunes the game.
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "PerformanceMode::is_default")]
     pub performance_mode: PerformanceMode,
+    #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "crate::skip_if_default")]
+    pub reduce_java_workers: bool,
     /// The game window's size and fullscreen state. `None` leaves the game's own defaults.
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "crate::skip_if_none")]
     pub window: Option<InstanceWindowConfiguration>,
@@ -69,6 +71,7 @@ impl InstanceConfiguration {
             disable_file_syncing: false,
             sync_group: None,
             performance_mode: PerformanceMode::default(),
+            reduce_java_workers: false,
             window: None,
             show_shader_tab: false,
             sandbox: false,  // todo: for now, off by default. In the future, turn this on by default
@@ -428,12 +431,15 @@ mod launch_settings_tests {
         let mut configuration = InstanceConfiguration::new("1.21.11".into(), Loader::Vanilla);
         let json = serde_json::to_value(&configuration).unwrap();
         assert!(json.get("performance_mode").is_none() && json.get("window").is_none());
+        assert!(json.get("reduce_java_workers").is_none());
 
         configuration.performance_mode = PerformanceMode::Performance;
+        configuration.reduce_java_workers = true;
         configuration.window = Some(InstanceWindowConfiguration { width: Some(1920), height: Some(1080), fullscreen: true });
         let json = serde_json::to_string(&configuration).unwrap();
         let restored: InstanceConfiguration = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.performance_mode, PerformanceMode::Performance);
+        assert!(restored.reduce_java_workers);
         assert_eq!(restored.window, configuration.window);
     }
 

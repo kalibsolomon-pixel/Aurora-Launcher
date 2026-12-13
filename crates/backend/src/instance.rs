@@ -21,6 +21,13 @@ use ustr::Ustr;
 
 use crate::{BackendState, BackendStateFileWatching, WatchTarget, fs::{FolderChanges, IoOrSerializationError}, id_slab::{GetId, Id}, launcher_import, mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager}, persistent::Persistent, playtime_history, server_list_pinger::{PingResult, ServerListPinger}};
 
+/// Keep only the launch type with the child. No address, world name or Realm ID is needed.
+#[derive(Debug)]
+pub struct GameProcess {
+    pub process: PandoraProcess,
+    pub multiplayer_quick_play: bool,
+}
+
 #[derive(Debug)]
 pub struct Instance {
     pub id: InstanceID,
@@ -34,8 +41,8 @@ pub struct Instance {
     pub stats: Persistent<InstanceStats>,
 
     pub launch_keepalive: Option<KeepAliveHandle>,
-    pub processes: Vec<PandoraProcess>,
-    pub closing_processes: Vec<(PandoraProcess, Instant)>,
+    pub processes: Vec<GameProcess>,
+    pub closing_processes: Vec<(GameProcess, Instant)>,
     session_started_at: Option<Instant>,
     session_started_unix_ms: Option<i64>,
 
@@ -72,8 +79,35 @@ pub struct ContentFolderState {
     pub load_state: BridgeDataLoadState,
     dirty_paths: FolderChanges,
     generation: usize,
-    pending_load: Option<KeepAliveNotifySignalHandle>,
+    pending_load: Option<PendingContentLoad>,
+    artwork_queued: bool,
     summaries: Option<Arc<[InstanceContentSummary]>>,
+}
+
+#[derive(Debug)]
+struct PendingContentLoad {
+    signal: KeepAliveNotifySignalHandle,
+    /// Retain the incremental changes until the result is published. None means a full scan.
+    paths: Option<Arc<FxHashSet<Arc<Path>>>>,
+}
+
+/// A preview or launch can be cancelled while a shared scan is waiting for the file worker.
+/// Reset the UI state before waking other callers, without acquiring the instance lock in Drop.
+fn begin_content_load(
+    folder: &mut ContentFolderState,
+    paths: Option<Arc<FxHashSet<Arc<Path>>>>,
+) -> scopeguard::ScopeGuard<KeepAliveNotifySignal, impl FnOnce(KeepAliveNotifySignal) + use<>> {
+    let signal = KeepAliveNotifySignal::new();
+    folder.pending_load = Some(PendingContentLoad {
+        signal: signal.create_handle(),
+        paths,
+    });
+    let state = folder.load_state.clone();
+    state.load_started();
+    scopeguard::guard(signal, move |_| {
+        state.set_dirty();
+        state.load_finished();
+    })
 }
 
 impl ContentFolderState {
@@ -84,8 +118,143 @@ impl ContentFolderState {
             dirty_paths: FolderChanges::all_dirty(),
             generation: 0,
             pending_load: None,
+            artwork_queued: false,
             summaries: None,
         }
+    }
+
+    fn wait_or_recover(&mut self) -> Option<KeepAliveNotifySignalHandle> {
+        let pending = self.pending_load.as_ref()?;
+        if pending.signal.is_alive() {
+            return Some(pending.signal.clone());
+        }
+        // A successful scan clears pending_load before notifying. A remaining batch was
+        // interrupted, so merge it with changes received while it was queued or running.
+        if let Some(paths) = &pending.paths {
+            for path in paths.iter() {
+                self.dirty_paths.dirty_path(path.clone());
+            }
+        } else {
+            self.dirty_paths.dirty_all();
+        }
+        self.pending_load = None;
+        None
+    }
+
+    fn queue_artwork(&mut self) -> bool {
+        !std::mem::replace(&mut self.artwork_queued, true)
+    }
+
+    pub(crate) fn take_artwork_candidates(&mut self) -> Vec<[u8; 20]> {
+        self.artwork_queued = false;
+        if !self.dirty_paths.is_empty() || self.pending_load.is_some() {
+            return Vec::new();
+        }
+        self.summaries
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|item| item.content_summary.png_icon.is_none() && item.content_summary.hash != [0; 20])
+            .map(|item| item.content_summary.hash)
+            .collect()
+    }
+
+    pub(crate) fn artwork_changes(&self, saved: &FxHashSet<[u8; 20]>) -> FolderChanges {
+        let mut changes = FolderChanges::no_changes();
+        for item in self.summaries.as_deref().unwrap_or_default() {
+            if item.content_summary.png_icon.is_none() && saved.contains(&item.content_summary.hash) {
+                changes.dirty_path(item.path.clone());
+            }
+        }
+        changes
+    }
+}
+
+#[cfg(test)]
+mod content_load_tests {
+    use super::*;
+
+    #[test]
+    fn queued_artwork_uses_the_latest_folder_and_refreshes_only_new_icons() {
+        let item = |name: &str, hash| {
+            let mut item =
+                try_load_resourcepack_folder(br#"{"pack":{"description":"Test pack"}}"#, None, Path::new(name))
+                    .unwrap();
+            Arc::make_mut(&mut item.content_summary).hash = [hash; 20];
+            item
+        };
+        let mut folder = ContentFolderState::new(Path::new("packs").into());
+        folder.dirty_paths.take();
+        folder.summaries = Some(Arc::new([item("removed", 1)]));
+        let old = Arc::downgrade(folder.summaries.as_ref().unwrap());
+        assert!(folder.queue_artwork());
+        folder.summaries = Some(Arc::new([item("added", 2), item("other", 3), item("local", 0)]));
+        assert!(old.upgrade().is_none());
+        assert!(!folder.queue_artwork());
+        assert_eq!(folder.take_artwork_candidates(), [[2; 20], [3; 20]]);
+        let saved = [[1; 20], [2; 20]].into_iter().collect();
+        let (full, changed) = folder.artwork_changes(&saved).take();
+        assert!(!full);
+        assert_eq!(changed.len(), 1);
+        assert!(changed.contains(Path::new("added")));
+        assert!(folder.queue_artwork());
+        folder.dirty_paths.dirty_all();
+        assert!(folder.take_artwork_candidates().is_empty());
+        folder.dirty_paths.take();
+        folder.summaries = Some(Arc::new([]));
+        assert!(folder.artwork_changes(&saved).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_scan_releases_waiters_and_keeps_both_sets_of_changes() {
+        let gameplay = aurora::gameplay::Gameplay::default();
+        gameplay.set_limits(aurora::gameplay::Limits {
+            quiet_launcher: true,
+            ..Default::default()
+        });
+        let busy = gameplay.reserve_file_worker().await;
+        let mut folder = ContentFolderState::new(Path::new("mods").into());
+        folder.dirty_paths.take();
+        let first: Arc<Path> = Path::new("first.jar").into();
+        let next: Arc<Path> = Path::new("next.jar").into();
+        let paths = [first.clone()].into_iter().collect();
+        let scan = begin_content_load(&mut folder, Some(Arc::new(paths)));
+        let waiter = folder.wait_or_recover().unwrap();
+        folder.dirty_paths.dirty_path(next.clone());
+        folder.load_state.set_observed();
+        assert!(!folder.load_state.should_load());
+        {
+            let mut task = std::pin::pin!(async {
+                let _scan = scan;
+                gameplay.run_file_work(|_| ()).await.unwrap();
+            });
+            assert!(futures::poll!(&mut task).is_pending());
+            assert!(!waiter.is_notified());
+        }
+        assert!(waiter.is_notified());
+        assert!(folder.load_state.should_load());
+        assert!(folder.wait_or_recover().is_none());
+        let (all, dirty) = folder.dirty_paths.take();
+        assert!(!all);
+        assert_eq!(dirty, [first, next].into_iter().collect());
+        drop(busy);
+    }
+
+    #[test]
+    fn an_interrupted_full_scan_retries_but_a_published_scan_stays_clean() {
+        let mut folder = ContentFolderState::new(Path::new("mods").into());
+        assert!(folder.dirty_paths.take().0);
+        drop(begin_content_load(&mut folder, None));
+        assert!(folder.wait_or_recover().is_none());
+        assert!(folder.dirty_paths.take().0);
+        let completed = scopeguard::ScopeGuard::into_inner(begin_content_load(&mut folder, None));
+        folder.pending_load = None;
+        folder.load_state.load_finished();
+        completed.notify();
+        folder.load_state.set_observed();
+        assert!(!folder.load_state.should_load());
+        assert!(folder.wait_or_recover().is_none());
+        assert!(folder.dirty_paths.is_empty());
     }
 }
 
@@ -234,17 +403,17 @@ impl Instance {
                 let future = if let Some(last) = &this.worlds && !all_dirty {
                     if !dirty_paths.is_empty() {
                         let last = last.clone();
-                        tokio::task::spawn_blocking(move || {
+                        backend.gameplay.run_file_work(move |_| {
                             Self::load_worlds_dirty(dirty_paths, last)
-                        })
+                        }).boxed()
                     } else {
                         return Some(last.clone());
                     }
                 } else {
                     let saves_path = this.saves_path.clone();
-                    tokio::task::spawn_blocking(move || {
+                    backend.gameplay.run_file_work(move |_| {
                         Self::load_worlds_all(&saves_path)
-                    })
+                    }).boxed()
                 };
 
                 let keep_alive = KeepAliveNotifySignal::new();
@@ -462,11 +631,11 @@ impl Instance {
                     return Some(last.clone());
                 } else {
                     let server_dat_path = this.server_dat_path.clone();
-                    let backend = backend.clone();
+                    let state = backend.clone();
                     let instance_id = this.id;
                     let version = this.configuration.get().minecraft_version;
-                    tokio::task::spawn_blocking(move || {
-                        Self::load_servers_all(&server_dat_path, &backend, version, instance_id)
+                    backend.gameplay.run_file_work(move |_| {
+                        Self::load_servers_all(&server_dat_path, &state, version, instance_id)
                     })
                 };
 
@@ -545,8 +714,8 @@ impl Instance {
                 let this = guard.instances.get_mut(id)?;
                 let state = &mut this.content_state[content_folder];
 
-                if let Some(pending) = &state.pending_load && !pending.is_notified() {
-                    await_pending = Some(pending.clone());
+                if let Some(pending) = state.wait_or_recover() {
+                    await_pending = Some(pending);
                     continue;
                 }
 
@@ -564,16 +733,28 @@ impl Instance {
                 }
 
                 let (all_dirty, dirty_paths) = state.dirty_paths.take();
+                let mut incremental = None;
                 let future = if let Some(last) = &state.summaries && !all_dirty {
                     if !dirty_paths.is_empty() {
+                        let dirty_paths = Arc::new(dirty_paths);
+                        incremental = Some(dirty_paths.clone());
                         let mod_metadata_manager = backend.mod_metadata_manager.clone();
                         let last = last.clone();
                         let config = this.configuration.get();
                         let for_loader = config.loader;
                         let for_version = config.minecraft_version;
-                        tokio::task::spawn_blocking(move || {
-                            Self::load_content_dirty(dirty_paths, mod_metadata_manager, last, for_loader, for_version)
-                        })
+                        backend
+                            .gameplay
+                            .run_file_work(move |_| {
+                                Self::load_content_dirty(
+                                    &dirty_paths,
+                                    mod_metadata_manager,
+                                    last,
+                                    for_loader,
+                                    for_version,
+                                )
+                            })
+                            .boxed()
                     } else {
                         return Some(last.clone());
                     }
@@ -583,19 +764,24 @@ impl Instance {
                     let config = this.configuration.get();
                     let for_loader = config.loader;
                     let for_version = config.minecraft_version;
-                    tokio::task::spawn_blocking(move || {
-                        Self::load_content_all(&path, mod_metadata_manager, for_loader, for_version)
-                    })
+                    backend
+                        .gameplay
+                        .run_file_work(move |parallel| {
+                            Self::load_content_all(&path, mod_metadata_manager, for_loader, for_version, parallel)
+                        })
+                        .boxed()
                 };
 
-                let keep_alive = KeepAliveNotifySignal::new();
-                state.pending_load = Some(keep_alive.create_handle());
-                state.load_state.load_started();
-
-                break (future, keep_alive);
+                break (future, begin_content_load(state, incremental));
             };
 
-            let mut result = future.await.unwrap();
+            let mut result = match future.await {
+                Ok(result) => result,
+                Err(error) => {
+                    log::error!("Content scan stopped: {error}");
+                    return None;
+                },
+            };
 
             let mut guard = backend.instance_state.write();
             let this = guard.instances.get_mut(id)?;
@@ -645,9 +831,11 @@ impl Instance {
 
             let result: Arc<[InstanceContentSummary]> = result.into();
             state.summaries = Some(result.clone());
+            let keep_alive = scopeguard::ScopeGuard::into_inner(keep_alive);
             state.pending_load = None;
             state.load_state.load_finished();
             let should_load = state.load_state.should_load();
+            let check_artwork = !result.is_empty() && !should_load && state.queue_artwork();
             drop(guard);
 
             backend.send.send(MessageToFrontend::InstanceContentUpdated {
@@ -655,8 +843,9 @@ impl Instance {
                 content_folder,
                 content: Arc::clone(&result)
             });
-            // Content without artwork of its own (shader packs ship none) gets its Modrinth icon in the background.
-            tokio::task::spawn(crate::content_artwork::fill(backend.clone(), id, content_folder, Arc::clone(&result)));
+            if check_artwork {
+                tokio::task::spawn(crate::content_artwork::fill(backend.clone(), id, content_folder));
+            }
 
             keep_alive.notify();
             if should_load {
@@ -670,7 +859,8 @@ impl Instance {
         path: &Path,
         mod_metadata_manager: Arc<ModMetadataManager>,
         for_loader: Loader,
-        for_version: Ustr
+        for_version: Ustr,
+        parallel: bool,
     ) -> Vec<InstanceContentSummary> {
         log::info!("Loading all content from {:?}", path);
 
@@ -689,7 +879,7 @@ impl Instance {
             .collect();
 
         use rayon::prelude::*;
-        let mut summaries: Vec<InstanceContentSummary> = if paths.len() > 2 {
+        let mut summaries: Vec<InstanceContentSummary> = if parallel && paths.len() > 2 {
             crate::ensure_rayon_pool();
             paths
                 .par_iter()
@@ -715,7 +905,7 @@ impl Instance {
     }
 
     fn load_content_dirty(
-        dirty: FxHashSet<Arc<Path>>,
+        dirty: &FxHashSet<Arc<Path>>,
         mod_metadata_manager: Arc<ModMetadataManager>,
         last: Arc<[InstanceContentSummary]>,
         for_loader: Loader,
@@ -840,6 +1030,14 @@ impl Instance {
         if reload && self.worlds_state.should_load() {
             tokio::task::spawn(Self::load_worlds_inner(backend.clone(), self.id));
         }
+    }
+
+    pub(crate) fn has_saved_server(&self, address: &str) -> bool {
+        !self.dirty_servers
+            && self.pending_servers_load.as_ref().is_none_or(|load| load.is_notified())
+            && self.servers.as_ref().is_some_and(|servers| {
+                servers.iter().any(|server| server.ip.as_ref() == address)
+            })
     }
 
     pub fn mark_servers_dirty(&mut self, backend: &Arc<BackendState>, reload: bool) {

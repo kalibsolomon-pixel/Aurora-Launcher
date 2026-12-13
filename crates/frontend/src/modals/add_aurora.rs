@@ -167,6 +167,7 @@ impl AddAuroraModalState {
                         .child(Spinner::new().small())
                         .child(div().text_sm().child(t::aurora::checking_release(name))),
                 )
+                .children(crate::settings::download_panel("add-release-limit", cx))
                 .footer(
                     h_flex().w_full().justify_end().child(
                         Button::new("cancel")
@@ -626,6 +627,7 @@ impl ReviewAuroraUpdateModalState {
                         .child(Spinner::new().small())
                         .child(div().text_sm().child(t::aurora::update_review_loading())),
                 )
+                .children(crate::settings::download_panel("review-release-limit", cx))
                 .footer(
                     h_flex().w_full().justify_end().child(
                         Button::new("cancel")

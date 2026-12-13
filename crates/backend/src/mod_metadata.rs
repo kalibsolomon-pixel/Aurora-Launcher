@@ -121,6 +121,7 @@ pub struct ContentUpdateKey {
 }
 
 pub struct ModMetadataManager {
+    gameplay: Arc<aurora::gameplay::Gameplay>,
     content_library_dir: Arc<Path>,
     sources_dir: PathBuf,
     /// Icons found on Modrinth for content without its own; see `content_artwork`.
@@ -135,11 +136,16 @@ pub struct ModMetadataManager {
     parents_by_missing_curseforge_id: RwLock<FxHashMap<u32, FxHashSet<[u8; 20]>>>,
     curseforge_info_dirty: AtomicBool,
     writing_changes: AtomicBool,
+    write_lock: parking_lot::Mutex<()>,
     pub updates: RwLock<FxHashMap<ContentUpdateKey, ContentUpdateAction>>,
 }
 
 impl ModMetadataManager {
-    pub fn load(content_meta_dir: Arc<Path>, content_library_dir: Arc<Path>) -> Self {
+    pub fn load(
+        content_meta_dir: Arc<Path>,
+        content_library_dir: Arc<Path>,
+        gameplay: Arc<aurora::gameplay::Gameplay>,
+    ) -> Self {
         let legacy_sources_json = content_meta_dir.join("sources.json");
         let sources_dir = content_meta_dir.join("sources");
         let artwork_dir = content_meta_dir.join("artwork");
@@ -206,6 +212,7 @@ impl ModMetadataManager {
         }
 
         Self {
+            gameplay,
             content_library_dir,
             sources_dir,
             artwork_dir,
@@ -219,6 +226,7 @@ impl ModMetadataManager {
             parents_by_missing_curseforge_id: Default::default(),
             curseforge_info_dirty: AtomicBool::new(false),
             writing_changes: AtomicBool::new(false),
+            write_lock: parking_lot::Mutex::new(()),
             updates: Default::default(),
         }
     }
@@ -241,16 +249,14 @@ impl ModMetadataManager {
         {
             return;
         }
-        let this = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            let _guard = scopeguard::guard((), |_| {
-                this.writing_changes.store(false, Ordering::Release);
-            });
-            this.write_changes();
+        let manager = scopeguard::guard(self.clone(), |manager| {
+            manager.writing_changes.store(false, Ordering::Release);
         });
+        self.gameplay.spawn_file_work(move || manager.write_changes());
     }
 
     pub fn write_changes(&self) {
+        let _writer = self.write_lock.lock();
         if self.curseforge_info_dirty.swap(false, Ordering::AcqRel) {
             let mut data = Vec::new();
             for (file_id, info) in self.cached_curseforge_info.read().iter() {
@@ -671,6 +677,21 @@ impl ModMetadataManager {
         }))
     }
 
+    /// A quiet scan must stay on its worker even when the pack references hundreds of files.
+    fn extend_pack_files<T: Sync>(
+        &self,
+        output: &mut Vec<ModpackFile>,
+        files: &[T],
+        resolve: impl Fn(&T) -> Option<ModpackFile> + Send + Sync,
+    ) {
+        if self.gameplay.quiet() || files.len() < 2 {
+            output.extend(files.iter().filter_map(resolve));
+        } else {
+            crate::ensure_rayon_pool();
+            output.par_extend(files.par_iter().filter_map(resolve));
+        }
+    }
+
     fn load_modrinth_modpack<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
         let modrinth_index_json: ModrinthIndexJson = serde_json::from_slice(&file.bytes().ok()?).inspect_err(|e| {
             log::error!("Error parsing modrinth.index.json: {e}");
@@ -725,8 +746,7 @@ impl ModMetadataManager {
             });
         }
 
-        crate::ensure_rayon_pool();
-        let summaries = modrinth_index_json.files.par_iter().flat_map(|download| {
+        self.extend_pack_files(&mut modpack_files, &modrinth_index_json.files, |download| {
             if let Some(env) = download.env {
                 if env.client == ModrinthSideRequirement::Unsupported {
                     return None;
@@ -784,8 +804,6 @@ impl ModMetadataManager {
                 disabled_third_party_downloads: false,
             })
         });
-
-        modpack_files.par_extend(summaries);
 
         let mut png_icon = None;
         if let Some(icon) = archive.by_name("icon.png") {
@@ -891,8 +909,7 @@ impl ModMetadataManager {
             }
         }
 
-        crate::ensure_rayon_pool();
-        let summaries = known_files.par_iter().flat_map(|(curseforge_file, cached_info)| {
+        self.extend_pack_files(&mut modpack_files, &known_files, |(curseforge_file, cached_info)| {
             let Some(mut filename) = SafePath::new(&cached_info.filename) else {
                 log::warn!("Skipping file because of invalid filename: {}", cached_info.filename);
                 return None;
@@ -930,8 +947,6 @@ impl ModMetadataManager {
                 disabled_third_party_downloads: cached_info.disabled_third_party_downloads
             })
         });
-
-        modpack_files.par_extend(summaries);
 
         let mut png_icon = None;
         if let Some(icon) = archive.by_name("icon.png") {

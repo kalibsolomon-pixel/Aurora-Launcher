@@ -10,6 +10,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement,
     v_flex,
 };
 
@@ -24,6 +25,10 @@ use crate::{
 
 /// Rows the Overview's Quick play card shows before "Show all" leads to the Worlds tab.
 const OVERVIEW_ROWS: usize = 5;
+
+fn server_matches(name: &str, address: &str, query: &str, hide_address: bool) -> bool {
+    query.is_empty() || name.to_lowercase().contains(query) || (!hide_address && address.to_lowercase().contains(query))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum QuickplayLayout {
@@ -142,7 +147,7 @@ impl InstanceQuickplaySubpage {
         let mut indexed: Vec<(usize, &InstanceServerSummary, bool)> = servers
             .iter()
             .enumerate()
-            .filter(|(_, server)| query.is_empty() || server.name.to_lowercase().contains(query))
+            .filter(|(_, server)| server_matches(&server.name, &server.ip, query, config.hide_server_addresses))
             .map(|(idx, server)| (idx, server, config.is_favourite_server(&server.ip)))
             .filter(|(_, _, is_fav)| !favourites_only || *is_fav)
             .collect();
@@ -166,12 +171,10 @@ impl InstanceQuickplaySubpage {
         Some(rows)
     }
 
-    fn overview(&self, cx: &mut Context<Self>) -> AnyElement {
-        let playtime = self.instance.read(cx).playtime;
-        let showing_servers = self.showing_servers;
+    fn list_tabs(&self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
-        let tabs = quick_play::list_tabs(
-            showing_servers,
+        quick_play::list_tabs(
+            self.showing_servers,
             move |servers, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.showing_servers = servers;
@@ -180,7 +183,13 @@ impl InstanceQuickplaySubpage {
                 })
             },
             cx,
-        );
+        )
+    }
+
+    fn overview(&self, cx: &mut Context<Self>) -> AnyElement {
+        let playtime = self.instance.read(cx).playtime;
+        let showing_servers = self.showing_servers;
+        let tabs = self.list_tabs(cx);
         let rows = if showing_servers {
             self.server_rows("", OVERVIEW_ROWS, false, false, cx)
         } else {
@@ -189,7 +198,7 @@ impl InstanceQuickplaySubpage {
         let show_all = div()
             .id("quick-play-show-all")
             .text_sm()
-            .text_color(crate::aurora_ui::theme::lifted(crate::aurora_ui::theme::lifted(cx.theme().primary)))
+            .text_color(components::link_color(cx))
             .cursor_pointer()
             .hover(|style| style.underline())
             .child(t::aurora::show_all())
@@ -198,130 +207,164 @@ impl InstanceQuickplaySubpage {
         let quick_play_card = components::card(cx)
             .flex()
             .flex_col()
-            .flex_grow(1.6)
-            .flex_basis(relative(0.0))
-            .min_w_0()
-            .max_h_full()
             .gap(SPACE_2)
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(SPACE_2)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
                     .child(div().flex_1())
                     .child(tabs)
                     .child(show_all),
             )
-            .child(
-                v_flex()
-                    .flex_shrink(1.0)
-                    .min_h_0()
-                    .child(quick_play::row_list(rows, "quick-play-rows", cx)),
-            );
+            .child(quick_play::row_list(rows, showing_servers, cx));
 
-        // Both cards are as tall as the taller one, and the row shrinks to fit the page.
-        h_flex()
-            .w_full()
-            .max_h_full()
-            .min_h_0()
-            .items_stretch()
-            .gap(SPACE_3)
-            .child(quick_play::playtime_card(&playtime, None, cx).flex_1().min_w_0())
-            .child(quick_play_card)
-            .into_any_element()
-    }
-
-    fn worlds(&self, cx: &mut Context<Self>) -> AnyElement {
-        let list_card = |header: AnyElement, search: &Entity<InputState>, rows: AnyElement, cx: &App| {
-            components::card(cx)
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .max_h_full()
-                .gap(SPACE_2)
-                .child(header)
-                .child(Input::new(search).prefix(PandoraIcon::Search).small())
-                .child(v_flex().flex_shrink(1.0).min_h_0().child(rows))
-        };
-        let world_query = Self::query(&self.world_search, cx);
-        let server_query = Self::query(&self.server_search, cx);
-        let world_rows = self.world_rows(&world_query, usize::MAX, true, cx);
-        let server_rows = self.server_rows(&server_query, usize::MAX, true, self.favourites_only, cx);
-        let world_count = world_rows.as_ref().map(Vec::len);
-        let server_count = server_rows.as_ref().map(Vec::len);
-        let worlds = quick_play::row_list(world_rows, "world-rows", cx);
-        let servers = quick_play::row_list(server_rows, "server-rows", cx);
-
-        let muted = cx.theme().muted_foreground;
-        let worlds_header = h_flex()
-            .gap(SPACE_2)
-            .items_baseline()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::worlds()))
-            .when_some(world_count, |row, count| {
-                row.child(div().text_xs().text_color(muted).child(count.to_string()))
-            })
-            .into_any_element();
-        let fav_toggle = {
-            let mut btn = Button::new("servers-favourites-filter")
-                .small()
-                .compact()
-                .icon(if self.favourites_only { PandoraIcon::StarFilled } else { PandoraIcon::Star })
-                .label(t::aurora::servers_favourites_only())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.favourites_only = !this.favourites_only;
-                    InterfaceConfig::get_mut(cx).instance_quick_play_favourites_only = this.favourites_only;
-                    cx.notify();
-                }));
-            if self.favourites_only {
-                btn = btn.primary();
-            }
-            btn
-        };
-        let servers_header = h_flex()
-            .gap(SPACE_2)
-            .items_center()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .gap(SPACE_2)
-                    .items_baseline()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::instance::servers()))
-                    .when_some(server_count, |row, count| {
-                        row.child(div().text_xs().text_color(muted).child(count.to_string()))
-                    }),
-            )
-            .child(fav_toggle)
-            .into_any_element();
-
-        h_flex()
+        v_flex()
             .size_full()
-            .items_stretch()
-            .gap(SPACE_3)
-            .child(list_card(worlds_header, &self.world_search, worlds, cx))
-            .child(list_card(servers_header, &self.server_search, servers, cx))
+            .child(quick_play::dashboard(&playtime, None, quick_play_card, cx))
+            .overflow_y_scrollbar()
             .into_any_element()
     }
+
+    fn library_card(&self, servers: bool, compact: bool, cx: &mut Context<Self>) -> Div {
+        let (id, title, search) = if servers {
+            ("server-rows", t::instance::servers(), &self.server_search)
+        } else {
+            ("world-rows", t::instance::worlds(), &self.world_search)
+        };
+        let query = Self::query(search, cx);
+        let rows = if servers {
+            self.server_rows(&query, usize::MAX, true, self.favourites_only, cx)
+        } else {
+            self.world_rows(&query, usize::MAX, true, cx)
+        };
+        let count = rows.as_ref().map(Vec::len);
+        let filtered = !query.is_empty() || (servers && self.favourites_only);
+        let body = if count == Some(0) && filtered {
+            self.no_matches(servers, query.is_empty(), cx).into_any_element()
+        } else {
+            quick_play::row_list(rows, servers, cx)
+        };
+
+        let header = h_flex()
+            .gap(SPACE_2)
+            .flex_wrap()
+            .when_else(
+                compact,
+                |row| row.child(self.list_tabs(cx)),
+                |row| row.child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+            )
+            .when_some(count, |row, count| {
+                row.child(div().text_xs().text_color(cx.theme().muted_foreground).child(count.to_string()))
+            })
+            .when(servers, |row| {
+                let favourites = Button::new("servers-favourites-filter")
+                    .small()
+                    .compact()
+                    .icon(if self.favourites_only {
+                        PandoraIcon::StarFilled
+                    } else {
+                        PandoraIcon::Star
+                    })
+                    .label(t::aurora::servers_favourites_only())
+                    .when(self.favourites_only, |button| button.primary())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.favourites_only = !this.favourites_only;
+                        InterfaceConfig::get_mut(cx).instance_quick_play_favourites_only = this.favourites_only;
+                        cx.notify();
+                    }));
+                row.child(div().flex_1()).child(favourites)
+            });
+
+        components::card(cx)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .max_h_full()
+            .gap(SPACE_2)
+            .child(header)
+            .child(Input::new(search).prefix(PandoraIcon::Search).cleanable(true).small())
+            .child(v_flex().flex_1().min_h_0().pr(SCROLLBAR_GUTTER).child(body).overflow_y_scrollbar().id(id))
+    }
+
+    fn no_matches(&self, servers: bool, query_empty: bool, cx: &mut Context<Self>) -> Div {
+        let (title, label) = if !servers {
+            (t::aurora::no_matching_worlds(), t::aurora::clear_search())
+        } else if query_empty {
+            (t::aurora::no_favourite_servers(), t::aurora::clear_filters())
+        } else {
+            (t::aurora::no_matching_servers(), t::aurora::clear_filters())
+        };
+        let reset = Button::new(if servers {
+            "clear-server-filters"
+        } else {
+            "clear-world-search"
+        })
+        .label(label)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let search = if servers {
+                &this.server_search
+            } else {
+                &this.world_search
+            };
+            search.update(cx, |state, cx| state.set_value("", window, cx));
+            if servers && this.favourites_only {
+                this.favourites_only = false;
+                InterfaceConfig::get_mut(cx).instance_quick_play_favourites_only = false;
+            }
+            cx.notify();
+        }));
+        components::filter_empty(title, reset, cx)
+    }
+
 }
 
 impl Render for InstanceQuickplaySubpage {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         let instance_id = self.instance.read(cx).id;
+        let split = self.layout == QuickplayLayout::Worlds
+            && window.viewport_size().width >= window.rem_size() * WORLD_LISTS_WINDOW.0;
 
-        self.worlds_state.set_observed();
-        if self.worlds_state.should_load() {
-            self.backend_handle
-                .send_with_serial(MessageToBackend::RequestLoadWorlds { id: instance_id }, &self.worlds_serial);
+        if split || !self.showing_servers {
+            self.worlds_state.set_observed();
+            if self.worlds_state.should_load() {
+                self.backend_handle
+                    .send_with_serial(MessageToBackend::RequestLoadWorlds { id: instance_id }, &self.worlds_serial);
+            }
         }
-
-        self.servers_state.set_observed();
-        if self.servers_state.should_load() {
-            self.backend_handle
-                .send_with_serial(MessageToBackend::RequestLoadServers { id: instance_id }, &self.servers_serial);
+        if split || self.showing_servers {
+            self.servers_state.set_observed();
+            if self.servers_state.should_load() {
+                self.backend_handle
+                    .send_with_serial(MessageToBackend::RequestLoadServers { id: instance_id }, &self.servers_serial);
+            }
         }
 
         match self.layout {
             QuickplayLayout::Overview => self.overview(cx),
-            QuickplayLayout::Worlds => self.worlds(cx),
+            QuickplayLayout::Worlds => h_flex()
+                .size_full()
+                .items_stretch()
+                .gap(SPACE_3)
+                .when(split || !self.showing_servers, |row| row.child(self.library_card(false, !split, cx)))
+                .when(split || self.showing_servers, |row| row.child(self.library_card(true, !split, cx)))
+                .into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_matches;
+
+    #[test]
+    fn server_search_respects_address_privacy() {
+        let matches = |query, hidden| server_matches("Winter Build", "Play.Example.org:25565", query, hidden);
+        assert!(matches("winter", true));
+        assert!(matches("example.org", false));
+        assert!(!matches("example.org", true));
+        assert!(!matches("25565", true));
+        assert!(matches("", true));
     }
 }

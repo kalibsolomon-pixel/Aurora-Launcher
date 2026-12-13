@@ -1,4 +1,4 @@
-//! A/B Benchmark: compare two configurations of one instance (Ephemera on or off, or two performance modes) on the
+//! A/B Benchmark: compare Ephemera, Java worker counts and performance modes on the
 //! same Quick Play target. The backend restores the instance's original mods and performance mode afterwards, and the
 //! result is drawn as paired bars with B's change against A.
 
@@ -68,7 +68,7 @@ struct BenchmarkModalState {
     _history_task: Task<()>,
 }
 
-fn ephemera_label(value: Option<bool>) -> &'static str {
+fn toggle_label(value: Option<bool>) -> &'static str {
     match value {
         None => t::aurora::benchmark_keep(),
         Some(true) => t::aurora::benchmark_on(),
@@ -126,11 +126,11 @@ impl BenchmarkModalState {
             backend_handle,
             config_a: BenchmarkVariant {
                 ephemera_enabled: Some(false),
-                performance_mode: None,
+                ..Default::default()
             },
             config_b: BenchmarkVariant {
                 ephemera_enabled: Some(true),
-                performance_mode: None,
+                ..Default::default()
             },
             run_seconds: 60,
             load_seconds: 60,
@@ -236,18 +236,21 @@ impl BenchmarkModalState {
             Side::A => "A",
             Side::B => "B",
         };
-        let mut ephemera = components::tab_strip(cx);
-        for value in [None, Some(true), Some(false)] {
-            let id = SharedString::from(format!("benchmark-{name}-ephemera-{value:?}"));
-            ephemera = ephemera.child(
-                components::tab(id, ephemera_label(value), variant.ephemera_enabled == value, cx).on_click(
+        let toggle = |key: &str, selected: Option<bool>, set: fn(&mut BenchmarkVariant, Option<bool>)| {
+            let mut strip = components::tab_strip(cx);
+            for value in [None, Some(true), Some(false)] {
+                let id = SharedString::from(format!("benchmark-{name}-{key}-{value:?}"));
+                strip = strip.child(components::tab(id, toggle_label(value), selected == value, cx).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.variant_mut(side).ephemera_enabled = value;
+                        set(this.variant_mut(side), value);
                         cx.notify();
                     }),
-                ),
-            );
-        }
+                ));
+            }
+            strip
+        };
+        let ephemera = toggle("ephemera", variant.ephemera_enabled, |v, value| v.ephemera_enabled = value);
+        let workers = toggle("workers", variant.reduce_java_workers, |v, value| v.reduce_java_workers = value);
         let mut mode = components::tab_strip(cx);
         let modes = [
             None,
@@ -265,7 +268,7 @@ impl BenchmarkModalState {
             ));
         }
         let muted = cx.theme().muted_foreground;
-        // Each configuration is one row; the two pickers wrap onto separate lines rather than overlap when narrow.
+        // Wrap controls on narrow windows.
         v_flex()
             .gap(SPACE_2)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::benchmark_config(name)))
@@ -285,6 +288,12 @@ impl BenchmarkModalState {
                             .gap(SPACE_1)
                             .child(div().text_xs().text_color(muted).child(t::aurora::benchmark_mode()))
                             .child(mode),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(SPACE_1)
+                            .child(div().text_xs().text_color(muted).child(t::aurora::reduce_java_workers()))
+                            .child(workers),
                     ),
             )
     }
@@ -409,6 +418,21 @@ impl BenchmarkModalState {
     fn render(&mut self, modal: Dialog, _window: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let muted = cx.theme().muted_foreground;
         let stopped = self.stopped(cx);
+        let worker_issue = self.instance.as_ref().and_then(|instance| {
+            let configuration = &instance.read(cx).configuration;
+            let choices = aurora::benchmark::worker_choices(
+                [self.config_a.reduce_java_workers, self.config_b.reduce_java_workers],
+                configuration.reduce_java_workers,
+            );
+            if !choices.contains(&Some(true)) {
+                return None;
+            }
+            let manual = configuration
+                .jvm_flags
+                .as_ref()
+                .is_some_and(|flags| flags.enabled && aurora::performance::custom_worker_options(&flags.flags));
+            cx.global::<crate::entity::JavaLaunchDefaults>().worker_count(manual).err()
+        });
         if let Some(entry) = &self.instance {
             let entry = entry.read(cx);
             entry.worlds_state.set_observed();
@@ -418,6 +442,7 @@ impl BenchmarkModalState {
         }
 
         let presets = h_flex()
+            .flex_wrap()
             .gap(SPACE_2)
             .child(
                 Button::new("benchmark-preset-ephemera")
@@ -427,11 +452,11 @@ impl BenchmarkModalState {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.config_a = BenchmarkVariant {
                             ephemera_enabled: Some(false),
-                            performance_mode: None,
+                            ..Default::default()
                         };
                         this.config_b = BenchmarkVariant {
                             ephemera_enabled: Some(true),
-                            performance_mode: None,
+                            ..Default::default()
                         };
                         cx.notify();
                     })),
@@ -443,12 +468,29 @@ impl BenchmarkModalState {
                     .label(t::aurora::benchmark_preset_gc())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.config_a = BenchmarkVariant {
-                            ephemera_enabled: None,
                             performance_mode: Some(PerformanceMode::Balanced),
+                            ..Default::default()
                         };
                         this.config_b = BenchmarkVariant {
-                            ephemera_enabled: None,
                             performance_mode: Some(PerformanceMode::Performance),
+                            ..Default::default()
+                        };
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("benchmark-preset-workers")
+                    .small()
+                    .compact()
+                    .label(t::aurora::benchmark_preset_workers())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_a = BenchmarkVariant {
+                            reduce_java_workers: Some(false),
+                            ..Default::default()
+                        };
+                        this.config_b = BenchmarkVariant {
+                            reduce_java_workers: Some(true),
+                            ..Default::default()
                         };
                         cx.notify();
                     })),
@@ -463,6 +505,7 @@ impl BenchmarkModalState {
             .child(presets)
             .child(self.variant_picker(Side::A, cx))
             .child(self.variant_picker(Side::B, cx))
+            .when_some(worker_issue, |body, reason| body.child(div().text_sm().text_color(muted).child(reason)))
             .child(div().text_xs().text_color(muted).child(t::aurora::benchmark_target()))
             .child(self.target_picker(cx))
             .child(
@@ -570,7 +613,7 @@ impl BenchmarkModalState {
                         Button::new("run_benchmark")
                             .primary()
                             .label(t::aurora::benchmark_run())
-                            .disabled(self.running || !stopped)
+                            .disabled(self.running || !stopped || worker_issue.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     ),
             )

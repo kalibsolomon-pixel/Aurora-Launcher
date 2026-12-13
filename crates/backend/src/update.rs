@@ -124,8 +124,17 @@ fn determine_macos_app_path(current_exe: &Path) -> Option<&Path> {
     Some(parent3)
 }
 
-pub async fn install_update(http_client: reqwest::Client, dirs: Arc<LauncherDirectories>, send: FrontendHandle, update: UpdatePrompt, modal_action: ModalAction) {
-    if let Err(error) = install_update_inner(http_client, dirs, send.clone(), update, modal_action.clone()).await {
+pub async fn install_update(
+    http_client: crate::HttpClientProvider,
+    dirs: Arc<LauncherDirectories>,
+    send: FrontendHandle,
+    update: UpdatePrompt,
+    modal_action: ModalAction,
+    gameplay: Arc<aurora::gameplay::Gameplay>,
+) {
+    if let Err(error) =
+        install_update_inner(http_client, dirs, send.clone(), update, modal_action.clone(), gameplay).await
+    {
         modal_action.set_finished_with_error(error);
     }
 
@@ -133,15 +142,45 @@ pub async fn install_update(http_client: reqwest::Client, dirs: Arc<LauncherDire
     send.send(MessageToFrontend::Refresh);
 }
 
-async fn install_update_inner(http_client: reqwest::Client, dirs: Arc<LauncherDirectories>, send: FrontendHandle, update: UpdatePrompt, modal_action: ModalAction) -> Result<(), Arc<str>> {
+async fn install_update_inner(
+    http_client: impl aurora::gameplay::DownloadClient,
+    dirs: Arc<LauncherDirectories>,
+    send: FrontendHandle,
+    update: UpdatePrompt,
+    modal_action: ModalAction,
+    gameplay: Arc<aurora::gameplay::Gameplay>,
+) -> Result<(), Arc<str>> {
+    let download = download_update(&http_client, &update, &modal_action, &gameplay);
+    let Some(bytes) = modal_action.cancellable_download(download).await else {
+        return Ok(());
+    };
+    let bytes = bytes?;
+    // Once replacement starts it must run to completion.
+    if modal_action.has_requested_cancel() {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || {
+        validate_and_install_update(bytes, update, &dirs)
+    }).await.map_err(|err| format!("Launcher update worker failed: {err}"))??;
+    send.send_success("Aurora Launcher update successful. Restart to apply changes");
+    Ok(())
+}
+
+async fn download_update(
+    clients: &dyn aurora::gameplay::DownloadClient,
+    update: &UpdatePrompt,
+    modal_action: &ModalAction,
+    gameplay: &aurora::gameplay::Gameplay,
+) -> Result<Vec<u8>, Arc<str>> {
     let title = format!("Downloading Aurora Launcher {}", update.new_version);
-    let tracker = modal_action.push_tracker(title.into());
+    let tracker = modal_action.push_download_tracker(title.into());
 
     let mut expected_hash = [0u8; 20];
     let Ok(_) = hex::decode_to_slice(&*update.exe.sha1, &mut expected_hash) else {
         return Err("Unable to decode sha1 hash".into());
     };
 
+    let (transfer, http_client) = gameplay.begin_request(clients).await;
     let Ok(response) = http_client.get(&*update.exe.download).send().await else {
         return Err("Error making download request".into());
     };
@@ -163,21 +202,26 @@ async fn install_update_inner(http_client: reqwest::Client, dirs: Arc<LauncherDi
             return Err("Error while downloading update".into());
         };
 
+        if item.len() > update.exe.size.saturating_sub(bytes.len()) {
+            return Err("Launcher update is larger than expected".into());
+        }
+        gameplay.pace(item.len()).await;
         hasher.update(&*item);
         bytes.extend_from_slice(&*item);
         tracker.add_count(item.len());
     }
 
+    drop(transfer);
+    if bytes.len() != update.exe.size {
+        return Err("Size of downloaded file does not match".into());
+    }
     let actual_hash: [u8; 20] = hasher.finalize().into();
     if actual_hash != expected_hash {
         return Err("Hash of downloaded file does not match".into());
     }
 
-    tokio::task::spawn_blocking(move || {
-        validate_and_install_update(bytes, update, &dirs)
-    }).await.map_err(|err| format!("Launcher update worker failed: {err}"))??;
-    send.send_success("Aurora Launcher update successful. Restart to apply changes");
-    Ok(())
+    tracker.set_finished(bridge::modal_action::ProgressTrackerFinishType::Normal);
+    Ok(bytes)
 }
 
 fn validate_and_install_update(
@@ -546,4 +590,77 @@ fn find_child_with_extension(folder: &Path, extension: &OsStr) -> std::io::Resul
     }
 
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aurora::gameplay::{Gameplay, Limits};
+    use schema::pandora_update::UpdateManifestExe;
+    use std::{num::NonZeroU32, time::Duration};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn fixture(url: String, size: usize) -> UpdatePrompt {
+        UpdatePrompt {
+            old_version: "old".into(),
+            new_version: "new".into(),
+            install_type: UpdateInstallType::Executable,
+            exe: UpdateManifestExe {
+                download: url.into(),
+                size,
+                sha1: hex::encode(Sha1::digest(b"data")).into(),
+                sig: "".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_update_never_starts_a_request() {
+        let gameplay = Arc::new(Gameplay::default());
+        gameplay.set_limits(Limits {
+            download_kbps: NonZeroU32::new(250),
+            ..Default::default()
+        });
+        let _other_download = gameplay.begin_download().await;
+        let action = ModalAction::default();
+        let notify = action.get_notify();
+        let (_, _, _, send) = bridge::handle::create_pair();
+        let directories = Arc::new(LauncherDirectories::new(PathBuf::new()));
+        let task = tokio::spawn(install_update_inner(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            directories,
+            send,
+            fixture("http://127.0.0.1:0/unused".into(), 4),
+            action.clone(),
+            gameplay.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), notify.notified()).await.unwrap();
+        action.request_cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn update_download_checks_size_before_accepting_matching_hash() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/data", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 512];
+                socket.read(&mut request).await.unwrap();
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for size in [3, 4, 5] {
+            let update = fixture(url.clone(), size);
+            let action = ModalAction::default();
+            let result = download_update(&client, &update, &action, &Gameplay::default()).await;
+            assert_eq!(result.is_ok(), size == 4);
+        }
+        server.await.unwrap();
+    }
 }

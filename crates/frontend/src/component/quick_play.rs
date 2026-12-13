@@ -13,7 +13,6 @@ use gpui_component::{
     ActiveTheme as _, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
-    scroll::ScrollableElement,
     spinner::Spinner,
     v_flex,
 };
@@ -38,28 +37,41 @@ pub struct LaunchTarget {
     pub name: SharedString,
 }
 
+/// Home and Overview share the same break point. Let the page scroll instead of compressing
+/// the chart or giving a short list of recent games its own nested scroll area.
+pub fn dashboard(playtime: &InstancePlaytime, scope: Option<SharedString>, quick_play: Div, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .flex_none()
+        .flex_wrap()
+        .items_stretch()
+        .gap(SPACE_3)
+        .child(playtime_card(playtime, scope, cx).flex_grow(1.0).flex_basis(PLAYTIME_WIDTH).min_w_0())
+        .child(quick_play.flex_grow(1.6).flex_basis(QUICK_PLAY_WIDTH).min_w_0())
+}
+
 /// The Playtime card: total, sessions and last played (or the running session), and a range-switchable chart
 /// (7 days, 30 days, or all-time / past 12 months). `scope` names what the numbers cover, such as "All instances".
 pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let range = InterfaceConfig::get(cx).playtime_range;
-    let last_played: SharedString = match playtime.last_played_unix_ms {
-        Some(unix_ms) => format_last_played(unix_ms),
-        None => t::aurora::never_played().into(),
-    };
     let sessions: SharedString = match playtime.session_count {
         1 => t::aurora::one_session().into(),
         count => t::aurora::sessions(&count.to_string()).into(),
     };
     let summary: SharedString = if playtime.current_session_secs > 0 {
         format!("{} \u{b7} {}", t::aurora::playing_now(), format_playtime(playtime.current_session_secs)).into()
-    } else {
+    } else if let Some(last_played) = playtime.last_played_unix_ms {
         format!(
             "{sessions} \u{b7} {} {}",
             t::aurora::last_played().to_lowercase(),
-            last_played.to_lowercase()
+            format_last_played(last_played).to_lowercase()
         )
         .into()
+    } else if playtime.session_count == 0 && playtime.total_secs == 0 {
+        t::aurora::not_played_yet().into()
+    } else {
+        sessions
     };
 
     let range_tabs = components::tab_strip(cx)
@@ -151,18 +163,14 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
         )
         .child(div().text_sm().text_color(muted).truncate().child(summary))
         .child(
-            // The range switch sits on the row it controls: the chart and its total, not the all-time figure above.
-            // In a narrow card the label gives way (truncating) so the tabs keep a small buffer from the card edge
-            // instead of being pushed past it.
             h_flex()
                 .pt(SPACE_2)
-                .gap(SPACE_3)
-                .items_center()
+                .gap(SPACE_2)
+                .flex_wrap()
+                .justify_between()
                 .text_sm()
                 .child(
                     h_flex()
-                        .flex_1()
-                        .min_w_0()
                         .gap(SPACE_2)
                         .items_center()
                         .child(div().min_w_0().truncate().text_color(muted).child(range_label))
@@ -185,8 +193,8 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
                     .justify_center()
                     .text_sm()
                     .text_color(muted)
-                    .child(if range == PlaytimeRange::AllTime {
-                        SharedString::from(t::aurora::never_played())
+                    .child(if playtime.total_secs == 0 {
+                        SharedString::from(t::aurora::playtime_empty())
                     } else {
                         t::aurora::no_play_in(&range_label.to_lowercase()).into()
                     }),
@@ -228,7 +236,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
     // An empty chart has no scale to show, so its guide lines go too.
     let has_play = days.iter().any(|secs| *secs > 0);
     let guide =
-        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
+        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(foreground.opacity(0.08));
     let bars = days.iter().enumerate().map(|(index, secs)| {
         let secs = *secs;
         let is_today = index == last;
@@ -243,7 +251,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .justify_end()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
         if secs == 0 {
-            return column.child(div().w_full().h(px(2.0)).bg(hsla(0.0, 0.0, 1.0, 0.08)));
+            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
         }
         // Earlier days are the theme color a step darker; today is the color itself, lifted at the top.
         let (top, bottom) = if is_today {
@@ -334,7 +342,7 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
     // An empty chart has no scale to show, so its guide lines go too.
     let has_play = days.iter().any(|secs| *secs > 0);
     let guide =
-        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
+        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(foreground.opacity(0.08));
     let bars = days.iter().enumerate().map(|(index, secs)| {
         let secs = *secs;
         let is_today = index == last;
@@ -349,7 +357,7 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
             .justify_end()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
         if secs == 0 {
-            return column.child(div().w_full().h(px(2.0)).bg(hsla(0.0, 0.0, 1.0, 0.08)));
+            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
         }
         let (top, bottom) = if is_today {
             (lifted(color), color)
@@ -435,7 +443,7 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
     // An empty chart has no scale to show, so its guide lines go too.
     let has_play = months.iter().any(|secs| *secs > 0);
     let guide =
-        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(hsla(0.0, 0.0, 1.0, 0.05));
+        |top: DefiniteLength| div().absolute().left_0().right_0().top(top).h(px(1.0)).bg(foreground.opacity(0.08));
     let bars = months.iter().enumerate().map(|(index, secs)| {
         let secs = *secs;
         let is_current = index == last;
@@ -451,7 +459,7 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
             .justify_end()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
         if secs == 0 {
-            return column.child(div().w_full().h(px(2.0)).bg(hsla(0.0, 0.0, 1.0, 0.08)));
+            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
         }
         let (top, bottom) = if is_current {
             (lifted(color), color)
@@ -572,21 +580,46 @@ pub fn list_tabs(
         )
 }
 
-/// A spinner while a list loads, a note when it is empty, otherwise the rows in a scroll area.
-pub fn row_list(rows: Option<Vec<AnyElement>>, id: &'static str, cx: &App) -> AnyElement {
+/// An unfiltered library needs different guidance from a search with no matches.
+fn empty_library(servers: bool, cx: &App) -> Div {
+    use crate::aurora_ui::block_art::{Block, block_art};
+
+    let (art, title, hint) = if servers {
+        (
+            gpui_component::Icon::new(PandoraIcon::Server).size(ICON_ROW).into_any_element(),
+            t::aurora::no_servers(),
+            t::aurora::no_servers_hint(),
+        )
+    } else {
+        (
+            block_art(Block::Grass, cx).into_any_element(),
+            t::aurora::no_worlds(),
+            t::aurora::no_worlds_hint(),
+        )
+    };
+    v_flex()
+        .flex_grow(1.0)
+        .items_center()
+        .justify_center()
+        .text_center()
+        .py(SPACE_6)
+        .gap(SPACE_2)
+        .child(components::icon_frame(art, ICON_LIST, cx))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(hint))
+}
+
+/// The caller owns scrolling so short previews can flow with the surrounding page.
+pub fn row_list(rows: Option<Vec<AnyElement>>, servers: bool, cx: &App) -> AnyElement {
     match rows {
         None => h_flex()
+            .flex_grow(1.0)
             .justify_center()
             .p(SPACE_4)
             .child(Spinner::new().color(cx.theme().muted_foreground))
             .into_any_element(),
-        Some(rows) if rows.is_empty() => div()
-            .p(SPACE_3)
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(t::common::no_results())
-            .into_any_element(),
-        Some(rows) => v_flex().id(id).gap(SPACE_2).children(rows).overflow_y_scrollbar().into_any_element(),
+        Some(rows) if rows.is_empty() => empty_library(servers, cx).into_any_element(),
+        Some(rows) => v_flex().gap(SPACE_2).children(rows).into_any_element(),
     }
 }
 
@@ -656,6 +689,7 @@ pub fn world_row(
             .into_any_element()
     };
     quick_row(
+        ("world-title", key),
         icon,
         world.title.to_string().into(),
         detail,
@@ -707,6 +741,7 @@ pub fn server_row(
                 .into_any_element(),
         );
     }
+    let deferred = cx.global::<crate::entity::GameplayActivity>().defer_network;
     if let Some(ping) = server.ping.as_ref() {
         let millis = ping.as_millis();
         let color = if millis < 80 {
@@ -716,20 +751,29 @@ pub fn server_row(
         } else {
             theme.danger
         };
-        facts.push(div().flex_none().text_color(color).child(format!("{millis} ms")).into_any_element());
-    }
-    if server.status.is_none() {
-        facts.push(if server.pinging {
+        let label = format!("{millis} ms");
+        facts.push(if deferred {
+            div().flex_none().text_color(color).child(label).into_any_element()
+        } else {
+            super::server_connection::button(key, target.id, server, &data.backend_handle, label, color)
+        });
+    } else {
+        facts.push(if deferred {
+            div().flex_none().child(t::aurora::server_ping_paused()).into_any_element()
+        } else if server.pinging {
             div().flex_none().child(t::instance::quickplay::pinging()).into_any_element()
         } else {
-            div()
-                .flex_none()
-                .text_color(theme.danger)
-                .child(t::instance::quickplay::unable_to_get_status())
-                .into_any_element()
+            super::server_connection::button(
+                key, target.id, server, &data.backend_handle, t::aurora::retry_ping().to_string(), theme.warning,
+            )
         });
     }
-    let mut detail = h_flex().min_w_0().gap(SPACE_1).text_sm().text_color(theme.muted_foreground);
+    let mut detail = h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .gap(SPACE_1)
+        .text_sm()
+        .text_color(theme.muted_foreground);
     for (position, fact) in facts.into_iter().enumerate() {
         if position > 0 {
             detail = detail.child(div().flex_none().child("\u{b7}"));
@@ -811,12 +855,19 @@ pub fn server_row(
     } else {
         server.name.to_string().into()
     };
-    quick_row(icon, title, detail.into_any_element(), actions, cx).into_any_element()
+    quick_row(("server-title", key), icon, title, detail.into_any_element(), actions, cx).into_any_element()
 }
 
 /// One Quick play row: a raised tile, darker than its card like the mockup's rows, with the icon, the name over a
 /// detail line, then the row's actions.
-fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<AnyElement>, cx: &App) -> Div {
+fn quick_row(
+    title_id: impl Into<ElementId>,
+    icon: Img,
+    title: SharedString,
+    detail: AnyElement,
+    actions: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
     div()
         .relative()
         .flex()
@@ -831,14 +882,22 @@ fn quick_row(icon: Img, title: SharedString, detail: AnyElement, actions: Vec<An
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+                .child(
+                    div()
+                        .id(title_id)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                        }),
+                )
                 .child(detail),
         )
         .children(actions)
         .child(bevel::overlay_glazed(bevel::Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, cx.theme().sidebar))
 }
 
-/// The theme-color Play or Join button of a Quick play row.
 /// A row's Play or Join: neutral, so the page's one solid accent stays the main Play button.
 fn quick_action(id: impl Into<ElementId>, label: &'static str, cx: &App) -> Stateful<Div> {
     action_button(id, ActionKind::Neutral, CONTROL_SM, cx)

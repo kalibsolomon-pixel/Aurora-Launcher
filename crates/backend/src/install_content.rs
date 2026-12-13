@@ -95,8 +95,62 @@ struct InstalledContentIds {
     summary_ids: FxHashSet<Arc<str>>,
 }
 
+async fn finish_install(
+    gameplay: &aurora::gameplay::Gameplay,
+    action: &ModalAction,
+    commit: impl FnOnce() + Send + 'static,
+) {
+    let Some(worker) = action.cancellable_download(gameplay.reserve_file_worker()).await else {
+        return;
+    };
+    // Once files start changing, await the entire commit even if the dialog closes.
+    let pending = action.clone();
+    let result = worker
+        .run(move |_| {
+            if !pending.has_requested_cancel() {
+                commit();
+            }
+        })
+        .await;
+    if let Err(error) = result {
+        log::error!("Content installation worker stopped: {error}");
+        action.set_finished_with_error("Content installation was interrupted. Check the instance files.".into());
+    }
+}
+
 impl BackendState {
     pub async fn install_content(self: &Arc<Self>, content: ContentInstall, modal_action: ModalAction) {
+        self.install_content_with_icon(content, modal_action, None).await;
+    }
+
+    pub(crate) async fn install_content_with_icon(
+        self: &Arc<Self>,
+        content: ContentInstall,
+        modal_action: ModalAction,
+        icon: Option<bridge::message::EmbeddedOrRaw>,
+    ) {
+        // Dropping preparation releases queued transfers. A worker may still finish verifying a
+        // cache object. No changes are committed to the instance until the whole set is ready.
+        let prepare = self.prepare_content_install(&content, &modal_action);
+        let Some(Some(files)) = modal_action.cancellable_download(prepare).await else {
+            return;
+        };
+        if matches!(content.target, InstallTarget::Library) {
+            return;
+        }
+        let backend = self.clone();
+        let action = modal_action.clone();
+        finish_install(&self.gameplay, &modal_action, move || {
+            backend.commit_content_install(content, action, files, icon);
+        })
+        .await;
+    }
+
+    async fn prepare_content_install(
+        self: &Arc<Self>,
+        content: &ContentInstall,
+        modal_action: &ModalAction,
+    ) -> Option<Vec<InstallFromContentLibrary>> {
         let needs_installed_content_ids = content.files.iter().any(|content_file| {
             match content_file.download {
                 ContentDownload::Modrinth { install_dependencies, .. } | ContentDownload::Curseforge { install_dependencies, .. } => {
@@ -145,16 +199,22 @@ impl BackendState {
         let mut tasks = Vec::new();
 
         for content_file in content.files.iter() {
-            tasks.push(self.install_into_content_library(&content, &modal_action, content_file, installed_content_ids.as_ref(), false));
+            tasks.push(self.install_into_content_library(
+                content,
+                modal_action,
+                content_file,
+                installed_content_ids.as_ref(),
+                false,
+            ));
         }
 
-        let result: Result<Vec<InstallFromContentLibrary>, ContentInstallError> = futures::future::try_join_all(tasks).await;
+        let result = futures::future::try_join_all(tasks).await;
 
         let mut files = match result {
             Ok(files) => files,
             Err(error) => {
                 modal_action.set_finished_with_error(Arc::from(format!("{}", error).as_str()));
-                return;
+                return None;
             }
         };
 
@@ -167,7 +227,13 @@ impl BackendState {
             let mut new_tasks = Vec::new();
 
             for dependency in &dependencies {
-                new_tasks.push(self.install_into_content_library(&content, &modal_action, dependency, installed_content_ids.as_ref(), true));
+                new_tasks.push(self.install_into_content_library(
+                    content,
+                    modal_action,
+                    dependency,
+                    installed_content_ids.as_ref(),
+                    true,
+                ));
             }
 
             let new_results = futures::future::join_all(new_tasks).await;
@@ -183,10 +249,7 @@ impl BackendState {
             }
         }
 
-        let state = self.clone();
-        if let Err(err) = tokio::task::spawn_blocking(move || state.commit_content_install(content, modal_action, files)).await {
-            log::error!("Content installation worker did not complete: {err}");
-        }
+        Some(files)
     }
 
     fn commit_content_install(
@@ -194,6 +257,7 @@ impl BackendState {
         content: ContentInstall,
         modal_action: ModalAction,
         files: Vec<InstallFromContentLibrary>,
+        icon: Option<bridge::message::EmbeddedOrRaw>,
     ) {
         let Ok(_maintenance) = self.maintenance.try_acquire() else {
             modal_action.set_finished_with_error("Another maintenance operation is active.".into());
@@ -212,12 +276,20 @@ impl BackendState {
             }
             let name = name.as_deref().unwrap_or("New Instance");
 
-            // todo: use icon of mod/modpack/etc. for icon of instance
-            dot_minecraft_dir = self.create_instance_sanitized(&name, &minecraft_version, loader, None)
-                .map(|v| v.join(".minecraft").into());
+            let tracker = modal_action.push_tracker("Creating instance".into());
+            tracker.set_total(1);
+            let Some(path) = self.create_instance_sanitized(name, &minecraft_version, loader, icon) else {
+                modal_action.set_finished_with_error("The instance could not be created.".into());
+                return;
+            };
+            if self.load_instance_from_path(&path, true, false).is_none() {
+                modal_action.set_finished_with_error("The new instance could not be loaded.".into());
+                return;
+            }
+            dot_minecraft_dir = Some(path.join(".minecraft").into());
+            tracker.set_count(1);
+            tracker.set_finished(ProgressTrackerFinishType::Normal);
         }
-
-        let mut instance_lock_guard = None;
 
         if let bridge::install::InstallTarget::Instance(instance_id) = content.target {
             let mut instance_state = self.instance_state.write();
@@ -232,12 +304,8 @@ impl BackendState {
 
                 dot_minecraft_dir = Some(instance.dot_minecraft_path.clone());
             }
-            instance_lock_guard = Some(instance_state);
-        } else if dot_minecraft_dir.is_some() {
-            instance_lock_guard = Some(self.instance_state.write());
         }
 
-        drop(instance_lock_guard);
         let mut post_install_mods: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> = None;
 
         if let Some(dot_minecraft_dir) = dot_minecraft_dir {
@@ -789,10 +857,6 @@ impl BackendState {
 
                 tracker.set_total(3);
 
-                let data = tokio::fs::read(copy_path).await?;
-
-                tracker.set_count(1);
-
                 let extension = match &content_file.path {
                     ContentInstallPath::Raw(path) => path.extension(),
                     ContentInstallPath::Safe(safe_path) => safe_path.extension().map(OsStr::new),
@@ -804,24 +868,17 @@ impl BackendState {
                 let mod_metadata_manager = self.mod_metadata_manager.clone();
                 let progress = tracker.clone();
                 let extension = extension.map(OsString::from);
-                let (path, mod_summary) = tokio::task::spawn_blocking(move || {
-                    if expected_sha256.is_some_and(|expected| <[u8; 32]>::from(sha2::Sha256::digest(&data)) != expected) {
-                        return Err(ContentInstallError::WrongHash);
-                    }
-                    let hash: [u8; 20] = Sha1::digest(&data).into();
-                    let hash_as_str = hex::encode(hash);
-                    let mut path = content_library.join(&hash_as_str[..2]).join(hash_as_str);
-                    if let Some(extension) = &extension {
-                        path.set_extension(extension);
-                    }
-                    progress.set_count(2);
-
-                    if !crate::verify_cache::check_verified_sha1(&path, hash, Some(data.len() as u64)) {
-                        crate::fs::write_atomic(&path, &data)?;
-                        crate::verify_cache::record_verified_sha1(&path, hash);
-                    }
-
-                    Ok::<_, ContentInstallError>((Arc::<Path>::from(path), mod_metadata_manager.get_bytes_with_hash(&data, hash, extension.as_deref())))
+                let source = copy_path.clone();
+                // Queue only the path. A large batch must not buffer all files while waiting for the worker.
+                let (path, mod_summary) = self.gameplay.run_file_work(move |_| {
+                    cache_local_content(
+                        &source,
+                        expected_sha256,
+                        extension.as_deref(),
+                        &content_library,
+                        &mod_metadata_manager,
+                        &progress,
+                    )
                 }).await.map_err(std::io::Error::other)??;
 
                 tracker.set_count(3);
@@ -1107,25 +1164,22 @@ impl BackendState {
         }
 
         let title = format!("Downloading {}", file_name.as_deref().map(|s| s.to_string_lossy()).unwrap_or(std::borrow::Cow::Borrowed("???")));
-        let tracker = modal_action.push_tracker(title.into());
+        let tracker = modal_action.push_download_tracker(title.into());
 
         tracker.set_total(size);
 
-        let valid_hash_on_disk = {
+        let cached_summary = {
             let path = path.clone();
-            tokio::task::spawn_blocking(move || {
+            let metadata = self.mod_metadata_manager.clone();
+            self.gameplay.run_file_work(move |_| {
                 crate::verify_cache::check_verified_sha1(&path, sha1, Some(size as u64))
-            }).await.unwrap()
+                    .then(|| metadata.get_path_with_hash(&path, sha1))
+            }).await.map_err(std::io::Error::other)?
         };
 
-        if valid_hash_on_disk {
+        if let Some(summary) = cached_summary {
             tracker.set_count(size);
             tracker.set_finished(ProgressTrackerFinishType::Normal);
-            let mod_metadata_manager = self.mod_metadata_manager.clone();
-            let path_for_meta = path.clone();
-            let summary = tokio::task::spawn_blocking(move || {
-                mod_metadata_manager.get_path_with_hash(&path_for_meta, sha1)
-            }).await.map_err(std::io::Error::other)?;
             return Ok((path, summary));
         }
 
@@ -1137,60 +1191,52 @@ impl BackendState {
             .unwrap_or(false);
         let download_meta_header = serde_json::to_string(&download_meta).unwrap_or_default();
 
-        // Acquire download concurrency permit only for the network transfer itself.
-        let permit = self.content_install_semaphore.acquire().await.unwrap();
-
         let mut attempt = 0u32;
-        let mut last_err: Option<ContentInstallError> = None;
-        let mut response_opt = None;
-        while attempt < 3 {
+        let (response, permit, transfer) = loop {
             attempt += 1;
-            let mut builder = self.http_client_provider.redirecting().get(&*url)
+            let permit = self.content_install_semaphore.acquire().await.unwrap();
+            let (transfer, client) = self.gameplay.begin_request(&self.http_client_provider).await;
+            let mut builder = client.get(&*url)
                 .header("modrinth-download-meta", &download_meta_header);
             if parsed_host_is_forgecdn && let Some(api_key) = CURSEFORGE_API_KEY {
                 builder = builder.header("x-api-key", api_key);
             }
-            match builder.send().await {
+            let error = match builder.send().await {
                 Ok(resp) => {
                     let status = resp.status();
                     if status == StatusCode::OK {
-                        response_opt = Some(resp);
-                        break;
+                        break (resp, permit, transfer);
                     }
-                    let retryable = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
-                    last_err = Some(ContentInstallError::NotOK(status));
-                    if !retryable || attempt == 3 {
-                        break;
+                    if status != StatusCode::TOO_MANY_REQUESTS && !status.is_server_error() {
+                        return Err(ContentInstallError::NotOK(status));
                     }
+                    ContentInstallError::NotOK(status)
                 },
-                Err(err) => {
-                    last_err = Some(ContentInstallError::Reqwest(err));
-                    if attempt == 3 {
-                        break;
-                    }
-                },
+                Err(err) => ContentInstallError::Reqwest(err),
+            };
+            if attempt == 3 {
+                return Err(error);
             }
+            // One rate-limited host must not monopolize the shared in-game slot during backoff.
+            drop(transfer);
+            drop(permit);
             tokio::time::sleep(std::time::Duration::from_millis(150 * u64::from(attempt))).await;
-        }
-
-        let response = match response_opt {
-            Some(resp) => resp,
-            None => return Err(last_err.unwrap()),
         };
 
         let mut temp_path = path.to_path_buf();
         temp_path.add_extension(format!("{}.part", rand::RngCore::next_u32(&mut rand::thread_rng())));
 
         let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
-        let writer_temp_path = temp_path.clone();
-        let writer_final_path = path.clone();
-        let writer_task = tokio::task::spawn_blocking(move || -> Result<(), ContentInstallError> {
-            let file = std::fs::File::create(&writer_temp_path)?;
+        let writer_task = tokio::task::spawn_blocking(move || -> Result<_, ContentInstallError> {
+            let (staged, file) = aurora::download::StagedDownload::create(temp_path)?;
             let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
             let mut hasher = Sha1::new();
             let mut total_bytes = 0usize;
 
             while let Some(chunk) = chunk_rx.blocking_recv() {
+                if chunk.len() > size - total_bytes {
+                    return Err(ContentInstallError::WrongFilesize);
+                }
                 total_bytes += chunk.len();
                 hasher.update(&chunk);
                 writer.write_all(&chunk)?;
@@ -1199,23 +1245,14 @@ impl BackendState {
             drop(writer);
 
             let actual_hash = hasher.finalize();
-            let wrong_hash = *actual_hash != sha1;
-            let wrong_size = total_bytes != size;
-            if wrong_hash || wrong_size {
-                let _ = std::fs::remove_file(&writer_temp_path);
-                if wrong_hash {
-                    log::warn!("Expected hash {}, got {}", hex::encode(sha1), hex::encode(actual_hash));
-                    return Err(ContentInstallError::WrongHash);
-                }
+            if total_bytes != size {
                 return Err(ContentInstallError::WrongFilesize);
             }
-
-            if let Err(err) = std::fs::rename(&writer_temp_path, &writer_final_path) {
-                let _ = std::fs::remove_file(&writer_temp_path);
-                return Err(ContentInstallError::IoError(err));
+            if *actual_hash != sha1 {
+                log::warn!("Expected hash {}, got {}", hex::encode(sha1), hex::encode(actual_hash));
+                return Err(ContentInstallError::WrongHash);
             }
-            crate::verify_cache::record_verified_sha1(&writer_final_path, sha1);
-            Ok(())
+            Ok(staged)
         });
 
         use futures::StreamExt;
@@ -1225,6 +1262,7 @@ impl BackendState {
             match item {
                 Ok(chunk) => {
                     let len = chunk.len();
+                    self.gameplay.pace(len).await;
                     if chunk_tx.send(chunk).await.is_err() {
                         break;
                     }
@@ -1237,24 +1275,53 @@ impl BackendState {
             }
         }
         drop(chunk_tx);
+        drop(transfer);
         drop(permit);
 
         if let Some(err) = stream_err {
             let _ = writer_task.await;
-            let _ = std::fs::remove_file(&temp_path);
             return Err(ContentInstallError::Reqwest(err));
         }
 
-        writer_task.await.map_err(std::io::Error::other)??;
+        let staged = writer_task.await.map_err(std::io::Error::other)??;
+        staged.publish(&path)?;
+        crate::verify_cache::record_verified_sha1(&path, sha1);
         tracker.set_finished(ProgressTrackerFinishType::Normal);
 
         let mod_metadata_manager = self.mod_metadata_manager.clone();
         let path_for_meta = path.clone();
-        let summary = tokio::task::spawn_blocking(move || {
+        let summary = self.gameplay.run_file_work(move |_| {
             mod_metadata_manager.get_path_with_hash(&path_for_meta, sha1)
         }).await.map_err(std::io::Error::other)?;
         Ok((path, summary))
     }
+}
+
+fn cache_local_content(
+    source: &Path,
+    expected_sha256: Option<[u8; 32]>,
+    extension: Option<&OsStr>,
+    library: &Path,
+    metadata: &Arc<crate::mod_metadata::ModMetadataManager>,
+    progress: &bridge::modal_action::ProgressTracker,
+) -> Result<(Arc<Path>, Arc<ContentSummary>), ContentInstallError> {
+    let data = std::fs::read(source)?;
+    progress.set_count(1);
+    if expected_sha256.is_some_and(|expected| <[u8; 32]>::from(sha2::Sha256::digest(&data)) != expected) {
+        return Err(ContentInstallError::WrongHash);
+    }
+    let hash: [u8; 20] = Sha1::digest(&data).into();
+    let digest = hex::encode(hash);
+    let mut path = library.join(&digest[..2]).join(digest);
+    if let Some(extension) = extension {
+        path.set_extension(extension);
+    }
+    progress.set_count(2);
+    if !crate::verify_cache::check_verified_sha1(&path, hash, Some(data.len() as u64)) {
+        crate::fs::write_atomic(&path, &data)?;
+        crate::verify_cache::record_verified_sha1(&path, hash);
+    }
+    Ok((path.into(), metadata.get_bytes_with_hash(&data, hash, extension)))
 }
 
 fn determine_name_from_content(content: &[InstallFromContentLibrary]) -> Option<Arc<str>> {
@@ -1290,4 +1357,111 @@ fn content_source_from_url(url: &str) -> Option<ContentSource> {
         return Some(ContentSource::ModrinthProject { project_id: project_id.into() });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_a_queued_install_skips_instance_creation() {
+        let mode = aurora::gameplay::Gameplay::default();
+        mode.set_limits(aurora::gameplay::Limits {
+            quiet_launcher: true,
+            ..Default::default()
+        });
+        let busy = mode.reserve_file_worker().await;
+        let action = ModalAction::default();
+        let (created, mut check) = tokio::sync::oneshot::channel();
+        let mut install = std::pin::pin!(finish_install(&mode, &action, move || {
+            created.send(()).unwrap();
+        }));
+        assert!(futures::poll!(&mut install).is_pending());
+        assert!(action.can_cancel_download());
+        action.request_cancel.cancel();
+        assert!(futures::poll!(&mut install).is_ready());
+        drop(busy);
+        assert!(matches!(check.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+        assert!(action.get_error_message().is_none());
+    }
+
+    #[tokio::test]
+    async fn committing_files_leaves_the_backend_responsive_and_waits_for_the_worker() {
+        let mode = aurora::gameplay::Gameplay::default();
+        let action = ModalAction::default();
+        let (started, wait_for_start) = tokio::sync::oneshot::channel();
+        let (finish, wait) = std::sync::mpsc::channel();
+        let install = finish_install(&mode, &action, move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        });
+        let mut install = std::pin::pin!(install);
+        tokio::select! {
+            _ = &mut install => panic!("install returned before file work completed"),
+            result = wait_for_start => result.unwrap(),
+        }
+        assert!(!action.can_cancel_download());
+        action.request_cancel.cancel();
+        assert!(futures::poll!(&mut install).is_pending());
+        finish.send(()).unwrap();
+        install.await;
+        assert!(action.get_error_message().is_none());
+    }
+
+    #[tokio::test]
+    async fn quiet_local_install_checks_the_original_and_repairs_only_its_cache() {
+        let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        jar.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"sample","name":"Sample","version":"1.0.0"}"#)
+            .unwrap();
+        let bytes = jar.finish().unwrap().into_inner();
+        let expected: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let digest = hex::encode(Sha1::digest(&bytes));
+        let root = std::env::temp_dir().join(format!("aurora-local-install-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("original.jar");
+        let library = root.join("cache");
+        let bucket = library.join(&digest[..2]);
+        let cached = bucket.join(format!("{digest}.jar"));
+        let _cleanup = scopeguard::guard((), |_| {
+            let _ = fs::remove_file(&cached);
+            let _ = fs::remove_file(&source);
+            let _ = fs::remove_dir(&bucket);
+            let _ = fs::remove_dir(&library);
+            let _ = fs::remove_dir(&root);
+        });
+        fs::write(&source, &bytes).unwrap();
+        let mode = Arc::new(aurora::gameplay::Gameplay::default());
+        mode.set_limits(aurora::gameplay::Limits {
+            quiet_launcher: true,
+            pause_new_downloads: true,
+            ..Default::default()
+        });
+        let metadata = Arc::new(crate::mod_metadata::ModMetadataManager::load(
+            root.join("metadata").into(),
+            library.clone().into(),
+            mode.clone(),
+        ));
+        let install = |hash| {
+            let source = source.clone();
+            let library = library.clone();
+            let metadata = metadata.clone();
+            mode.run_file_work(move |parallel| {
+                assert!(!parallel);
+                let progress = ModalAction::default().push_tracker("Copying".into());
+                cache_local_content(&source, hash, source.extension(), &library, &metadata, &progress)
+            })
+        };
+        assert!(matches!(install(Some([0; 32])).await.unwrap(), Err(ContentInstallError::WrongHash)));
+        assert!(!cached.exists());
+        let (path, summary) = install(Some(expected)).await.unwrap().unwrap();
+        assert_eq!(&*path, cached);
+        assert_eq!(summary.id.as_deref(), Some("sample"));
+        fs::write(&cached, b"truncated").unwrap();
+        install(None).await.unwrap().unwrap();
+        assert_eq!(fs::read(&cached).unwrap(), bytes);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
 }

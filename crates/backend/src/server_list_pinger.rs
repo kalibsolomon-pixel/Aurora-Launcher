@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::{Duration, Instant}};
 
-use bridge::instance::InstanceID;
+use bridge::instance::{ConnectionCheck, InstanceID, PingConnection, PreviousPing};
 use hickory_resolver::name_server::TokioConnectionProvider;
 use once_cell::sync::OnceCell;
 use parking_lot::RwLock;
@@ -22,12 +22,19 @@ const MINECRAFT_PORT: u16 = 25565;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const FALLBACK_PROTOCOL_VERSION: i32 = 774;
 
+struct StatusReply {
+    status: ServerStatus,
+    ping: Option<Duration>,
+    source: Option<std::net::IpAddr>,
+}
+
 pub struct ServerListPinger {
     data: Arc<RwLock<FxHashMap<(Arc<str>, i32), PingEntry>>>,
     start: Instant,
     resolver: OnceCell<Option<Box<hickory_resolver::Resolver<TokioConnectionProvider>>>>,
     protocol_versions: Arc<RwLock<FxHashMap<Ustr, i32>>>,
     ping_semaphore: Arc<Semaphore>,
+    connection_check: Semaphore,
     pending_refresh: Arc<parking_lot::Mutex<FxHashSet<InstanceID>>>,
 }
 
@@ -37,7 +44,9 @@ enum PingEntry {
     },
     Loaded {
         status: Arc<ServerStatus>,
-        ping: Option<Duration>
+        ping: Option<Duration>,
+        /// Only a complete manual check can serve as a comparison for another one.
+        checked: Option<(Instant, Option<PingConnection>)>,
     },
     Failed,
 }
@@ -59,6 +68,7 @@ impl ServerListPinger {
             resolver: OnceCell::new(),
             protocol_versions: Default::default(),
             ping_semaphore: Arc::new(Semaphore::new(8)),
+            connection_check: Semaphore::new(1),
             pending_refresh: Default::default(),
         }
     }
@@ -105,13 +115,19 @@ impl ServerListPinger {
                         instances.insert(instance);
                         return PingResult::Pinging;
                     },
-                    PingEntry::Loaded { status, ping } => {
+                    PingEntry::Loaded { status, ping, .. } => {
                         return PingResult::Loaded { status: status.clone(), ping: ping.clone() };
                     },
                     PingEntry::Failed => {
                         return PingResult::Error;
                     },
                 }
+            }
+            if backend.gameplay.network_deferred() {
+                drop(data);
+                // Re-read servers.dat after the match. An address may be removed while paused.
+                Self::schedule_refresh(backend, [instance]);
+                return PingResult::Pinging;
             }
             let mut instances = FxHashSet::default();
             instances.insert(instance);
@@ -123,67 +139,231 @@ impl ServerListPinger {
 
         let backend = backend.clone();
         tokio::spawn(async move {
-            let _permit = backend.server_list_pinger.ping_semaphore.acquire().await;
-            let (host, port) = if let Some((host, port)) = server.split_once(':') {
-                let Ok(port) = port.parse::<u16>() else {
-                    backend.server_list_pinger.data.write().insert(key.clone(), PingEntry::Failed);
-                    return;
-                };
-                (host, Some(port))
-            } else {
-                (&*server, None)
-            };
-            let status = backend.server_list_pinger.request_status(host, port, protocol_version).await;
-            let Ok((status, ping)) = status else {
-                backend.server_list_pinger.data.write().insert(key.clone(), PingEntry::Failed);
-                return;
-            };
-
-            let entry = PingEntry::Loaded { status: Arc::new(status), ping };
-            let old_status = backend.server_list_pinger.data.write().insert(key.clone(), entry);
-
-            // Coalesce bursty ping completions within 100ms per instance so N servers don't
-            // trigger N separate servers.dat disk reads & base64 icon re-decodes.
-            if let Some(PingEntry::Loading { instances }) = old_status {
-                let to_schedule: Vec<InstanceID> = {
-                    let mut pending = backend.server_list_pinger.pending_refresh.lock();
-                    instances.into_iter().filter(|id| pending.insert(*id)).collect()
-                };
-                if !to_schedule.is_empty() {
-                    let backend = backend.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        {
-                            let mut pending = backend.server_list_pinger.pending_refresh.lock();
-                            for id in &to_schedule {
-                                pending.remove(id);
-                            }
-                        }
-                        let mut instance_state = backend.instance_state.write();
-                        for id in to_schedule {
-                            if let Some(instance) = instance_state.instances.get_mut(id) {
-                                instance.mark_servers_dirty(&backend, true);
-                            }
-                        }
-                    });
-                }
-            }
+            let pinger = &backend.server_list_pinger;
+            let entry = backend
+                .gameplay
+                .until_network_paused(pinger.automatic_ping(&server, protocol_version))
+                .await;
+            let instances = pinger.finish_loading(&key, entry);
+            Self::schedule_refresh(&backend, instances);
         });
 
         PingResult::Pinging
     }
 
-    pub async fn request_status_as_string(&self, host: &str, port: Option<u16>, protocol: i32) -> std::io::Result<(String, Option<Duration>)> {
+    async fn automatic_ping(&self, server: &str, protocol: i32) -> PingEntry {
+        let Some((host, port)) = server_endpoint(server) else {
+            return PingEntry::Failed;
+        };
+        let _permit = self.ping_semaphore.acquire().await;
+        match self.request_status(host, port, protocol, false).await {
+            Ok(StatusReply { status, ping, .. }) => PingEntry::Loaded {
+                status: Arc::new(status),
+                ping,
+                checked: None,
+            },
+            Err(_) => PingEntry::Failed,
+        }
+    }
+
+    /// A deferred ping leaves no cached failure. Preserve a newer manual check if it completed first.
+    fn finish_loading(&self, key: &(Arc<str>, i32), result: Option<PingEntry>) -> FxHashSet<InstanceID> {
+        let mut data = self.data.write();
+        let Some(PingEntry::Loading { instances }) = data.get_mut(key) else {
+            return FxHashSet::default();
+        };
+        let waiting = std::mem::take(instances);
+        if let Some(result) = result {
+            data.insert(key.clone(), result);
+        } else {
+            data.remove(key);
+        }
+        waiting
+    }
+
+    /// Coalesce ping completions and deferred requests into one list reload per instance.
+    fn schedule_refresh(backend: &Arc<BackendState>, instances: impl IntoIterator<Item = InstanceID>) {
+        let to_schedule: Vec<_> = {
+            let mut pending = backend.server_list_pinger.pending_refresh.lock();
+            instances.into_iter().filter(|id| pending.insert(*id)).collect()
+        };
+        if to_schedule.is_empty() {
+            return;
+        }
+        let backend = backend.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            backend.gameplay.wait_for_background().await;
+            {
+                let mut pending = backend.server_list_pinger.pending_refresh.lock();
+                for id in &to_schedule {
+                    pending.remove(id);
+                }
+            }
+            let mut state = backend.instance_state.write();
+            for id in to_schedule {
+                if let Some(instance) = state.instances.get_mut(id) {
+                    instance.mark_servers_dirty(&backend, true);
+                }
+            }
+        });
+    }
+
+    /// A user-requested check on one saved server. Never start a series for an entire list.
+    pub(crate) async fn check_connection(
+        &self,
+        backend: &Arc<BackendState>,
+        id: InstanceID,
+        address: Arc<str>,
+    ) -> ConnectionCheck {
+        let Ok(_permit) = self.connection_check.try_acquire() else {
+            return ConnectionCheck::Busy;
+        };
+        let version = {
+            let mut state = backend.instance_state.write();
+            let Some(instance) = state.instances.get_mut(id).filter(|instance| instance.has_saved_server(&address))
+            else {
+                return ConnectionCheck::Unavailable;
+            };
+            instance.configuration.get().minecraft_version
+        };
+        let protocol = self.protocol_versions.read().get(&version).copied().unwrap_or(FALLBACK_PROTOCOL_VERSION);
+        let Some((host, port)) = server_endpoint(&address) else {
+            return ConnectionCheck::Unavailable;
+        };
+        let (mut result, status) = self.measure(host, port, protocol, &backend.gameplay).await;
+        if let Some(status) = status {
+            let instances = self.record_check((address, protocol), status, &mut result, Instant::now());
+            Self::schedule_refresh(backend, [id]);
+            Self::schedule_refresh(backend, instances);
+        }
+        result
+    }
+
+    /// Reuse the existing status cache, keyed by saved address and Minecraft protocol.
+    /// Automatic pings and incomplete checks have different sample counts.
+    fn record_check(
+        &self,
+        key: (Arc<str>, i32),
+        status: ServerStatus,
+        result: &mut ConnectionCheck,
+        now: Instant,
+    ) -> FxHashSet<InstanceID> {
+        let ConnectionCheck::Measured {
+            median,
+            replies,
+            connection,
+            previous,
+            ..
+        } = result
+        else {
+            return FxHashSet::default();
+        };
+        let entry = PingEntry::Loaded {
+            status: Arc::new(status),
+            ping: Some(*median),
+            checked: (*replies == 3).then_some((now, *connection)),
+        };
+        match self.data.write().insert(key, entry) {
+            Some(PingEntry::Loading { instances }) => return instances,
+            Some(PingEntry::Loaded {
+                ping: Some(median),
+                checked: Some((at, connection)),
+                ..
+            }) if *replies == 3 => {
+                let age = now.saturating_duration_since(at);
+                if age <= Duration::from_secs(600) {
+                    *previous = Some(PreviousPing {
+                        median,
+                        connection,
+                        age,
+                    });
+                }
+            },
+            _ => {},
+        }
+        FxHashSet::default()
+    }
+
+    async fn measure(
+        &self,
+        host: &str,
+        port: Option<u16>,
+        protocol: i32,
+        gameplay: &aurora::gameplay::Gameplay,
+    ) -> (ConnectionCheck, Option<ServerStatus>) {
+        gameplay
+            .until_network_paused(self.sample_pings(host, port, protocol))
+            .await
+            .unwrap_or((ConnectionCheck::Paused, None))
+    }
+
+    async fn sample_pings(
+        &self,
+        host: &str,
+        port: Option<u16>,
+        protocol: i32,
+    ) -> (ConnectionCheck, Option<ServerStatus>) {
+        let mut samples = Vec::with_capacity(3);
+        #[cfg(windows)]
+        let mut routes = Vec::with_capacity(3);
+        let mut latest = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let check = self.request_status(host, port, protocol, cfg!(windows));
+            if let Ok(Ok(StatusReply {
+                status,
+                ping: Some(ping),
+                source,
+            })) = tokio::time::timeout(Duration::from_secs(4), check).await
+            {
+                latest = Some(status);
+                samples.push(ping);
+                #[cfg(windows)]
+                routes.push(match source {
+                    Some(ip) => tokio::task::spawn_blocking(move || aurora::system_activity::ConnectionSample::read(ip))
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|sample| (ip, sample)),
+                    None => None,
+                });
+                #[cfg(not(windows))]
+                let _ = source;
+            }
+        }
+        #[cfg(windows)]
+        let route = ping_connection(&routes);
+        #[cfg(not(windows))]
+        let route = None;
+        let mut result = summarize(&mut samples);
+        if let ConnectionCheck::Measured { connection, .. } = &mut result {
+            *connection = route;
+        }
+        (result, latest)
+    }
+
+    async fn request_status(
+        &self,
+        host: &str,
+        port: Option<u16>,
+        protocol: i32,
+        capture_source: bool,
+    ) -> std::io::Result<StatusReply> {
         let port = port.unwrap_or(MINECRAFT_PORT);
-        let (host, port) = if port == MINECRAFT_PORT && let Some(result) = self.srv_lookup(host).await {
+        let (host, port) = if port == MINECRAFT_PORT
+            && host.parse::<std::net::IpAddr>().is_err()
+            && let Some(result) = self.srv_lookup(host).await
+        {
             result
         } else {
             (host.to_string(), port)
         };
 
-        let address = format!("{host}:{port}");
         let (response, stream) = tokio::time::timeout(TIMEOUT, async {
-            let stream = TcpStream::connect(address).await?;
+            let stream = TcpStream::connect((host.as_str(), port)).await?;
             stream.set_nodelay(true)?;
             let mut stream = BufReader::with_capacity(4096, stream);
 
@@ -208,10 +388,19 @@ impl ServerListPinger {
 
         match response {
             ClientboundPacket::StatusResponse { response } => {
+                let source = if capture_source {
+                    stream.get_ref().local_addr().ok().map(|s| s.ip())
+                } else {
+                    None
+                };
                 let ping = tokio::time::timeout(TIMEOUT, self.request_ping(stream))
                     .await.ok().map(Result::ok).flatten();
 
-                Ok((response, ping))
+                Ok(StatusReply {
+                    status: serde_json::from_str(&response)?,
+                    ping,
+                    source,
+                })
             },
             _ => Err(Error::new(
                 ErrorKind::InvalidData,
@@ -235,7 +424,7 @@ impl ServerListPinger {
         let response = ClientboundPacket::read_from_stream(&mut stream).await?;
 
         match response {
-            ClientboundPacket::PingResponse { _id } => {
+            ClientboundPacket::PingResponse { id } if id == time as i64 => {
                 Ok(Instant::now() - ping_start)
             },
             _ => Err(Error::new(
@@ -243,12 +432,6 @@ impl ServerListPinger {
                 format!("Expected ping response, got other packet"),
             ))
         }
-    }
-
-    async fn request_status(&self, address: &str, port: Option<u16>, protocol: i32) -> std::io::Result<(ServerStatus, Option<Duration>)> {
-        let (response, ping) = self.request_status_as_string(address, port, protocol).await?;
-        let status = serde_json::from_str(&response)?;
-        Ok((status, ping))
     }
 
     async fn srv_lookup(&self, host: &str) -> Option<(String, u16)> {
@@ -268,6 +451,288 @@ impl ServerListPinger {
         }
 
         Some((host, record.port()))
+    }
+}
+
+/// Keep local addresses inside the check. The first and last readings bracket the
+/// two one-second gaps, without adding any requests or timing the counter lookup as ping.
+#[cfg(windows)]
+fn ping_connection(
+    routes: &[Option<(std::net::IpAddr, aurora::system_activity::ConnectionSample)>],
+) -> Option<PingConnection> {
+    use aurora::system_activity::Connection;
+    use bridge::instance::{PingAdapter, PingTraffic};
+    let (source, start) = routes.first()?.as_ref()?;
+    for route in routes {
+        let (ip, reading) = route.as_ref()?;
+        if ip != source || !start.same_adapter(reading) {
+            return None;
+        }
+    }
+    let adapter = match start.connection() {
+        Connection::Ethernet => PingAdapter::Ethernet,
+        Connection::Wifi => PingAdapter::Wifi,
+        _ => return None,
+    };
+    let traffic = match routes {
+        [_, _, Some((_, end))] => end.traffic_since(start).map(|sample| PingTraffic {
+            received_mbps: sample.received_mbps,
+            sent_mbps: sample.sent_mbps,
+        }),
+        _ => None,
+    };
+    Some(PingConnection { adapter, traffic })
+}
+
+fn summarize(samples: &mut [Duration]) -> ConnectionCheck {
+    if samples.is_empty() {
+        return ConnectionCheck::Unavailable;
+    }
+    samples.sort_unstable();
+    let replies = samples.len();
+    let lower = samples[(replies - 1) / 2];
+    let upper = samples[replies / 2];
+    ConnectionCheck::Measured {
+        median: lower + (upper - lower) / 2,
+        fastest: samples[0],
+        slowest: samples[replies - 1],
+        replies,
+        connection: None,
+        previous: None,
+    }
+}
+
+/// Keep an IPv6 literal intact. Only a bracketed IPv6 address can have a port suffix.
+fn server_endpoint(server: &str) -> Option<(&str, Option<u16>)> {
+    let server = server.trim();
+    let (host, port) = if let Some(rest) = server.strip_prefix('[') {
+        let (host, suffix) = rest.split_once(']')?;
+        host.parse::<std::net::Ipv6Addr>().ok()?;
+        (
+            host,
+            if suffix.is_empty() {
+                None
+            } else {
+                Some(suffix.strip_prefix(':')?)
+            },
+        )
+    } else if server.parse::<std::net::Ipv6Addr>().is_ok() {
+        (server, None)
+    } else if let Some((host, port)) = server.split_once(':') {
+        (host, Some(port))
+    } else {
+        (server, None)
+    };
+    let port = port.map(str::parse::<u16>).transpose().ok()?;
+    (!host.is_empty() && port != Some(0)).then_some((host, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ConnectionCheck, Duration, InstanceID, PacketBufferExt, PingEntry, ServerListPinger, server_endpoint, summarize,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn deferred_ping_reloads_each_interested_instance_without_caching_the_address() {
+        let pinger = ServerListPinger::new();
+        let key = ("localhost".into(), 774);
+        let first = InstanceID {
+            index: 1,
+            generation: 0,
+        };
+        let second = InstanceID {
+            index: 2,
+            generation: 0,
+        };
+        let instances = [first, first, second].into_iter().collect();
+        pinger.data.write().insert(key.clone(), PingEntry::Loading { instances });
+        let waiting = pinger.finish_loading(&key, None);
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.contains(&first) && waiting.contains(&second));
+        assert!(!pinger.data.read().contains_key(&key));
+
+        pinger.data.write().insert(key.clone(), PingEntry::Failed);
+        assert!(pinger.finish_loading(&key, None).is_empty());
+        assert!(pinger.data.read().contains_key(&key));
+    }
+
+    #[test]
+    fn comparison_requires_recent_complete_checks_for_the_same_address_and_protocol() {
+        use super::{Instant, PingConnection, PreviousPing};
+        use bridge::instance::{PingAdapter, PingTraffic};
+        let pinger = ServerListPinger::new();
+        let start = Instant::now();
+        let check = |address: &str, protocol, seconds, millis, replies, route: Option<PingAdapter>| {
+            let mut samples = vec![Duration::from_millis(millis); replies];
+            let mut result = summarize(&mut samples);
+            let ConnectionCheck::Measured { connection, .. } = &mut result else {
+                unreachable!()
+            };
+            *connection = route.map(|adapter| PingConnection {
+                adapter,
+                traffic: Some(PingTraffic {
+                    received_mbps: millis as f64,
+                    sent_mbps: 0.25,
+                }),
+            });
+            pinger.record_check(
+                (address.into(), protocol),
+                serde_json::from_str("{}").unwrap(),
+                &mut result,
+                start + Duration::from_secs(seconds),
+            );
+            let ConnectionCheck::Measured { previous, .. } = result else {
+                unreachable!()
+            };
+            previous
+        };
+        assert!(check("localhost", 774, 0, 41, 3, Some(PingAdapter::Wifi)).is_none());
+        assert!(check("localhost:25566", 774, 2, 70, 3, None).is_none());
+        assert!(check("localhost", 773, 5, 80, 3, None).is_none());
+        let previous = check("localhost", 774, 15, 21, 3, Some(PingAdapter::Ethernet));
+        assert!(matches!(
+            previous,
+            Some(PreviousPing {
+                median,
+                connection: Some(PingConnection {
+                    adapter: PingAdapter::Wifi,
+                    traffic: Some(PingTraffic { received_mbps: 41.0, sent_mbps: 0.25 }),
+                }),
+                age,
+            })
+                if median == Duration::from_millis(41) && age == Duration::from_secs(15)
+        ));
+        assert!(check("localhost", 774, 20, 22, 2, None).is_none());
+        assert!(check("localhost", 774, 30, 23, 3, None).is_none());
+        assert!(check("localhost", 774, 631, 24, 3, None).is_none());
+    }
+
+    #[test]
+    fn connection_results_count_only_valid_replies() {
+        let ms = Duration::from_millis;
+        assert!(matches!(summarize(&mut []), ConnectionCheck::Unavailable));
+        let ConnectionCheck::Measured {
+            median,
+            fastest,
+            slowest,
+            replies,
+            ..
+        } = summarize(&mut [ms(150), ms(21), ms(25)])
+        else {
+            panic!("expected a measurement");
+        };
+        assert_eq!((median, fastest, slowest, replies), (ms(25), ms(21), ms(150), 3));
+        assert!(matches!(
+            summarize(&mut [ms(20), ms(40)]),
+            ConnectionCheck::Measured { median, replies: 2, .. } if median == ms(30)
+        ));
+    }
+
+    #[tokio::test]
+    async fn starting_play_closes_pending_pings_without_recording_a_failure_or_partial_check() {
+        for manual in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let pinger = ServerListPinger::new();
+            let gameplay = aurora::gameplay::Gameplay::default();
+            let check = async {
+                if manual {
+                    let result = pinger.measure("127.0.0.1", Some(address.port()), 774, &gameplay).await;
+                    assert!(matches!(result, (ConnectionCheck::Paused, None)));
+                } else {
+                    let result = gameplay.until_network_paused(pinger.automatic_ping(&address.to_string(), 774)).await;
+                    assert!(result.is_none());
+                    assert_eq!(pinger.ping_semaphore.available_permits(), 8);
+                }
+            };
+            let server = async {
+                if manual {
+                    // One valid sample must not turn a paused series into a saved measurement.
+                    let mut socket = accept_status_request(&listener).await;
+                    socket.write_all(&[4, 0, 2, b'{', b'}']).await.unwrap();
+                    let mut ping = [0; 10];
+                    socket.read_exact(&mut ping).await.unwrap();
+                    socket.write_all(&ping).await.unwrap();
+                }
+                let mut socket = accept_status_request(&listener).await;
+                gameplay.set_limits(aurora::gameplay::Limits {
+                    defer_network: true,
+                    ..Default::default()
+                });
+                let closed = tokio::time::timeout(Duration::from_secs(1), socket.read(&mut [0])).await.unwrap();
+                assert_eq!(closed.unwrap(), 0);
+            };
+            tokio::time::timeout(Duration::from_secs(4), async { tokio::join!(check, server) })
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn accept_status_request(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        for _ in 0..2 {
+            let length = socket.read_varint().await.unwrap();
+            assert!((1..512).contains(&length));
+            socket.read_exact(&mut vec![0; length as usize]).await.unwrap();
+        }
+        socket
+    }
+
+    #[tokio::test]
+    async fn check_uses_three_status_pings_and_ignores_an_incorrect_echo() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pinger = ServerListPinger::new();
+        let gameplay = aurora::gameplay::Gameplay::default();
+        gameplay.set_limits(aurora::gameplay::Limits {
+            defer_network: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            pinger.measure("127.0.0.1", Some(port), 774, &gameplay).await,
+            (ConnectionCheck::Paused, None)
+        ));
+        gameplay.set_limits(Default::default());
+
+        let server = tokio::spawn(async move {
+            for attempt in 0..3 {
+                let mut socket = accept_status_request(&listener).await;
+                socket.write_all(&[4, 0, 2, b'{', b'}']).await.unwrap();
+                let mut ping = [0; 10];
+                socket.read_exact(&mut ping).await.unwrap();
+                assert_eq!(ping[..2], [9, 1]);
+                if attempt == 1 {
+                    ping[9] ^= 1;
+                }
+                socket.write_all(&ping).await.unwrap();
+            }
+        });
+        let result = pinger.measure("127.0.0.1", Some(port), 774, &gameplay).await;
+        assert!(matches!(
+            result,
+            (
+                ConnectionCheck::Measured {
+                    replies: 2,
+                    connection: None,
+                    ..
+                },
+                Some(_)
+            )
+        ));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn saved_server_addresses_preserve_ipv6_and_explicit_ports() {
+        assert_eq!(server_endpoint("example.org"), Some(("example.org", None)));
+        assert_eq!(server_endpoint("127.0.0.1:25566"), Some(("127.0.0.1", Some(25566))));
+        assert_eq!(server_endpoint("2001:db8::1"), Some(("2001:db8::1", None)));
+        assert_eq!(server_endpoint("[::1]:25567"), Some(("::1", Some(25567))));
+        for invalid in ["", ":25565", "[::1", "[::1]extra", "host:0", "host:65536"] {
+            assert_eq!(server_endpoint(invalid), None);
+        }
     }
 }
 
@@ -371,7 +836,7 @@ enum ClientboundPacket {
         response: String,
     },
     PingResponse {
-        _id: i64,
+        id: i64,
     }
 }
 
@@ -434,7 +899,7 @@ impl ClientboundPacket {
             },
             0x01 => { // Packet ID for Ping Response
                 let id = buffer.read_i64().await?;
-                Ok(ClientboundPacket::PingResponse { _id: id })
+                Ok(ClientboundPacket::PingResponse { id })
             },
             _ => Err(Error::new(
                 ErrorKind::InvalidData,

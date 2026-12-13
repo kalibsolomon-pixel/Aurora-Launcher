@@ -15,6 +15,8 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
+    scroll::ScrollableElement,
+    tooltip::Tooltip,
     v_flex,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -123,11 +125,6 @@ pub fn home_instance(data: &DataEntities, cx: &App) -> Option<InstanceID> {
         .map(|entry| entry.id)
 }
 
-/// Links on a card header: the theme color, lifted so it reads on a dark card.
-fn lifted_link(cx: &App) -> Hsla {
-    crate::aurora_ui::theme::lifted(crate::aurora_ui::theme::lifted(cx.theme().primary))
-}
-
 impl Page for HomePage {
     fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
@@ -172,27 +169,20 @@ impl Render for HomePage {
             .p(SPACE_3)
             .gap(SPACE_3)
             .child(self.hero(home, &instances, cx))
-            // Both cards are as tall as the taller one, as in the mockup, and the row shrinks to fit the page.
-            .child(
-                h_flex()
-                    .flex_shrink(1.0)
-                    .min_h_0()
-                    .items_stretch()
-                    .gap(SPACE_3)
-                    .child(
-                        quick_play::playtime_card(&playtime, Some(t::aurora::all_instances().into()), cx)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(self.quick_play(&instances, cx)),
-            )
+            .child(quick_play::dashboard(
+                &playtime,
+                Some(t::aurora::all_instances().into()),
+                self.quick_play(&instances, cx),
+                cx,
+            ))
             .child(self.instances_card(&instances, cx))
+            .overflow_y_scrollbar()
             .into_any_element()
     }
 }
 
 impl HomePage {
-    /// Observes every instance and asks for its worlds and servers, dropping instances that went away.
+    /// Observe every instance, dropping instances that went away.
     fn watch(&mut self, entities: &[Entity<InstanceEntry>], cx: &mut Context<Self>) {
         let live: FxHashSet<InstanceID> = entities.iter().map(|entry| entry.read(cx).id).collect();
         if live.len() != self.observers.len() || live.iter().any(|id| !self.observers.contains_key(id)) {
@@ -206,7 +196,6 @@ impl HomePage {
             let entry = entity.read(cx);
             let id = entry.id;
             let (worlds, servers) = (entry.worlds.clone(), entry.servers.clone());
-            let (worlds_state, servers_state) = (entry.worlds_state.clone(), entry.servers_state.clone());
             if !self.observers.contains_key(&id) {
                 let observers = [
                     cx.observe(entity, |this, _, cx| {
@@ -218,30 +207,13 @@ impl HomePage {
                 ];
                 self.observers.insert(id, observers);
             }
-
-            let (worlds_serial, servers_serial) = self.serials.entry(id).or_default();
-            worlds_state.set_observed();
-            if worlds_state.should_load() {
-                self.data
-                    .backend_handle
-                    .send_with_serial(MessageToBackend::RequestLoadWorlds { id }, worlds_serial);
-            }
-            // Only load & ping servers when the Servers tab is selected,
-            // avoiding an unnecessary startup disk/DNS/TCP storm across all instances.
-            if self.showing_servers {
-                servers_state.set_observed();
-                if servers_state.should_load() {
-                    self.data
-                        .backend_handle
-                        .send_with_serial(MessageToBackend::RequestLoadServers { id }, servers_serial);
-                }
-            }
         }
     }
 
     /// The hero: the Home instance's art, name and chips, its Play button, and a switcher for the Home instance.
     fn hero(&self, home: &InstanceEntry, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
         let name = home.name.clone();
+        let tooltip = name.clone();
         let open = div()
             .id("home-open-instance")
             .cursor_pointer()
@@ -249,6 +221,7 @@ impl HomePage {
             .text_2xl()
             .font_weight(FontWeight::BOLD)
             .truncate()
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .child(name.clone())
             .on_click(move |_, window, cx| {
                 root::switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
@@ -268,27 +241,40 @@ impl HomePage {
                     let name = name.clone();
                     menu = menu.item(PopupMenuItem::new(name.clone()).checked(*selected).on_click(move |_, _, cx| {
                         InterfaceConfig::get_mut(cx).home_instance = Some(name.clone());
+                        cx.refresh_windows();
                     }));
                 }
                 menu
             });
 
-        components::card(cx)
-            .flex()
-            .flex_row()
-            .items_center()
+        let heading = h_flex()
+            .flex_grow(1.0)
+            .flex_basis(INSTANCE_TILE_WIDTH)
+            .min_w_0()
             .gap(SPACE_4)
-            .p(SPACE_4)
             .child(crate::ui::instance_icon(home, ICON_FEATURE, cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap(SPACE_1)
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t::aurora::home_continue_playing()))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
+                        if home.playtime.last_played_unix_ms.is_some() {
+                            t::aurora::home_continue_playing()
+                        } else {
+                            t::aurora::not_played_yet()
+                        },
+                    ))
                     .child(open)
                     .child(div().pt(SPACE_1).child(instance_chips(home, cx))),
-            )
+            );
+        components::card(cx)
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(SPACE_4)
+            .child(heading)
             .child(h_flex().child(status_actions(home, &self.data, cx)).child(switcher))
     }
 
@@ -296,6 +282,15 @@ impl HomePage {
     fn instances_card(&self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.secondary);
+        let heading = if instances
+            .iter()
+            .take(INSTANCE_TILES)
+            .all(|entry| entry.playtime.last_played_unix_ms.is_some())
+        {
+            t::aurora::instances_heading()
+        } else {
+            t::aurora::sidebar_your_instances()
+        };
         let tiles: Vec<AnyElement> = instances
             .iter()
             .take(INSTANCE_TILES)
@@ -304,17 +299,22 @@ impl HomePage {
                 let played = if entry.playtime.total_secs > 0 {
                     t::aurora::instance_played(&quick_play::format_hours_minutes(entry.playtime.total_secs)).to_string()
                 } else {
-                    t::aurora::never_played().to_string()
+                    t::aurora::not_played_yet().to_string()
                 };
                 let detail = format!(
                     "{} \u{b7} {} \u{b7} {played}",
                     entry.configuration.minecraft_version,
                     entry.configuration.loader.pretty_name()
                 );
+                let tooltip = format!("{name}\n{detail}");
                 components::well(cx)
                     .id(SharedString::from(format!("home-instance-{name}")))
                     .flex()
+                    .flex_grow(1.0)
+                    .flex_basis(INSTANCE_TILE_WIDTH)
+                    .min_w(relative(if instances.len() == 4 { 0.4 } else { 0.3 }))
                     .items_center()
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .gap(SPACE_3)
                     .p(SPACE_2)
                     .cursor_pointer()
@@ -339,7 +339,7 @@ impl HomePage {
         let all = div()
             .id("home-all-instances")
             .text_sm()
-            .text_color(lifted_link(cx))
+            .text_color(components::link_color(cx))
             .cursor_pointer()
             .hover(|style| style.underline())
             .child(t::aurora::show_all_instances())
@@ -347,7 +347,7 @@ impl HomePage {
         let updates = div()
             .id("home-update-center")
             .text_sm()
-            .text_color(lifted_link(cx))
+            .text_color(components::link_color(cx))
             .cursor_pointer()
             .hover(|style| style.underline())
             .child(t::aurora::update_center_title())
@@ -361,21 +361,30 @@ impl HomePage {
             .child(
                 h_flex()
                     .gap(SPACE_2)
-                    .items_baseline()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::instances_heading()))
-                    .child(div().text_sm().text_color(muted).child("\u{b7}"))
-                    .child(div().text_sm().text_color(muted).child(t::aurora::instance_count(&instances.len().to_string())))
-                    .child(div().flex_1())
-                    .child(updates)
-                    .child(div().text_sm().text_color(muted).child("\u{b7}"))
-                    .child(all),
+                    .flex_wrap()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap(SPACE_2)
+                            .items_baseline()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+                            .child(div().text_sm().text_color(muted).child("\u{b7}"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(t::aurora::instance_count(&instances.len().to_string())),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(SPACE_2)
+                            .child(updates)
+                            .child(div().text_sm().text_color(muted).child("\u{b7}"))
+                            .child(all),
+                    ),
             )
-            // Rows stay full: four tiles are two by two, five or six are three across.
-            .child(div().grid().grid_cols(match instances.len().min(INSTANCE_TILES) {
-                count @ 1..=3 => count as u16,
-                4 => 2,
-                _ => 3,
-            }).gap(SPACE_2).children(tiles))
+            .child(h_flex().flex_wrap().gap(SPACE_2).children(tiles))
     }
 
     fn invalidate_quick_play(&mut self, cx: &mut Context<Self>) {
@@ -384,7 +393,7 @@ impl HomePage {
     }
 
     /// Recent worlds or servers from every instance, each launching the instance it belongs to.
-    fn quick_play(&mut self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
+    fn quick_play(&mut self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> Div {
         let showing_servers = self.showing_servers;
         let entity = cx.entity();
         let tabs = quick_play::list_tabs(
@@ -394,9 +403,6 @@ impl HomePage {
                     if this.showing_servers != servers {
                         this.showing_servers = servers;
                         InterfaceConfig::get_mut(cx).home_quick_play_showing_servers = servers;
-                        if servers {
-                            this.instances_dirty = true;
-                        }
                         this.invalidate_quick_play(cx);
                     }
                 })
@@ -438,30 +444,26 @@ impl HomePage {
         components::card(cx)
             .flex()
             .flex_col()
-            .flex_grow(1.6)
-            .flex_basis(relative(0.0))
-            .min_w_0()
-            .max_h_full()
             .gap(SPACE_2)
             .child(
                 h_flex()
                     .gap(SPACE_2)
-                    .items_baseline()
+                    .flex_wrap()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("\u{b7}"))
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::recent()))
+                    .when(rows.as_ref().is_some_and(|rows| !rows.is_empty()), |header| {
+                        header
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("\u{b7}"))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::recent()))
+                    })
                     .child(div().flex_1())
                     .child(tabs),
             )
-            .child(
-                v_flex()
-                    .flex_shrink(1.0)
-                    .min_h_0()
-                    .child(quick_play::row_list(rows, "home-quick-play", cx)),
-            )
+            .child(quick_play::row_list(rows, showing_servers, cx))
     }
 
-    fn collect_quick_play(&self, instances: &[InstanceEntry], cx: &App) -> QuickPlayRows {
+    // Starting a load clears the observed flag. Re-arm it whenever new rows arrive, so
+    // later ping completions reach Home even when the instance list itself is cached.
+    fn collect_quick_play(&mut self, instances: &[InstanceEntry], cx: &App) -> QuickPlayRows {
         let target = |entry: &InstanceEntry| LaunchTarget {
             id: entry.id,
             name: entry.name.clone(),
@@ -473,6 +475,11 @@ impl HomePage {
             let mut preferred = Vec::new();
             let mut others = Vec::new();
             for entry in instances {
+                entry.servers_state.set_observed();
+                if entry.servers_state.should_load() {
+                    let serial = &self.serials.entry(entry.id).or_default().1;
+                    self.data.backend_handle.send_with_serial(MessageToBackend::RequestLoadServers { id: entry.id }, serial);
+                }
                 let Some(servers) = entry.servers.read(cx) else {
                     loading = true;
                     continue;
@@ -498,6 +505,11 @@ impl HomePage {
         } else {
             let mut rows = Vec::new();
             for entry in instances {
+                entry.worlds_state.set_observed();
+                if entry.worlds_state.should_load() {
+                    let serial = &self.serials.entry(entry.id).or_default().0;
+                    self.data.backend_handle.send_with_serial(MessageToBackend::RequestLoadWorlds { id: entry.id }, serial);
+                }
                 if let Some(worlds) = entry.worlds.read(cx) {
                     rows.extend(worlds.iter().map(|world| (target(entry), world.clone())));
                 } else {
@@ -530,16 +542,21 @@ impl HomePage {
             .child(t::import::label())
             .on_click(|_, window, cx| root::switch_page(PageType::Import, &[], window, cx));
 
-        v_flex().size_full().p(SPACE_3).items_center().justify_center().child(
+        v_flex().size_full().p(SPACE_3).items_center().child(
             components::card(cx)
                 .flex()
+                .flex_none()
+                .my_auto()
+                .max_w_full()
                 .flex_col()
                 .items_center()
+                .text_center()
                 .gap(SPACE_3)
                 .p(SPACE_6)
+                .child(img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into()))).size(ICON_FEATURE))
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t::aurora::welcome()))
                 .child(div().text_color(cx.theme().muted_foreground).child(t::aurora::welcome_desc()))
-                .child(h_flex().pt(SPACE_3).gap(SPACE_2).child(create).child(import)),
-        )
+                .child(h_flex().flex_wrap().justify_center().pt(SPACE_3).gap(SPACE_2).child(create).child(import)),
+        ).overflow_y_scrollbar()
     }
 }

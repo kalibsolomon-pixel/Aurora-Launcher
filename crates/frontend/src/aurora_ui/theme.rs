@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Hsla, px, white};
+use gpui::{Hsla, black, px, white};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 
 /// Aurora Client's factory accent, so the launcher and the Client match out of the box.
@@ -58,6 +58,49 @@ pub fn deepened(color: Hsla) -> Hsla {
     Hsla { l: color.l * 0.75, ..color }
 }
 
+/// Relative luminance in linear sRGB. HSL lightness alone treats vivid blue and yellow alike.
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn on_accent(color: Hsla) -> Hsla {
+    let face = luminance(color);
+    if contrast(face, 1.0) >= contrast(face, 0.0) {
+        white()
+    } else {
+        black()
+    }
+}
+
+/// Keep the accent hue for small links and badges, adjusting only as far as the surface needs.
+pub fn accent_text(mut color: Hsla, surface: Hsla) -> Hsla {
+    let background = luminance(surface);
+    let step = if contrast(background, 1.0) >= contrast(background, 0.0) {
+        0.04
+    } else {
+        -0.04
+    };
+    for _ in 0..=25 {
+        if contrast(luminance(color), background) >= 4.5 {
+            break;
+        }
+        color.l = (color.l + step).clamp(0.0, 1.0);
+    }
+    color
+}
+
 /// Forces square geometry and tints every accent role with `color`.
 pub fn apply(theme: &mut Theme, color: Hsla) {
     theme.radius = px(0.0);
@@ -68,8 +111,7 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
 
     let hover = lifted(color);
     let active = deepened(color);
-    // Light accents such as Iron or Gold need dark text to stay readable.
-    let on_color = if color.l > 0.62 { gpui::hsla(0.0, 0.0, 0.08, 1.0) } else { white() };
+    let on_color = on_accent(color);
 
     theme.primary = color;
     theme.primary_hover = hover;
@@ -108,6 +150,22 @@ mod tests {
             assert_eq!(theme.mode, mode);
             assert_eq!(theme.radius, Some(0));
         }
+    }
+
+    #[test]
+    fn accent_labels_are_readable_on_buttons_cards_and_badges() {
+        for (_, hex) in THEME_COLOR_PRESETS {
+            let accent = parse_theme_color(hex).unwrap();
+            assert!(contrast(luminance(accent), luminance(on_accent(accent))) >= 4.5, "{hex}");
+            for face in ["#2D303C", "#F4F5F9"] {
+                let card = parse_theme_color(face).unwrap();
+                for surface in [card, card.blend(accent.opacity(0.18))] {
+                    let text = accent_text(accent, surface);
+                    assert!(contrast(luminance(text), luminance(surface)) >= 4.5, "{hex} on {face}");
+                }
+            }
+        }
+        assert_eq!(on_accent(parse_theme_color(DEFAULT_THEME_COLOR).unwrap()), white());
     }
 
     #[test]

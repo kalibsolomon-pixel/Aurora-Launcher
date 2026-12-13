@@ -130,9 +130,10 @@ const TRIM_LOG_BATCH: usize = 4_000;
 const MAX_PENDING_DRAIN_PER_TICK: usize = 4_096;
 const LOG_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 
-fn log_refresh_delay(last: Option<std::time::Instant>, now: std::time::Instant) -> std::time::Duration {
+fn log_refresh_delay(last: Option<std::time::Instant>, now: std::time::Instant, quiet: bool) -> std::time::Duration {
+    let interval = if quiet { std::time::Duration::from_millis(200) } else { LOG_REFRESH_INTERVAL };
     last.map_or(std::time::Duration::ZERO, |start| {
-        LOG_REFRESH_INTERVAL.saturating_sub(now.duration_since(start))
+        interval.saturating_sub(now.duration_since(start))
     })
 }
 
@@ -191,7 +192,8 @@ impl GameOutput {
                     Err(RecvError::Closed) => return,
                 };
                 // Wait only after receiving a message. Quiet sessions have no periodic wakeups.
-                let delay = log_refresh_delay(last_batch, std::time::Instant::now());
+                let quiet = cx.read_global::<crate::entity::GameplayActivity, _>(|activity, _| activity.quiet_launcher);
+                let delay = log_refresh_delay(last_batch, std::time::Instant::now(), quiet);
                 if !delay.is_zero() {
                     cx.background_executor().timer(delay).await;
                 }
@@ -1337,12 +1339,17 @@ mod tests {
     fn live_output_only_waits_for_the_remainder_of_a_busy_interval() {
         use std::time::{Duration, Instant};
         let start = Instant::now();
-        assert_eq!(log_refresh_delay(None, start), Duration::ZERO);
+        assert_eq!(log_refresh_delay(None, start, false), Duration::ZERO);
+        assert_eq!(log_refresh_delay(None, start, true), Duration::ZERO);
         assert_eq!(
-            log_refresh_delay(Some(start), start + Duration::from_millis(13)),
+            log_refresh_delay(Some(start), start + Duration::from_millis(13), false),
             Duration::from_millis(20)
         );
-        assert_eq!(log_refresh_delay(Some(start), start + Duration::from_secs(1)), Duration::ZERO);
+        assert_eq!(
+            log_refresh_delay(Some(start), start + Duration::from_millis(13), true),
+            Duration::from_millis(187)
+        );
+        assert_eq!(log_refresh_delay(Some(start), start + Duration::from_secs(1), true), Duration::ZERO);
     }
 
     #[::core::prelude::v1::test]

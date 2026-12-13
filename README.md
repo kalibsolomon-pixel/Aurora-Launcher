@@ -18,6 +18,16 @@ Work in progress. See [docs/aurora/FORK_PLAN.md](docs/aurora/FORK_PLAN.md) for t
 - No third-party metadata servers (no downtime, no delay when MC updates)
 - Automatic redaction of sensitive information (i.e. access tokens) in logs
 
+## Playing on a busy PC or connection
+
+Open **Settings → Gameplay** and choose **Apply preset**. Aurora turns on Competitive mode,
+reduces background work and holds new content downloads until your game closes.
+Choose a speed to keep downloads moving, or use **This session** for a temporary change.
+
+Before joining, click a saved server’s ping to check response times. On Windows, **Check activity**
+shows CPU, available RAM and network traffic. See the [gameplay guide](docs/aurora/GAMEPLAY.md)
+for per-instance Java tuning, app CPU checks and bandwidth settings.
+
 ## Building
 
 ```sh

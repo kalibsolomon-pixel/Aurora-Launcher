@@ -182,8 +182,10 @@ pub fn memory_arguments(
     configured: Option<(u32, u32)>,
     performance: Option<(HostMemory, u32)>,
     flags: &[String],
+    inherited: InheritedHeap,
 ) -> Vec<String> {
     let configured = configured.map(|(min, max)| (min, max.max(min).max(128)));
+    let performance = performance.filter(|_| inherited == InheritedHeap::default());
     let preset = performance.map_or_else(Vec::new, |(host, java)| {
         launch_gc_arguments(host, configured.map(|(_, max)| max), java, flags)
     });
@@ -196,7 +198,8 @@ pub fn memory_arguments(
         return preset;
     }
     let mut arguments = Vec::with_capacity(2 + preset.len());
-    let min_fits = custom_max.is_none_or(|value| heap_mib(value).is_some_and(|size| min <= size));
+    let min_fits = inherited.permits_minimum(min)
+        && custom_max.is_none_or(|value| heap_mib(value).is_some_and(|size| min <= size));
     if min_fits && !has_initial_heap_flag(flags.iter().chain(&preset).map(String::as_str)) {
         arguments.push(format!("-Xms{min}m"));
     }
@@ -216,7 +219,7 @@ pub fn launch_gc_arguments(
     flags: &[String],
 ) -> Vec<String> {
     let args = flags.iter().map(String::as_str);
-    if has_conflicting_collector_flag(args.clone()) {
+    if has_conflicting_collector_flag(args.clone()) || args.clone().any(options_file) {
         return Vec::new();
     }
     let custom_max = custom_maximum(flags);
@@ -240,6 +243,143 @@ pub fn launch_gc_arguments(
                 || arg.starts_with("-XX:ZUncommitDelay=")
         });
     gc_preset_arguments(preset, heap)
+}
+
+/// Size Java's worker pools for roughly three quarters of the available logical CPUs.
+/// This is an opt-in tradeoff for busy desktops. It neither changes affinity nor reserves cores.
+pub fn reduced_processor_count(available: usize) -> Option<usize> {
+    (available >= 6).then(|| available - available.div_ceil(4))
+}
+
+// Options files may choose a collector and thread counts. Never open or expand their paths.
+fn options_file(arg: &str) -> bool {
+    arg.starts_with('@') || arg.starts_with("-XX:VMOptionsFile=") || arg.starts_with("-XX:Flags=")
+}
+
+fn overrides_workers(arg: &str) -> bool {
+    if options_file(arg) {
+        return true;
+    }
+    [
+        "-XX:ActiveProcessorCount=",
+        "-XX:ParallelGCThreads=",
+        "-XX:ConcGCThreads=",
+        "-XX:CICompilerCount=",
+        "-Djava.util.concurrent.ForkJoinPool.common.parallelism=",
+        "-Xgcpolicy:",
+    ]
+    .iter()
+    .any(|prefix| arg.starts_with(prefix))
+}
+
+pub fn custom_worker_options(input: &str) -> bool {
+    crate::args::split_command_args(input).map_or(true, |args| args.iter().any(|arg| overrides_workers(arg)))
+}
+
+/// Java accepts both kinds of quotes in environment options, even on Windows.
+/// Treat malformed or unrepresentable values conservatively. Never log or replay them.
+fn environment_matches(options: &std::ffi::OsStr, mut conflicts: impl FnMut(&str) -> bool) -> bool {
+    let Some(options) = options.to_str() else {
+        return true;
+    };
+    let mut arg = String::new();
+    let mut quote = None;
+    for ch in options.chars() {
+        match quote {
+            Some(end) if ch == end => quote = None,
+            None if matches!(ch, '\'' | '"') => quote = Some(ch),
+            None if ch.is_ascii_whitespace() => {
+                if conflicts(&arg) {
+                    return true;
+                }
+                arg.clear();
+            },
+            _ => arg.push(ch),
+        }
+    }
+    quote.is_some() || conflicts(&arg)
+}
+
+/// HotSpot reads _JAVA_OPTIONS after command-line arguments. A late explicit
+/// maximum or initial size can invalidate the launcher's earlier -Xms. Other
+/// environment sources precede the command line and cannot replace its -Xmx.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct InheritedHeap {
+    maximum_mib: Option<u32>,
+    initial_mib: Option<u32>,
+}
+
+impl InheritedHeap {
+    pub fn read() -> Self {
+        std::env::var_os("_JAVA_OPTIONS").as_deref().map(Self::parse).unwrap_or_default()
+    }
+
+    fn parse(options: &std::ffi::OsStr) -> Self {
+        let mut result = Self::default();
+        let malformed = environment_matches(options, |arg| {
+            if let Some(value) = maximum_value(arg) {
+                result.maximum_mib = heap_mib(value);
+            } else if let Some(value) = arg.strip_prefix("-Xms").or_else(|| arg.strip_prefix("-XX:InitialHeapSize=")) {
+                result.initial_mib = heap_mib(value);
+            }
+            false // Visit every option. The final value wins.
+        });
+        if malformed { Self::default() } else { result }
+    }
+
+    pub fn overrides_maximum(self) -> bool {
+        self.maximum_mib.is_some()
+    }
+
+    fn permits_minimum(self, minimum_mib: u32) -> bool {
+        self.maximum_mib.is_none_or(|max| minimum_mib <= max)
+            && self.initial_mib.is_none_or(|initial| minimum_mib <= initial)
+    }
+}
+
+fn inherited_option(conflicts: fn(&str) -> bool) -> bool {
+    ["JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .any(|value| environment_matches(&value, conflicts))
+}
+
+pub fn inherited_worker_options() -> bool {
+    inherited_option(overrides_workers)
+}
+
+fn conflicts_with_gc_preset(arg: &str) -> bool {
+    options_file(arg)
+        || has_conflicting_collector_flag([arg])
+        || has_initial_heap_flag([arg])
+        || maximum_value(arg).is_some()
+        || relative_maximum(arg)
+        || arg.starts_with("-XX:MaxRAM=")
+        || arg.starts_with("-XX:SoftMaxHeapSize=")
+        || arg.starts_with("-XX:ZUncommitDelay=")
+        || matches!(arg, "-XX:-AlwaysPreTouch" | "-XX:+AlwaysPreTouch" | "-XX:+ZUncommit")
+}
+
+/// Inherited heap sizes may change the eligible collector and whether pre-touch is safe.
+/// Leave explicit memory settings intact and skip only the automatic performance preset.
+pub fn inherited_gc_options() -> bool {
+    inherited_option(conflicts_with_gc_preset)
+}
+
+pub fn custom_gc_options(input: &str) -> bool {
+    let blocked = |arg: &str| options_file(arg) || has_conflicting_collector_flag([arg]);
+    match crate::args::split_command_args(input) {
+        Ok(flags) => flags.iter().any(|arg| blocked(arg)),
+        Err(_) => input.split_whitespace().any(blocked),
+    }
+}
+
+/// Leave explicit thread sizing alone, including settings inherited from launcher defaults.
+pub fn worker_argument(available: usize, java_major: Option<u32>, flags: &[String]) -> Option<String> {
+    if java_major? < 17 || flags.iter().any(|arg| overrides_workers(arg)) {
+        return None;
+    }
+    reduced_processor_count(available).map(|count| format!("-XX:ActiveProcessorCount={count}"))
 }
 
 /// Reads the machine's total and available memory, or None where that is not possible.
@@ -305,6 +445,121 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_sizing_respects_available_cpus_java_and_manual_choices() {
+        for count in 0..6 {
+            assert!(worker_argument(count, Some(21), &[]).is_none());
+        }
+        assert_eq!(reduced_processor_count(6), Some(4));
+        assert_eq!(reduced_processor_count(28), Some(21));
+        assert_eq!(worker_argument(8, Some(17), &[]).as_deref(), Some("-XX:ActiveProcessorCount=6"));
+        for version in [None, Some(8), Some(16)] {
+            assert!(worker_argument(8, version, &[]).is_none());
+        }
+        for flag in [
+            "-XX:ActiveProcessorCount=4",
+            "-XX:ParallelGCThreads=3",
+            "-Xgcpolicy:gencon",
+        ] {
+            assert!(worker_argument(8, Some(21), &[flag.into()]).is_none());
+        }
+    }
+
+    #[test]
+    fn worker_options_respect_quoted_environment_flags_and_external_options_files() {
+        for input in [
+            "'-XX:ConcGCThreads=2' -Xms1g",
+            r#"-Dlabel="my game" "-XX:ActiveProcessorCount=6""#,
+            "-Xmx4g\t-XX:CICompilerCount=3",
+            "-Djava.util.concurrent.ForkJoinPool.common.parallelism=6",
+            r#"@"C:\My Files\java.txt""#,
+            "-XX:VMOptionsFile=custom.txt",
+            "-XX:Flags=hotspot.conf",
+            "-Dunterminated='example",
+        ] {
+            assert!(environment_matches(input.as_ref(), overrides_workers));
+        }
+        for input in [
+            "",
+            "-Xmx4g",
+            r#"-Dlabel="a -XX:ParallelGCThreads=3 example""#,
+            "-Dmail=a@b",
+        ] {
+            assert!(!environment_matches(input.as_ref(), overrides_workers));
+        }
+        assert!(custom_worker_options(r#""-XX:ActiveProcessorCount=6""#));
+        assert!(custom_worker_options("@options"));
+        assert!(!custom_worker_options(r#"-Dlabel="test -XX:ActiveProcessorCount=6""#));
+    }
+
+    #[test]
+    fn inherited_collectors_and_heap_limits_block_the_automatic_preset_only() {
+        for options in [
+            "-XX:+UseSerialGC",
+            "'-XX:-UseZGC'",
+            "-Xgcpolicy:balanced",
+            "-Xms1g",
+            "-Xmx3g",
+            "-XX:MaxRAMPercentage=25",
+            "-XX:-AlwaysPreTouch",
+            "-XX:SoftMaxHeapSize=1g",
+            r#"@"runtime defaults.txt""#,
+            "-XX:VMOptionsFile=options",
+            "-XX:Flags=other",
+            "-Dname='missing quote",
+        ] {
+            assert!(environment_matches(options.as_ref(), conflicts_with_gc_preset));
+        }
+        for options in [
+            "-Dlabel='test -XX:+UseZGC -Xmx1g'",
+            "-XX:ActiveProcessorCount=4",
+            "-Dname=a@b",
+        ] {
+            assert!(!environment_matches(options.as_ref(), conflicts_with_gc_preset));
+        }
+        assert!(!environment_matches("-XX:+UseSerialGC".as_ref(), overrides_workers));
+        assert!(custom_gc_options(r#""-XX:+UseSerialGC" -Xmx2g"#));
+        assert!(!custom_gc_options(r#"-Dname="my -XX:+UseG1GC" -Xmx1g"#));
+        let host = HostMemory {
+            total_mib: 16384,
+            available_mib: 8192,
+        };
+        for external in ["@options", "-XX:VMOptionsFile=runtime", "-XX:Flags=other"] {
+            assert_eq!(
+                memory_arguments(Some((512, 4096)), Some((host, 25)), &[external.into()], InheritedHeap::default()),
+                ["-Xms512m", "-Xmx4096m"]
+            );
+        }
+    }
+
+    #[test]
+    fn late_java_heap_limits_only_omit_an_incompatible_generated_minimum() {
+        let launch = |options: &str| {
+            let inherited = InheritedHeap::parse(options.as_ref());
+            memory_arguments(Some((512, 4096)), None, &[], inherited)
+        };
+        for options in [
+            "-Xmx384m",
+            "'-XX:MaxHeapSize=384m'",
+            "-Xmx3g -Xmx384m",
+            "-XX:InitialHeapSize=128m",
+        ] {
+            assert_eq!(launch(options), ["-Xmx4096m"]);
+        }
+        for options in [
+            "-Xmx512m",
+            "-Xmx384m -Xmx2g",
+            "-XX:InitialHeapSize=1g",
+            "-XX:MaxRAMPercentage=25",
+            "-Dlabel='example -Xmx256m'",
+            "-Dname='missing quote",
+        ] {
+            assert_eq!(launch(options), ["-Xms512m", "-Xmx4096m"]);
+        }
+        assert!(InheritedHeap::parse("-Xmx2048m".as_ref()).overrides_maximum());
+        assert!(!InheritedHeap::parse("-Xms256m".as_ref()).overrides_maximum());
+    }
+
+    #[test]
     fn memory_advice_only_yields_to_actual_maximum_flags() {
         assert!(overrides_heap_maximum(r#"-Dname="test world" "-Xmx2g""#));
         assert!(overrides_heap_maximum("-XX:MaxHeapSize=2048M"));
@@ -324,7 +579,7 @@ mod tests {
         };
         let launch = |flags: &[&str]| {
             let flags: Vec<_> = flags.iter().map(|flag| flag.to_string()).collect();
-            memory_arguments(Some((512, 8192)), Some((host, 25)), &flags)
+            memory_arguments(Some((512, 8192)), Some((host, 25)), &flags, InheritedHeap::default())
         };
         assert_eq!(launch(&["-XX:MaxRAMPercentage=12.5"]), ["-XX:+UseZGC"]);
         assert_eq!(launch(&["-XX:MaxRAMPercentage=25", "-XX:MaxRAMPercentage=6.25"])[0], "-XX:+UseG1GC");

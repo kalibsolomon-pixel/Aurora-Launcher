@@ -17,6 +17,21 @@ use crate::{
     }, manual_download::{ManualCurseforgeDownloadRequest}, meta::{MetadataRequest, MetadataResult}, modal_action::ModalAction, notify_signal::KeepAliveNotifySignalHandle,
 };
 
+/// Replaced when Competitive mode ends or the saved limit changes. The id prevents
+/// a delayed menu action from applying to a later game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadSession {
+    pub id: Uuid,
+    pub saved: schema::backend_config::DownloadLimit,
+    pub current: schema::backend_config::DownloadLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameplayControl {
+    Save(schema::backend_config::CompetitiveConfig),
+    SessionLimit(DownloadSession),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
     Zip,
@@ -236,6 +251,10 @@ pub enum MessageToBackend {
         id: InstanceID,
         mode: PerformanceMode,
     },
+    SetInstanceReduceJavaWorkers {
+        id: InstanceID,
+        enabled: bool,
+    },
     SetInstanceWindow {
         id: InstanceID,
         window: InstanceWindowConfiguration,
@@ -323,6 +342,11 @@ pub enum MessageToBackend {
     },
     RequestLoadServers {
         id: InstanceID,
+    },
+    CheckServerConnection {
+        id: InstanceID,
+        address: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<crate::instance::ConnectionCheck>,
     },
     ReorderServers {
         id: InstanceID,
@@ -500,6 +524,7 @@ pub enum MessageToBackend {
     SetDiscordRichPresence {
         config: DiscordRichPresenceConfig,
     },
+    GameplayControl(GameplayControl),
     CreateInstanceShortcut {
         id: InstanceID,
         path: PathBuf
@@ -587,6 +612,21 @@ pub enum MessageToBackend {
 
 #[derive(Debug)]
 pub enum MessageToFrontend {
+    CompetitivePreferences {
+        saved: schema::backend_config::CompetitiveConfig,
+        requested: Option<schema::backend_config::CompetitiveConfig>,
+    },
+    JavaLaunchDefaults {
+        manual_workers: bool,
+        manual_heap: bool,
+        manual_gc: bool,
+        reduced_count: Option<usize>,
+    },
+    GameplayActivity {
+        session: Option<DownloadSession>,
+        quiet_launcher: bool,
+        defer_network: bool,
+    },
     InstanceAdded {
         id: InstanceID,
         name: Ustr,
@@ -646,7 +686,6 @@ pub enum MessageToFrontend {
     },
     Refresh,
     Quit,
-    CloseModal,
     MoveInstanceToTop {
         id: InstanceID,
     },
@@ -764,6 +803,12 @@ pub enum QuickPlayLaunch {
     Singleplayer(OsString),
     Multiplayer(OsString),
     Realms(OsString),
+}
+
+impl QuickPlayLaunch {
+    pub fn is_multiplayer(&self) -> bool {
+        matches!(self, Self::Multiplayer(_) | Self::Realms(_))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1136,6 +1181,7 @@ pub struct RestorePointRestored {
 pub struct BenchmarkVariant {
     pub ephemera_enabled: Option<bool>,
     pub performance_mode: Option<PerformanceMode>,
+    pub reduce_java_workers: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

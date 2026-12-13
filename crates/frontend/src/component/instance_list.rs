@@ -144,6 +144,10 @@ impl InstanceList {
         self.has_pinned
     }
 
+    pub fn has_matches(&self) -> bool {
+        !self.filtered_indices.is_empty()
+    }
+
     fn refresh_metadata(&mut self, cx: &App) {
         let config = InterfaceConfig::get(cx);
         let mut tags = std::collections::BTreeMap::new();
@@ -160,7 +164,7 @@ impl InstanceList {
 
     fn rebuild_filtered(&mut self, cx: &App) {
         let config = InterfaceConfig::get(cx);
-        let query = self.search_query.trim().to_ascii_lowercase();
+        let query = self.search_query.trim().to_lowercase();
         let indices = self
             .items
             .iter()
@@ -179,15 +183,15 @@ impl InstanceList {
                 if query.is_empty() {
                     return true;
                 }
-                item.name.to_ascii_lowercase().contains(&query)
+                item.name.to_lowercase().contains(&query)
                     || item.configuration.minecraft_version.to_ascii_lowercase().contains(&query)
                     || item.configuration.loader.pretty_name().to_ascii_lowercase().contains(&query)
                     || item
                         .configuration
                         .group
                         .as_deref()
-                        .is_some_and(|g| g.to_ascii_lowercase().contains(&query))
-                    || tags.iter().any(|t| t.to_ascii_lowercase().contains(&query))
+                        .is_some_and(|g| g.to_lowercase().contains(&query))
+                    || tags.iter().any(|t| t.to_lowercase().contains(&query))
             })
             .map(|(idx, _)| idx);
         // Float pinned instances first while preserving existing order inside each group.
@@ -198,14 +202,6 @@ impl InstanceList {
     }
 
     pub fn render_cards(&self, cx: &mut Context<TableState<Self>>) -> AnyElement {
-        if self.filtered_indices.is_empty() {
-            return div()
-                .p(SPACE_3)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t::common::no_results())
-                .into_any_element();
-        }
         let mut pinned = Vec::new();
         let mut by_group = IndexMap::<Option<Arc<str>>, Vec<Div>>::default();
         for &idx in &self.filtered_indices {
@@ -334,10 +330,6 @@ impl InstanceList {
                 })
                 .child(group_name.clone())
                 .child(h_flex()
-                    .child(Button::new((group_name.clone(), 0x23B40E19))
-                        .ghost()
-                        .small()
-                        .icon(PandoraIcon::EllipsisVertical))
                     .child(Button::new((group_name.clone(), 0x23B40E18))
                         .ghost()
                         .small()

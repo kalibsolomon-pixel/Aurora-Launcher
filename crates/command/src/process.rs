@@ -9,12 +9,22 @@ enum ProcessTerminateState {
     Killed,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GamePriority {
+    Unmanaged,
+    Normal,
+    Raised,
+}
+
 #[derive(Debug)]
 pub struct PandoraProcess {
     #[cfg(unix)]
     pub(crate) pid: libc::pid_t,
     #[cfg(windows)]
     pub(crate) process_handle: windows::Win32::Foundation::HANDLE,
+    #[cfg(windows)]
+    game_priority: GamePriority,
 
     terminate_state: ProcessTerminateState,
     exit_status: Option<PandoraExitStatus>,
@@ -27,6 +37,10 @@ unsafe impl Sync for PandoraProcess {}
 impl Drop for PandoraProcess {
     fn drop(&mut self) {
         use windows::core::Free;
+        if self.exit_status.is_none() && self.game_priority == GamePriority::Raised {
+            // The launcher can detach from a live child, for example on instance removal.
+            let _ = self.set_game_priority(false);
+        }
         unsafe {
             std::mem::take(&mut self.process_handle).free();
         }
@@ -49,6 +63,7 @@ impl PandoraProcess {
     ) -> Self {
         Self {
             process_handle,
+            game_priority: GamePriority::Unmanaged,
             terminate_state: ProcessTerminateState::Running,
             exit_status: None,
         }
@@ -98,6 +113,38 @@ impl PandoraProcess {
         return unsafe {
             windows::Win32::System::Threading::GetProcessId(self.process_handle)
         };
+    }
+
+    /// The caller identifies direct game launches once. Wrappers and helpers stay unmanaged.
+    #[cfg(windows)]
+    pub fn mark_direct_game(&mut self) {
+        self.game_priority = GamePriority::Normal;
+    }
+
+    /// Only change a normal-priority game, and only undo a change we still own.
+    #[cfg(windows)]
+    pub fn set_game_priority(&mut self, enabled: bool) -> windows::core::Result<()> {
+        use windows::Win32::System::Threading::{
+            ABOVE_NORMAL_PRIORITY_CLASS, GetPriorityClass, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+        };
+        let (expected, requested, next) = match (self.game_priority, enabled) {
+            (GamePriority::Normal, true) => (NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS, GamePriority::Raised),
+            (GamePriority::Raised, false) => (ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, GamePriority::Normal),
+            _ => return Ok(()),
+        };
+        // SAFETY: The original process handle stays open for the entire call, including during Drop.
+        let current = unsafe { GetPriorityClass(self.process_handle) };
+        if current == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        if current != expected.0 {
+            // Another program or the player chose a different priority. Leave this session alone.
+            self.game_priority = GamePriority::Unmanaged;
+            return Ok(());
+        }
+        unsafe { SetPriorityClass(self.process_handle, requested)? };
+        self.game_priority = next;
+        Ok(())
     }
 
     /// Opts the process out of Windows power throttling (EcoQoS), so a game that loses focus or runs on battery keeps
@@ -198,6 +245,54 @@ impl PandoraProcess {
             self.exit_status = Some(PandoraExitStatus(code));
             return Ok(self.exit_status);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use crate::{PandoraCommand, PandoraStdioReadMode, PandoraStdioWriteMode};
+    use windows::Win32::System::Threading::{
+        ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass,
+        NORMAL_PRIORITY_CLASS, SetPriorityClass,
+    };
+
+    #[tokio::test]
+    async fn priority_applies_only_to_the_spawned_child() {
+        // The child runs this test alone and exits when the parent closes the input pipe.
+        if std::env::var_os("AURORA_PRIORITY_TEST_CHILD").is_some() {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            return;
+        }
+
+        let parent = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        let mut command = PandoraCommand::new(std::env::current_exe().unwrap().into_os_string());
+        command.arg("--exact");
+        command.arg("process::tests::priority_applies_only_to_the_spawned_child");
+        command.env("AURORA_PRIORITY_TEST_CHILD", "1");
+        command.stdin(PandoraStdioWriteMode::Pipe);
+        command.stdout(PandoraStdioReadMode::Null);
+        let mut child = command.spawn().await.unwrap();
+        let handle = child.process.process_handle;
+        // Use a known baseline even if the test runner is itself running at reduced priority.
+        unsafe { SetPriorityClass(handle, NORMAL_PRIORITY_CLASS) }.unwrap();
+        child.process.set_game_priority(true).unwrap();
+        assert_eq!(unsafe { GetPriorityClass(handle) }, NORMAL_PRIORITY_CLASS.0);
+
+        child.process.mark_direct_game();
+        child.process.set_game_priority(true).unwrap();
+        assert_eq!(unsafe { GetPriorityClass(handle) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
+        child.process.set_game_priority(false).unwrap();
+        assert_eq!(unsafe { GetPriorityClass(handle) }, NORMAL_PRIORITY_CLASS.0);
+
+        child.process.set_game_priority(true).unwrap();
+        unsafe { SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS) }.unwrap();
+        child.process.set_game_priority(false).unwrap();
+        child.process.set_game_priority(true).unwrap();
+        assert_eq!(unsafe { GetPriorityClass(handle) }, BELOW_NORMAL_PRIORITY_CLASS.0);
+        drop(child.stdin);
+        assert!(child.process.wait().unwrap().success());
+        assert_eq!(unsafe { GetPriorityClass(GetCurrentProcess()) }, parent);
     }
 }
 

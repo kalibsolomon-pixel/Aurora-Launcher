@@ -3,7 +3,9 @@ use std::{
 };
 
 use bridge::{
-    handle::FrontendHandle, message::{MessageToFrontend, QuickPlayLaunch}, modal_action::{ModalAction, ProgressTracker, ProgressTrackerFinishType}, safe_path::SafePath
+    message::QuickPlayLaunch,
+    modal_action::{ModalAction, ProgressTracker, ProgressTrackerFinishType},
+    safe_path::SafePath,
 };
 #[cfg(windows)]
 use command::PandoraArg;
@@ -38,10 +40,10 @@ mod linux_gpu;
 
 #[derive(Clone)]
 pub struct Launcher {
+    gameplay: Arc<aurora::gameplay::Gameplay>,
     meta: Arc<MetadataManager>,
     directories: Arc<LauncherDirectories>,
     launch_wrapper: Arc<Path>,
-    sender: FrontendHandle,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -75,6 +77,10 @@ pub enum LaunchError {
     ForgePostProcessorError,
     #[error("Cancelled by user")]
     CancelledByUser,
+    #[error(
+        "Comparing Java workers requires Java 17 or newer and at least six logical CPUs. Check for custom thread counts or options files in Aurora and your Java environment."
+    )]
+    WorkerComparisonUnavailable,
     #[error("Loader supports the wrong version of Minecraft: {0}")]
     MismatchedLoaderVersions(Arc<str>),
 }
@@ -99,13 +105,17 @@ pub struct PreparedLaunch {
 }
 
 impl Launcher {
-    pub fn new(meta: Arc<MetadataManager>, directories: Arc<LauncherDirectories>, sender: FrontendHandle) -> Self {
+    pub fn new(
+        meta: Arc<MetadataManager>,
+        directories: Arc<LauncherDirectories>,
+        gameplay: Arc<aurora::gameplay::Gameplay>,
+    ) -> Self {
         let launch_wrapper = launch_wrapper::create_wrapper(&directories.temp_dir).into();
         Self {
+            gameplay,
             meta,
             directories,
             launch_wrapper,
-            sender,
         }
     }
 
@@ -114,12 +124,13 @@ impl Launcher {
     /// authentication and mod setup concurrently.
     pub async fn prepare(
         &self,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         dot_minecraft_path: Arc<Path>,
-        instance_info: InstanceConfiguration,
+        mut instance_info: InstanceConfiguration,
         quick_play: Option<QuickPlayLaunch>,
         launch_tracker: &ProgressTracker,
         modal_action: &ModalAction,
+        require_worker_support: bool,
     ) -> Result<PreparedLaunch, LaunchError> {
         log::info!("Preparing launch for {:?}", dot_minecraft_path);
 
@@ -130,7 +141,6 @@ impl Launcher {
         let (version_info, add_vanilla_jar, preloaded_java_path) = tokio::select! {
             result = self.create_launch_version(http_client, modal_action, launch_tracker, &instance_info) => result?,
             _ = modal_action.request_cancel.cancelled() => {
-                self.sender.send(MessageToFrontend::CloseModal);
                 return Err(LaunchError::CancelledByUser);
             }
         };
@@ -168,9 +178,9 @@ impl Launcher {
         }
 
         let mojang_java_binary_future = async {
-            if let Some(java_path) = preloaded_java_path {
+            let java_path = if let Some(java_path) = preloaded_java_path {
                 launch_tracker.add_count(1);
-                Ok(java_path)
+                java_path
             } else {
                 self.load_mojang_java_binary(
                     &self.meta,
@@ -180,34 +190,56 @@ impl Launcher {
                     modal_action,
                     launch_tracker,
                 )
-                .await
-            }
+                .await?
+            };
+            // Probe as soon as Java is ready, while assets and libraries are still loading.
+            let check_workers = instance_info.reduce_java_workers || require_worker_support;
+            let major = if instance_info.performance_mode == PerformanceMode::Performance || check_workers {
+                let launch_wrapper = self.launch_wrapper.clone();
+                let binary = java_path.clone();
+                tokio::task::spawn_blocking(move || java_major_version(&launch_wrapper, &binary))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let reduce_workers = check_workers
+                && worker_policy(
+                    &instance_info,
+                    require_worker_support,
+                    major,
+                    std::thread::available_parallelism().map_or(0, |count| count.get()),
+                    aurora::performance::inherited_worker_options(),
+                )?;
+            Ok::<_, LaunchError>((java_path, major, reduce_workers))
         };
         let load_assets_future =
             self.load_assets(&self.meta, http_client, &dot_minecraft_path, &version_info, modal_action, launch_tracker);
         let load_libraries_future =
             self.load_libraries(http_client, &artifacts, modal_action, launch_tracker);
-        let load_log_configuration = self.load_log_configuration(http_client, version_info.logging.as_ref());
+        let load_log_configuration = self.load_log_configuration(http_client, version_info.logging.as_ref(), modal_action);
 
         log::debug!("Loading java, assets, libraries and log configuration");
 
         let joined = futures::future::try_join4(
-            mojang_java_binary_future.map_err(LaunchError::from),
+            mojang_java_binary_future,
             load_assets_future.map_err(LaunchError::from),
             load_libraries_future.map_err(LaunchError::from),
             load_log_configuration.map(Ok),
         );
 
-        let (java_path, assets_index_name, library_paths, log_configuration) = tokio::select! {
+        let (runtime, assets_index_name, library_paths, log_configuration) = tokio::select! {
             result = joined => result?,
             _ = modal_action.request_cancel.cancelled() => {
-                self.sender.send(MessageToFrontend::CloseModal);
                 return Err(LaunchError::CancelledByUser);
             }
         };
 
+        let (java_path, performance_java_major, reduce_workers) = runtime;
+        instance_info.reduce_java_workers = reduce_workers;
         launch_tracker.add_count(1);
-        crate::verify_cache::flush_if_dirty_background();
+        crate::verify_cache::flush_if_dirty_background(&self.gameplay);
 
         let mut classpath = Vec::with_capacity(library_paths.len());
         let mut native_jars = Vec::new();
@@ -223,7 +255,7 @@ impl Launcher {
             let natives_dir_for_extract = natives_dir.clone();
             let extracted_marker = natives_dir_for_extract.join(".aurora_extracted");
             if !extracted_marker.is_file() {
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = self.gameplay.run_file_work(move |_| {
                     // Only a complete extraction may be marked, otherwise a transient failure would be reused.
                     let mut complete = true;
                     for (library_path, extract_options) in native_jars {
@@ -282,17 +314,6 @@ impl Launcher {
             }
         }
 
-        let performance_java_major = if instance_info.performance_mode == PerformanceMode::Performance {
-            let launch_wrapper = self.launch_wrapper.clone();
-            let binary = java_path.clone();
-            tokio::task::spawn_blocking(move || java_major_version(&launch_wrapper, &binary))
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-
         Ok(PreparedLaunch {
             version_info,
             java_path,
@@ -335,7 +356,6 @@ impl Launcher {
         };
 
         if modal_action.has_requested_cancel() {
-            self.sender.send(MessageToFrontend::CloseModal);
             return Err(LaunchError::CancelledByUser);
         }
 
@@ -349,7 +369,7 @@ impl Launcher {
 
     pub async fn launch(
         &self,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         dot_minecraft_path: Arc<Path>,
         instance_info: InstanceConfiguration,
         quick_play: Option<QuickPlayLaunch>,
@@ -359,14 +379,22 @@ impl Launcher {
         modal_action: &ModalAction,
     ) -> Result<PandoraChild, LaunchError> {
         let prepared = self
-            .prepare(http_client, dot_minecraft_path, instance_info, quick_play, launch_tracker, modal_action)
+            .prepare(
+                http_client,
+                dot_minecraft_path,
+                instance_info,
+                quick_play,
+                launch_tracker,
+                modal_action,
+                false,
+            )
             .await?;
         self.spawn_prepared(prepared, login_info, read_game_output, launch_tracker, modal_action).await
     }
 
     async fn create_launch_version(
         &self,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
         instance_info: &InstanceConfiguration,
@@ -570,7 +598,7 @@ impl Launcher {
 
     async fn create_forgelike_launch_version(
         &self,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
         instance_info: &InstanceConfiguration,
@@ -666,7 +694,7 @@ impl Launcher {
         minecraft_jar_path: &PathBuf,
         java_path: &PathBuf,
         base_version: Arc<MinecraftVersion>,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
         instance_info: &InstanceConfiguration,
@@ -939,7 +967,7 @@ impl Launcher {
         install_profile: ForgeInstallProfileLegacy,
         installer_zip: ArchiveHandle<'_, File>,
         base_version: Arc<MinecraftVersion>,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
         instance_info: &InstanceConfiguration,
@@ -990,8 +1018,8 @@ impl Launcher {
         Ok((Arc::new(version.apply_to(&base_version)), AddVanillaJar::Yes))
     }
 
-    async fn download_sha1(http_client: &reqwest::Client, url: &str) -> Option<Ustr> {
-        let response = http_client
+    async fn download_sha1(http_client: &crate::HttpClientProvider, url: &str) -> Option<Ustr> {
+        let response = http_client.redirecting()
             .get(url)
             .send().await.ok()?;
 
@@ -1004,8 +1032,8 @@ impl Launcher {
         Some(str::from_utf8(&bytes).ok()?.into())
     }
 
-    async fn download_random_mirror(http_client: &reqwest::Client, url: &str) -> Option<Arc<str>> {
-        let response = http_client
+    async fn download_random_mirror(http_client: &crate::HttpClientProvider, url: &str) -> Option<Arc<str>> {
+        let response = http_client.redirecting()
             .get(url)
             .send().await.ok()?;
 
@@ -1026,7 +1054,7 @@ impl Launcher {
     async fn load_mojang_java_binary(
         &self,
         meta: &MetadataManager,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         configuration: &InstanceConfiguration,
         version_info: &MinecraftVersion,
         modal_action: &ModalAction,
@@ -1132,9 +1160,17 @@ impl Launcher {
             "Verifying integrity of Java Runtime"
         };
 
-        let java_runtime_tracker = modal_action.push_tracker(initial_title.into());
+        let java_runtime_tracker = modal_action.push_download_tracker(initial_title.into());
 
-        let result = do_java_runtime_load(http_client, runtime_component_dir, fresh_install, runtime, &java_runtime_tracker).await;
+        let result = do_java_runtime_load(
+            http_client,
+            &self.gameplay,
+            runtime_component_dir,
+            fresh_install,
+            runtime,
+            &java_runtime_tracker,
+        )
+        .await;
 
         java_runtime_tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
 
@@ -1146,7 +1182,7 @@ impl Launcher {
     async fn load_assets(
         &self,
         meta: &MetadataManager,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         game_dir: &Arc<Path>,
         version_info: &MinecraftVersion,
         modal_action: &ModalAction,
@@ -1161,7 +1197,7 @@ impl Launcher {
         }).await?;
 
         let initial_title = Arc::from("Verifying integrity of game assets");
-        let assets_tracker = modal_action.push_tracker(initial_title);
+        let assets_tracker = modal_action.push_download_tracker(initial_title);
 
         let assets_dir = if assets_index.map_to_resources == Some(true) {
             game_dir.join("resources").into()
@@ -1171,7 +1207,8 @@ impl Launcher {
             self.directories.assets_objects_dir.clone()
         };
 
-        let result = do_asset_objects_load(http_client, assets_index, assets_dir, &assets_tracker).await;
+        let result =
+            do_asset_objects_load(http_client, &self.gameplay, assets_index, assets_dir, &assets_tracker).await;
 
         assets_tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
 
@@ -1184,16 +1221,22 @@ impl Launcher {
 
     async fn load_libraries(
         &self,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         artifacts: &[GameLibraryArtifact],
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
     ) -> Result<Vec<(Ustr, PathBuf)>, LoadLibrariesError> {
         let initial_title = Arc::from("Verifying integrity of game libraries");
-        let libraries_tracker = modal_action.push_tracker(initial_title);
+        let libraries_tracker = modal_action.push_download_tracker(initial_title);
 
-        let result =
-            do_libraries_load(http_client, artifacts, self.directories.libraries_dir.clone(), &libraries_tracker).await;
+        let result = do_libraries_load(
+            http_client,
+            &self.gameplay,
+            artifacts,
+            self.directories.libraries_dir.clone(),
+            &libraries_tracker,
+        )
+        .await;
 
         libraries_tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
 
@@ -1204,8 +1247,9 @@ impl Launcher {
 
     async fn load_log_configuration(
         &self,
-        http_client: &reqwest::Client,
+        http_client: &crate::HttpClientProvider,
         logging: Option<&GameLogging>,
+        modal_action: &ModalAction,
     ) -> Option<OsString> {
         let Some(logging) = logging else {
             return None;
@@ -1231,7 +1275,7 @@ impl Launcher {
         let valid_hash_on_disk = {
             let path = path.clone();
             let expected_size = Some(client.file.size as u64);
-            tokio::task::spawn_blocking(move || {
+            self.gameplay.run_file_work(move |_| {
                 crate::verify_cache::check_verified_sha1(&path, expected_hash, expected_size)
             }).await.unwrap()
         };
@@ -1240,7 +1284,10 @@ impl Launcher {
             return Some(expand_logging_argument(client.argument.as_str(), &path));
         }
 
-        let Ok(bytes) = download_bytes_with_retry(http_client, client.file.url.as_str()).await else {
+        let tracker = modal_action.push_download_tracker("Downloading log configuration".into());
+        let result = download_bytes_with_retry(http_client, client.file.url.as_str(), &self.gameplay).await;
+        tracker.set_finished(ProgressTrackerFinishType::Fast);
+        let Ok(bytes) = result else {
             log::error!("Failed to download log configuration");
             return None;
         };
@@ -1257,7 +1304,7 @@ impl Launcher {
         }
 
         let write_path = path.clone();
-        let written = tokio::task::spawn_blocking(move || {
+        let written = self.gameplay.run_file_work(move |_| {
             let res = std::fs::write(&write_path, &bytes);
             if res.is_ok() {
                 crate::verify_cache::record_verified_sha1(&write_path, expected_hash);
@@ -1504,18 +1551,47 @@ fn java_major_version(launch_wrapper: &Path, binary: &Path) -> Option<u32> {
     Some(major)
 }
 
+/// A second instance can be preparing while the first is in a match. Check the shared budget
+/// between reads, even for a download started before the first game opened.
+async fn read_launch_file(
+    mut response: reqwest::Response,
+    gameplay: &aurora::gameplay::Gameplay,
+) -> Result<bytes::Bytes, reqwest::Error> {
+    let Some(first) = response.chunk().await? else {
+        return Ok(bytes::Bytes::new());
+    };
+    gameplay.pace(first.len()).await;
+    let Some(second) = response.chunk().await? else {
+        return Ok(first);
+    };
+    let mut body = bytes::BytesMut::with_capacity(first.len() + second.len());
+    body.extend_from_slice(&first);
+    gameplay.pace(second.len()).await;
+    body.extend_from_slice(&second);
+    while let Some(chunk) = response.chunk().await? {
+        gameplay.pace(chunk.len()).await;
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
 /// Downloads bytes from `url` with HTTP status validation and bounded exponential-backoff retry
 /// on transient network, 429, or 5xx errors.
-async fn download_bytes_with_retry(http_client: &reqwest::Client, url: &str) -> Result<bytes::Bytes, reqwest::Error> {
+async fn download_bytes_with_retry(
+    clients: &dyn aurora::gameplay::DownloadClient,
+    url: &str,
+    gameplay: &aurora::gameplay::Gameplay,
+) -> Result<bytes::Bytes, reqwest::Error> {
     const MAX_ATTEMPTS: u32 = 3;
     let mut attempt = 0u32;
     loop {
         attempt += 1;
+        let (transfer, http_client) = gameplay.begin_request(clients).await;
         match http_client.get(url).send().await {
             Ok(response) => {
                 let status = response.status();
                 if status.is_success() {
-                    match response.bytes().await {
+                    match read_launch_file(response, gameplay).await {
                         Ok(bytes) => return Ok(bytes),
                         Err(err) if attempt < MAX_ATTEMPTS => {
                             log::debug!("Retrying body read for {url} (attempt {attempt}): {err}");
@@ -1534,12 +1610,13 @@ async fn download_bytes_with_retry(http_client: &reqwest::Client, url: &str) -> 
                         Err(err) => err,
                         // 1xx/3xx (such as an unfollowed redirect) aren't errors to reqwest. Return the body
                         // as before; the caller's hash check rejects it.
-                        Ok(response) => return response.bytes().await,
+                        Ok(response) => return read_launch_file(response, gameplay).await,
                     };
                     if !retryable || attempt >= MAX_ATTEMPTS {
                         return Err(err);
                     }
                     let delay = retry_after.unwrap_or_else(|| Duration::from_millis(150 * u64::from(attempt) * u64::from(attempt)));
+                    drop(transfer);
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -1549,6 +1626,7 @@ async fn download_bytes_with_retry(http_client: &reqwest::Client, url: &str) -> 
             },
             Err(err) => return Err(err),
         }
+        drop(transfer);
         tokio::time::sleep(Duration::from_millis(150 * u64::from(attempt) * u64::from(attempt))).await;
     }
 }
@@ -1636,8 +1714,33 @@ const JAVA_DOWNLOAD_CONCURRENCY: usize = 24;
 const ASSET_DOWNLOAD_CONCURRENCY: usize = 48;
 const LIBRARY_DOWNLOAD_CONCURRENCY: usize = 24;
 
+/// Use identical checks in both modes. The callback returns the progress credit for a valid file.
+fn verify_files<T: Send>(
+    files: Vec<T>,
+    parallel: bool,
+    verified_size: impl Fn(&T) -> Option<usize> + Send + Sync,
+) -> (Vec<T>, usize) {
+    let verified = std::sync::atomic::AtomicUsize::new(0);
+    let missing = |file: &T| {
+        if let Some(bytes) = verified_size(file) {
+            verified.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    };
+    let pending = if parallel {
+        crate::ensure_rayon_pool();
+        files.into_par_iter().filter(missing).collect()
+    } else {
+        files.into_iter().filter(missing).collect()
+    };
+    (pending, verified.into_inner())
+}
+
 async fn do_java_runtime_load(
-    http_client: &reqwest::Client,
+    http_client: &crate::HttpClientProvider,
+    gameplay: &aurora::gameplay::Gameplay,
     runtime_component_dir: PathBuf,
     fresh_install: bool,
     runtime: Arc<JavaRuntimeComponentManifest>,
@@ -1703,34 +1806,23 @@ async fn do_java_runtime_load(
     }
     java_runtime_tracker.set_total(total_size as usize);
 
-    // Single batched parallel verification pass on blocking workers instead of spawning hundreds of futures.
-    let (missing, verified_bytes) = tokio::task::spawn_blocking(move || {
+    let (missing, verified_bytes) = gameplay.run_file_work(move |parallel| {
         for dir in dirs_to_create {
             let _ = std::fs::create_dir_all(dir);
         }
         if fresh_install {
-            return (files, 0u64);
+            return (files, 0);
         }
-        crate::ensure_rayon_pool();
-        let verified_sum = std::sync::atomic::AtomicU64::new(0);
-        let missing: Vec<JavaFileWork> = files
-            .into_par_iter()
-            .filter(|work| {
-                if crate::verify_cache::check_verified_sha1(&work.path, work.expected_hash, Some(work.raw_size)) {
-                    verified_sum.fetch_add(work.raw_size, std::sync::atomic::Ordering::Relaxed);
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect();
-        (missing, verified_sum.into_inner())
+        verify_files(files, parallel, |work| {
+            crate::verify_cache::check_verified_sha1(&work.path, work.expected_hash, Some(work.raw_size))
+                .then_some(work.raw_size as usize)
+        })
     })
     .await
     .map_err(std::io::Error::other)?;
 
     if verified_bytes > 0 {
-        java_runtime_tracker.add_count(verified_bytes as usize);
+        java_runtime_tracker.add_count(verified_bytes);
     }
 
     if !missing.is_empty() {
@@ -1752,7 +1844,8 @@ async fn do_java_runtime_load(
         .map_err(std::io::Error::other)?;
 
         let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
-            let bytes = download_bytes_with_retry(http_client, work.download_url.as_str()).await?;
+            let _slot = gameplay.begin_launch_file().await;
+            let bytes = download_bytes_with_retry(http_client, work.download_url.as_str(), gameplay).await?;
             if bytes.len() != work.download_size {
                 return Err(LoadJavaRuntimeError::WrongResponseSize(work.download_size, bytes.len()));
             }
@@ -1765,7 +1858,7 @@ async fn do_java_runtime_load(
             let executable = work.executable;
 
             // Fuse decompression, SHA-1 verification, and buffered write into one blocking pass.
-            tokio::task::spawn_blocking(move || -> Result<(), LoadJavaRuntimeError> {
+            gameplay.run_file_work(move |_| -> Result<(), LoadJavaRuntimeError> {
                 let decompressed;
                 let raw_bytes: &[u8] = if lzma {
                     let mut output = Vec::with_capacity(raw_size);
@@ -1873,7 +1966,8 @@ pub enum LoadAssetObjectsError {
 }
 
 async fn do_asset_objects_load(
-    http_client: &reqwest::Client,
+    http_client: &crate::HttpClientProvider,
+    gameplay: &aurora::gameplay::Gameplay,
     assets_index: Arc<AssetsIndex>,
     assets_objects_dir: Arc<Path>,
     assets_tracker: &ProgressTracker,
@@ -1914,28 +2008,17 @@ async fn do_asset_objects_load(
 
     assets_tracker.set_total(total_size as usize);
 
-    // Verify all ~4,000 objects in a single parallel blocking pass using stat-validated cache.
-    let (missing, verified_bytes) = tokio::task::spawn_blocking(move || {
-        crate::ensure_rayon_pool();
-        let verified_sum = std::sync::atomic::AtomicU64::new(0);
-        let missing: Vec<AssetWork> = work_items
-            .into_par_iter()
-            .filter(|work| {
-                if crate::verify_cache::check_verified_sha1(&work.path, work.expected_hash, Some(work.size)) {
-                    verified_sum.fetch_add(work.size, std::sync::atomic::Ordering::Relaxed);
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect();
-        (missing, verified_sum.into_inner())
+    let (missing, verified_bytes) = gameplay.run_file_work(move |parallel| {
+        verify_files(work_items, parallel, |work| {
+            crate::verify_cache::check_verified_sha1(&work.path, work.expected_hash, Some(work.size))
+                .then_some(work.size as usize)
+        })
     })
     .await
     .map_err(std::io::Error::other)?;
 
     if verified_bytes > 0 {
-        assets_tracker.add_count(verified_bytes as usize);
+        assets_tracker.add_count(verified_bytes);
     }
 
     if missing.is_empty() {
@@ -1965,12 +2048,13 @@ async fn do_asset_objects_load(
     .map_err(std::io::Error::other)?;
 
     let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
+        let _slot = gameplay.begin_launch_file().await;
         let url = format!(
             "https://resources.download.minecraft.net/{}/{}",
             &work.hash_str[..2],
             &work.hash_str
         );
-        let bytes = download_bytes_with_retry(http_client, &url).await?;
+        let bytes = download_bytes_with_retry(http_client, &url, gameplay).await?;
         if bytes.len() != work.size as usize {
             return Err(LoadAssetObjectsError::WrongResponseSize(work.size as usize, bytes.len()));
         }
@@ -1979,32 +2063,18 @@ async fn do_asset_objects_load(
         let path = work.path;
         let size = work.size as usize;
 
-        if bytes.len() < 64 * 1024 {
-            // Tiny assets hash in <15 microseconds inline, avoiding an extra blocking hop.
+        // Verify and write in the same job, including small assets in large batches.
+        gameplay.run_file_work(move |_| -> Result<(), LoadAssetObjectsError> {
             let actual_hash = Sha1::digest(&bytes);
             if expected_hash != *actual_hash {
                 return Err(LoadAssetObjectsError::WrongHash);
             }
-            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                std::fs::write(&path, &bytes)?;
-                crate::verify_cache::record_verified_sha1(&path, expected_hash);
-                Ok(())
-            })
-            .await
-            .map_err(std::io::Error::other)??;
-        } else {
-            tokio::task::spawn_blocking(move || -> Result<(), LoadAssetObjectsError> {
-                let actual_hash = Sha1::digest(&bytes);
-                if expected_hash != *actual_hash {
-                    return Err(LoadAssetObjectsError::WrongHash);
-                }
-                std::fs::write(&path, &bytes)?;
-                crate::verify_cache::record_verified_sha1(&path, expected_hash);
-                Ok(())
-            })
-            .await
-            .map_err(std::io::Error::other)??;
-        }
+            std::fs::write(&path, &bytes)?;
+            crate::verify_cache::record_verified_sha1(&path, expected_hash);
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)??;
 
         assets_tracker.add_count(size);
         Ok(())
@@ -2035,7 +2105,8 @@ pub enum LoadLibrariesError {
 }
 
 async fn do_libraries_load(
-    http_client: &reqwest::Client,
+    http_client: &dyn aurora::gameplay::DownloadClient,
+    gameplay: &aurora::gameplay::Gameplay,
     artifacts: &[GameLibraryArtifact],
     libraries_dir: Arc<Path>,
     libraries_tracker: &ProgressTracker,
@@ -2088,27 +2159,15 @@ async fn do_libraries_load(
 
     libraries_tracker.set_total(total_size);
 
-    // Parallel verification pass over all libraries using stat-validated cache.
-    let (missing, verified_bytes) = tokio::task::spawn_blocking(move || {
-        crate::ensure_rayon_pool();
-        let verified_sum = std::sync::atomic::AtomicUsize::new(0);
-        let missing: Vec<LibraryWork> = work_items
-            .into_par_iter()
-            .filter(|work| {
-                let valid = if let Some(expected_hash) = work.expected_hash {
-                    crate::verify_cache::check_verified_sha1(&work.artifact_path, expected_hash, work.expected_size)
-                } else {
-                    work.artifact_path.is_file()
-                };
-                if valid {
-                    verified_sum.fetch_add(work.tracker_size, std::sync::atomic::Ordering::Relaxed);
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect();
-        (missing, verified_sum.into_inner())
+    let (missing, verified_bytes) = gameplay.run_file_work(move |parallel| {
+        verify_files(work_items, parallel, |work| {
+            let valid = if let Some(expected_hash) = work.expected_hash {
+                crate::verify_cache::check_verified_sha1(&work.artifact_path, expected_hash, work.expected_size)
+            } else {
+                work.artifact_path.is_file()
+            };
+            valid.then_some(work.tracker_size)
+        })
     })
     .await
     .map_err(std::io::Error::other)?;
@@ -2137,8 +2196,9 @@ async fn do_libraries_load(
         .map_err(std::io::Error::other)?;
 
         let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
+            let _slot = gameplay.begin_launch_file().await;
             let _ = work.raw_path;
-            let bytes = download_bytes_with_retry(http_client, work.url.as_str()).await?;
+            let bytes = download_bytes_with_retry(http_client, work.url.as_str(), gameplay).await?;
 
             if let Some(expected_size) = work.expected_size && bytes.len() != expected_size as usize {
                 return Err(LoadLibrariesError::WrongResponseSize(expected_size as usize, bytes.len()));
@@ -2148,7 +2208,7 @@ async fn do_libraries_load(
             let artifact_path = work.artifact_path;
             let tracker_size = work.tracker_size;
 
-            tokio::task::spawn_blocking(move || -> Result<(), LoadLibrariesError> {
+            gameplay.run_file_work(move |_| -> Result<(), LoadLibrariesError> {
                 if let Some(expected_hash) = expected_hash {
                     let actual_hash = Sha1::digest(&bytes);
                     if expected_hash != *actual_hash {
@@ -2393,13 +2453,8 @@ impl LaunchRuleContext {
     }
 }
 
-/// Parse custom flags once so the memory policy and the child JVM see the same values.
-fn instance_jvm_arguments(
-    configuration: &InstanceConfiguration,
-    java_major: Option<u32>,
-    host: Option<aurora::performance::HostMemory>,
-) -> Vec<String> {
-    let user_flags = match &configuration.jvm_flags {
+fn user_jvm_flags(configuration: &InstanceConfiguration) -> Vec<String> {
+    match &configuration.jvm_flags {
         Some(jvm_flags) if jvm_flags.enabled => {
             aurora::args::split_command_args(&jvm_flags.flags).unwrap_or_else(|err| {
                 log::warn!("Invalid JVM flags quoting ({err}); falling back to whitespace split");
@@ -2407,14 +2462,52 @@ fn instance_jvm_arguments(
             })
         },
         _ => Vec::new(),
-    };
+    }
+}
+
+/// Ordinary launches fall back to Java defaults. Comparisons need both sides to be viable.
+fn worker_policy(
+    launch: &InstanceConfiguration,
+    require_worker_support: bool,
+    java_major: Option<u32>,
+    available: usize,
+    inherited_options: bool,
+) -> Result<bool, LaunchError> {
+    // Malformed quoting follows the same conservative rule as the settings page.
+    let supported = !inherited_options
+        && launch
+            .jvm_flags
+            .as_ref()
+            .filter(|flags| flags.enabled)
+            .map_or_else(|| Ok(Vec::new()), |flags| aurora::args::split_command_args(&flags.flags))
+            .is_ok_and(|flags| aurora::performance::worker_argument(available, java_major, &flags).is_some());
+    if require_worker_support && !supported {
+        return Err(LaunchError::WorkerComparisonUnavailable);
+    }
+    Ok(supported && launch.reduce_java_workers)
+}
+
+/// Parse custom flags once so the memory policy and the child JVM see the same values.
+fn instance_jvm_arguments(
+    configuration: &InstanceConfiguration,
+    java_major: Option<u32>,
+    host: Option<aurora::performance::HostMemory>,
+    inherited_heap: aurora::performance::InheritedHeap,
+) -> Vec<String> {
+    let user_flags = user_jvm_flags(configuration);
     let memory = configuration.memory.filter(|m| m.enabled).map(|m| (m.min, m.max));
     let performance = host
         .zip(java_major)
         .filter(|_| configuration.performance_mode == PerformanceMode::Performance);
-    let mut args = aurora::performance::memory_arguments(memory, performance, &user_flags);
+    let mut args = aurora::performance::memory_arguments(memory, performance, &user_flags, inherited_heap);
     if performance.is_some() {
         log::info!("Performance mode (Java {java_major:?}): {args:?}");
+    }
+    if configuration.reduce_java_workers
+        && let Ok(available) = std::thread::available_parallelism()
+        && let Some(flag) = aurora::performance::worker_argument(available.get(), java_major, &user_flags)
+    {
+        args.push(flag);
     }
     args.extend(user_flags);
     args
@@ -2427,7 +2520,87 @@ mod performance_tests {
         loader::Loader,
     };
 
-    use super::{PerformanceMode, instance_jvm_arguments};
+    use super::{PerformanceMode, worker_policy};
+
+    // Isolate launch fixtures from the developer's actual Java environment.
+    fn instance_jvm_arguments(
+        configuration: &InstanceConfiguration,
+        java_major: Option<u32>,
+        host: Option<aurora::performance::HostMemory>,
+    ) -> Vec<String> {
+        super::instance_jvm_arguments(configuration, java_major, host, Default::default())
+    }
+
+    #[test]
+    fn serial_and_parallel_verification_report_the_same_missing_files_and_progress() {
+        for parallel in [false, true] {
+            let files = vec![0usize, 1, 2, 3, 4, 5];
+            let checked = super::verify_files(files, parallel, |size| (size % 2 == 0).then_some(*size));
+            assert_eq!(checked, (vec![1, 3, 5], 6));
+        }
+    }
+
+    /// Run alone with --ignored --nocapture so the process CPU sample covers only this benchmark.
+    #[tokio::test]
+    #[ignore]
+    async fn bench_gameplay_verification() {
+        use std::{fs, time::Instant};
+        use aurora::gameplay::{Gameplay, Limits};
+        use sha1::{Digest, Sha1};
+
+        const FILES: usize = 128;
+        const SIZE: usize = 256 * 1024;
+        // Short runs are noisy for Windows CPU accounting. Repeat the small working set
+        // to get a multi-second sample without filling the temporary directory.
+        const PASSES: usize = 256;
+        let root = std::env::temp_dir().join(format!("aurora-file-bench-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let paths: Vec<_> = (0..FILES).map(|i| root.join(format!("asset-{i}"))).collect();
+        let _cleanup = scopeguard::guard((), |_| {
+            for path in &paths {
+                let _ = fs::remove_file(path);
+            }
+            let _ = fs::remove_dir(&root);
+        });
+        let mut payload = vec![0x5a; SIZE];
+        let mut hashes = Vec::new();
+        for (i, path) in paths.iter().enumerate() {
+            payload[0] = i as u8;
+            fs::write(path, &payload).unwrap();
+            hashes.push(<[u8; 20]>::from(Sha1::digest(&payload)));
+        }
+        let mode = Gameplay::default();
+        crate::ensure_rayon_pool();
+        // Reverse the order in the second pair. Re-read the same 32 MiB to measure verification
+        // under a warm filesystem cache, without using the launcher's cache of prior hashes.
+        for quiet_launcher in [false, true, true, false] {
+            mode.set_limits(Limits {
+                quiet_launcher,
+                ..Default::default()
+            });
+            let work: Vec<_> = paths.iter().cloned().zip(hashes.iter().copied()).cycle().take(FILES * PASSES).collect();
+            #[cfg(windows)]
+            let before = aurora::system_activity::Counters::read();
+            let start = Instant::now();
+            let (missing, bytes) = mode.run_file_work(move |parallel| {
+                super::verify_files(work, parallel, |(path, hash)| {
+                    crate::fs::check_sha1_hash(path, *hash).unwrap().then_some(SIZE)
+                })
+            }).await.unwrap();
+            let elapsed = start.elapsed();
+            assert!(missing.is_empty());
+            assert_eq!(bytes, FILES * SIZE * PASSES);
+            #[cfg(windows)]
+            let cpu = aurora::system_activity::Counters::read().activity_since(&before).launcher_percent;
+            #[cfg(not(windows))]
+            let cpu = None::<f64>;
+            let cpu = cpu.map(|value| format!("{value:.2}%")).unwrap_or_else(|| "unknown".into());
+            eprintln!(
+                "quiet={quiet_launcher} verified={} MiB elapsed={elapsed:?} process_cpu={cpu}",
+                bytes >> 20
+            );
+        }
+    }
 
     const HOST: Option<aurora::performance::HostMemory> = Some(aurora::performance::HostMemory {
         total_mib: 16384,
@@ -2447,6 +2620,54 @@ mod performance_tests {
             flags: jvm_flags.into(),
         });
         configuration
+    }
+
+    #[test]
+    fn worker_comparison_rejects_ineffective_runs_on_either_side() {
+        for reduced in [true, false] {
+            let mut launch = configuration(None, "");
+            launch.reduce_java_workers = reduced;
+            assert_eq!(worker_policy(&launch, true, Some(21), 8, false).unwrap(), reduced);
+            assert!(worker_policy(&launch, true, Some(8), 8, false).is_err());
+            assert!(worker_policy(&launch, true, Some(21), 4, false).is_err());
+            assert!(worker_policy(&launch, true, Some(21), 8, true).is_err());
+            launch.jvm_flags.as_mut().unwrap().flags = "-XX:ParallelGCThreads=2".into();
+            assert!(worker_policy(&launch, true, Some(21), 8, false).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_flag_quoting_skips_tuning_until_the_override_is_fixed_or_disabled() {
+        let mut launch = configuration(None, "-Dlabel=\"unfinished");
+        launch.reduce_java_workers = true;
+        assert!(!worker_policy(&launch, false, Some(21), 8, false).unwrap());
+        assert!(worker_policy(&launch, true, Some(21), 8, false).is_err());
+        launch.jvm_flags.as_mut().unwrap().enabled = false;
+        assert!(worker_policy(&launch, false, Some(21), 8, false).unwrap());
+    }
+
+    #[test]
+    fn inherited_workers_skip_ordinary_tuning_without_changing_saved_settings() {
+        let mut saved = configuration(None, "");
+        saved.reduce_java_workers = true;
+        let mut launch = saved.clone();
+        launch.reduce_java_workers = worker_policy(&launch, false, Some(21), 8, true).unwrap();
+        assert!(!launch.reduce_java_workers);
+        assert!(saved.reduce_java_workers);
+        assert!(instance_jvm_arguments(&launch, Some(21), None).is_empty());
+    }
+
+    #[test]
+    fn worker_sizing_is_independent_of_the_gc_preset() {
+        let mut config = configuration(None, "");
+        config.performance_mode = PerformanceMode::Balanced;
+        config.reduce_java_workers = true;
+        let available = std::thread::available_parallelism().map_or(0, |n| n.get());
+        let expected = aurora::performance::worker_argument(available, Some(21), &[]);
+        assert_eq!(instance_jvm_arguments(&config, Some(21), None), expected.into_iter().collect::<Vec<_>>());
+        assert!(instance_jvm_arguments(&config, Some(8), HOST).is_empty());
+        config.jvm_flags.as_mut().unwrap().flags = "-XX:ActiveProcessorCount=3".into();
+        assert_eq!(instance_jvm_arguments(&config, Some(21), HOST), ["-XX:ActiveProcessorCount=3"]);
     }
 
     #[test]
@@ -2564,6 +2785,272 @@ mod performance_tests {
     }
 
     #[tokio::test]
+    async fn quiet_library_install_checks_hashes_before_writing_and_reuses_verified_files() {
+        use std::{fs, sync::Arc, time::Duration};
+
+        use aurora::gameplay::{Gameplay, Limits};
+        use sha1::{Digest, Sha1};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let root = std::env::temp_dir().join(format!("aurora-library-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("test.jar");
+        let _cleanup = scopeguard::guard((), |_| {
+            let _ = fs::remove_file(&file);
+            let _ = fs::remove_dir(&root);
+        });
+        let mode = Gameplay::default();
+        mode.set_limits(Limits {
+            quiet_launcher: true,
+            ..Limits::default()
+        });
+        let libraries = [super::GameLibraryArtifact {
+            path: "test.jar".into(),
+            url: format!("http://{}/test.jar", listener.local_addr().unwrap()).into(),
+            size: Some(2),
+            sha1: Some(hex::encode(Sha1::digest(b"ok")).into()),
+        }];
+        let modal = super::ModalAction::default();
+        let tracker = modal.push_download_tracker("Test library".into());
+        let install = || super::do_libraries_load(&client, &mode, &libraries, Arc::from(root.as_path()), &tracker);
+        for body in ["no", "ok"] {
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                while lines.next_line().await.unwrap().is_some_and(|line| !line.is_empty()) {}
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}");
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(install(), serve) })
+                .await
+                .unwrap();
+            if body == "no" {
+                assert!(matches!(result, Err(super::LoadLibrariesError::WrongHash)));
+                assert!(!file.exists());
+            } else {
+                assert_eq!(result.unwrap()[0].1, file);
+                assert_eq!(fs::read(&file).unwrap(), b"ok");
+            }
+        }
+        drop(listener);
+        assert_eq!(install().await.unwrap()[0].1, file);
+    }
+
+    #[tokio::test]
+    async fn launch_download_started_before_play_paces_the_remaining_body() {
+        use aurora::gameplay::{Gameplay, Limits};
+        use std::{
+            num::NonZeroU32,
+            time::{Duration, Instant},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            stream.read(&mut req).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            for byte in [1, 2, 3] {
+                stream.write_all(b"1000\r\n").await.unwrap();
+                stream.write_all(&[byte; 4096]).await.unwrap();
+                stream.write_all(b"\r\n").await.unwrap();
+            }
+            stream.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+
+        let mode = Gameplay::default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let _transfer = mode.begin_download().await;
+        let response = client.get(format!("http://{addr}/asset.bin")).send().await.unwrap();
+        mode.set_limits(Limits {
+            download_kbps: NonZeroU32::new(1_000),
+            ..Default::default()
+        });
+        let start = Instant::now();
+        let body = super::read_launch_file(response, &mode).await.unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(87));
+        assert_eq!(body.as_ref(), [[1; 4096], [2; 4096], [3; 4096]].concat());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn after_play_opens_no_socket_until_the_player_releases_the_queue() {
+        use aurora::gameplay::{Gameplay, Limits};
+        use std::{num::NonZeroU32, time::Duration};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/held.bin", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mode = Gameplay::default();
+        let held = Limits {
+            competitive_active: true,
+            pause_new_downloads: true,
+            download_kbps: NonZeroU32::new(250),
+            ..Default::default()
+        };
+        mode.set_limits(held);
+        // Cancelling a benchmark must release its nested launch before the match ends.
+        let benchmark = bridge::modal_action::ModalAction::default();
+        let launch = benchmark.child_with_shared_progress();
+        let mut cancelled =
+            std::pin::pin!(launch.cancellable_download(super::download_bytes_with_retry(&client, &url, &mode,)));
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        benchmark.request_cancel.cancel();
+        assert!(matches!(futures::poll!(&mut cancelled), std::task::Poll::Ready(None)));
+
+        let mut waiting = std::pin::pin!(super::download_bytes_with_retry(&client, &url, &mode));
+        tokio::select! {
+            _ = listener.accept() => panic!("network activity during the hold"),
+            _ = &mut waiting => panic!("held download finished early"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        mode.set_limits(Limits {
+            pause_new_downloads: false,
+            ..held
+        });
+        let respond = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            while lines.next_line().await.unwrap().is_some_and(|line| !line.is_empty()) {}
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+        let (body, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(waiting, respond) })
+            .await
+            .unwrap();
+        assert_eq!(body.unwrap().as_ref(), b"ok");
+    }
+
+    #[tokio::test]
+    async fn after_play_shares_one_budget_across_connections_open_before_the_match() {
+        use aurora::gameplay::{Gameplay, Limits};
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/open.bin", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mode = Gameplay::default();
+        let requests =
+            futures::future::try_join_all((0..4).map(|_| super::download_bytes_with_retry(&client, &url, &mode)));
+        let serve = async {
+            let mut sockets = Vec::new();
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                while lines.next_line().await.unwrap().is_some_and(|line| !line.is_empty()) {}
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                sockets.push(socket);
+            }
+            let started = Instant::now();
+            mode.set_limits(Limits {
+                competitive_active: true,
+                pause_new_downloads: true,
+                download_kbps: schema::backend_config::DownloadLimit::AfterPlay.kbps(),
+                ..Default::default()
+            });
+            for mut socket in sockets {
+                socket.write_all(&[42; 4096]).await.unwrap();
+            }
+            started
+        };
+        let (files, started) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(requests, serve) })
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        let files = files.unwrap();
+        assert_eq!(files.len(), 4);
+        assert!(files.iter().all(|data| data.as_ref() == [42; 4096]));
+        // 16 KiB at 250 kbps takes 524 ms. Four independent budgets would finish in 131 ms.
+        assert!(
+            elapsed >= Duration::from_millis(520),
+            "active requests exceeded their shared cap: {elapsed:?}"
+        );
+        println!("Four open downloads, 16384 bytes after entering play: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn launch_download_chooses_the_current_pool_after_waiting_and_on_retry() {
+        use aurora::gameplay::{DownloadClient, Gameplay, Limits};
+        use std::{num::NonZeroU32, time::Duration};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        struct Pools;
+        impl DownloadClient for Pools {
+            fn for_download(&self, limited: bool) -> reqwest::Client {
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .user_agent(if limited { "paced" } else { "normal" })
+                    .build()
+                    .unwrap()
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/asset.bin", listener.local_addr().unwrap());
+        let mode = Gameplay::default();
+        let limited = Limits {
+            download_kbps: NonZeroU32::new(250),
+            ..Default::default()
+        };
+        let mut busy = Some(mode.begin_download().await);
+        mode.set_limits(limited);
+        let mut request = std::pin::pin!(super::download_bytes_with_retry(&Pools, &url, &mode));
+        tokio::select! {
+            _ = listener.accept() => panic!("queued request reached the network"),
+            _ = &mut request => panic!("download bypassed the queue"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        mode.set_limits(Default::default());
+        let server = async {
+            for expected in ["normal", "paced"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                let mut agent = None;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("user-agent: ") {
+                        agent = Some(value.to_owned());
+                    }
+                }
+                assert_eq!(agent.as_deref(), Some(expected));
+                if expected == "normal" {
+                    mode.set_limits(limited);
+                    drop(busy.take());
+                    socket
+                        .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                } else {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let (body, _) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(request, server) })
+            .await
+            .unwrap();
+        assert_eq!(body.unwrap().as_ref(), b"ok");
+    }
+
+    #[tokio::test]
     async fn download_bytes_with_retry_recovers_from_503() {
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2590,7 +3077,7 @@ mod performance_tests {
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("http://{addr}/asset.bin");
-        let body = super::download_bytes_with_retry(&client, &url).await.unwrap();
+        let body = super::download_bytes_with_retry(&client, &url, &Default::default()).await.unwrap();
         assert_eq!(body.as_ref(), b"hello world");
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         server.await.unwrap();
@@ -2661,27 +3148,84 @@ mod performance_tests {
             .pool_max_idle_per_host(32)
             .build()
             .unwrap();
+        let mode = aurora::gameplay::Gameplay::default();
+        let download = |count| {
+            futures::stream::iter(urls.iter().take(count))
+                .map(|url| super::download_bytes_with_retry(&new_client, url, &mode))
+                .buffer_unordered(48)
+                .try_fold(0usize, |acc, bytes| async move { Ok(acc + bytes.len()) })
+        };
         let t1 = std::time::Instant::now();
-        let new_total: usize = futures::stream::iter(urls.iter().cloned())
-            .map(|url| {
-                let c = new_client.clone();
-                async move {
-                    let b = super::download_bytes_with_retry(&c, &url).await?;
-                    Ok::<usize, reqwest::Error>(b.len())
-                }
-            })
-            .buffer_unordered(48)
-            .try_fold(0usize, |acc, n| async move { Ok(acc + n) })
-            .await
-            .unwrap();
+        let new_total = download(urls.len()).await.unwrap();
         let new_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
-        server.abort();
         assert_eq!(old_total, new_total);
         println!(
             "BENCH downloads (240x8KiB @ 8ms RTT): baseline_8way={old_ms:.1}ms optimized_48way={new_ms:.1}ms speedup={:.2}x",
             old_ms / new_ms.max(0.001)
         );
+
+        // Offer roughly one second's worth of small assets at each rate. Include request
+        // latency and queueing in the measurement. A rate change starts without credit.
+        use schema::backend_config::DownloadLimit::*;
+        for limit in [Kbps250, Kbps500, Mbps1, Mbps2, Mbps5, Mbps10] {
+            let kbps = limit.kbps().unwrap();
+            let limits = aurora::gameplay::Limits {
+                competitive_active: true,
+                download_kbps: Some(kbps),
+                ..Default::default()
+            };
+            mode.set_limits(limits);
+            let bytes_per_second = kbps.get() as usize * 125;
+            let count = bytes_per_second.div_ceil(payload_len);
+            #[cfg(windows)]
+            let sample = {
+                let before = std::time::Instant::now();
+                (before, aurora::system_activity::Counters::read())
+            };
+            let start = std::time::Instant::now();
+            let bytes = download(count).await.unwrap();
+            let elapsed = start.elapsed().as_secs_f64();
+            assert_eq!(bytes, count * payload_len);
+            let received = bytes as f64 / 125.0 / elapsed;
+            println!("BENCH {count} assets, cap {kbps} kbps, received {received:.0} kbps");
+            #[cfg(windows)]
+            {
+                // The system sample includes the cost of reading the counters. Bound its duration
+                // by the time inside and outside both reads rather than assuming a fixed tolerance.
+                let end = aurora::system_activity::Counters::read();
+                let outer = sample.0.elapsed().as_secs_f64();
+                let display = end.activity_since(&sample.1).content_mbps.unwrap() * 1_000.0;
+                println!("BENCH Aurora downloads sample {display:.0} kbps");
+                assert!((bytes as f64 / 125.0 / outer - 0.001..=received + 0.001).contains(&display));
+            }
+            assert!(elapsed + 0.002 >= bytes as f64 / bytes_per_second as f64);
+            // Isolate sustained throughput from the round trip per small asset. Use a separate
+            // connection, without a proxy, and check all received bytes outside the timed section.
+            let bulk = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let fresh = aurora::gameplay::Gameplay::default();
+            fresh.set_limits(limits);
+            let url = format!("http://{}/bulk", bulk.local_addr().unwrap());
+            let response = async {
+                let (mut socket, _) = bulk.accept().await.unwrap();
+                let mut request = [0; 1024];
+                socket.read(&mut request).await.unwrap();
+                let header =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {bytes_per_second}\r\nConnection: close\r\n\r\n");
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(&vec![0x41; bytes_per_second]).await.unwrap();
+            };
+            let start = std::time::Instant::now();
+            let (body, _) = tokio::join!(super::download_bytes_with_retry(&new_client, &url, &fresh), response);
+            let elapsed = start.elapsed().as_secs_f64();
+            let body = body.unwrap();
+            assert_eq!(body.len(), bytes_per_second);
+            assert!(body.iter().all(|byte| *byte == 0x41));
+            let received = body.len() as f64 / 125.0 / elapsed;
+            println!("BENCH single file, cap {kbps} kbps, received {received:.0} kbps");
+            assert!(elapsed >= 0.998);
+        }
+        server.abort();
     }
 }
 
@@ -2842,8 +3386,13 @@ impl LaunchContext {
         }
 
         // Available memory can change while downloads and launch preparation are in progress.
-        let host = self.performance_java_major.and_then(|_| aurora::performance::host_memory());
-        for argument in instance_jvm_arguments(&self.configuration, self.performance_java_major, host) {
+        let host = self
+            .performance_java_major
+            .filter(|_| self.configuration.performance_mode == PerformanceMode::Performance)
+            .filter(|_| !aurora::performance::inherited_gc_options())
+            .and_then(|_| aurora::performance::host_memory());
+        let inherited_heap = aurora::performance::InheritedHeap::read();
+        for argument in instance_jvm_arguments(&self.configuration, self.performance_java_major, host, inherited_heap) {
             command.arg(argument);
         }
 

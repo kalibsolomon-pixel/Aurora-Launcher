@@ -152,15 +152,10 @@ impl InstancesPage {
     /// Search, view and Create instance in the page, like every other page's controls, rather than the title bar.
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let search = div()
-            .flex_1()
+            .flex_grow(1.0)
+            .flex_basis(SEARCH_WIDTH)
             .min_w_0()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(rems(36.0))
-                    .min_w(SEARCH_WIDTH)
-                    .child(Input::new(&self.search_input).prefix(PandoraIcon::Search)),
-            );
+            .child(Input::new(&self.search_input).prefix(PandoraIcon::Search).cleanable(true));
         let create_instance = Button::new("create_instance")
             .primary()
             .icon(PandoraIcon::Plus)
@@ -175,27 +170,34 @@ impl InstancesPage {
             .on_click(|_, window, cx| {
                 crate::root::switch_page(crate::ui::PageType::UpdateCenter, &[], window, cx);
             });
-        // wrapping in div makes it not take up the full space of the titlebar
         let select_view = div()
             .child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
 
         h_flex()
             .w_full()
+            .flex_none()
+            .flex_wrap()
             .px(SPACE_3)
             .pt(SPACE_3)
             .gap(SPACE_2)
             .items_center()
             .child(search)
-            .child(select_view)
-            .child(update_center)
-            .child(create_instance)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(SPACE_2)
+                    .child(select_view)
+                    .child(update_center)
+                    .child(create_instance),
+            )
     }
 }
 
 impl Render for InstancesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (all_tags, has_pinned) = self.instance_table.read_with(cx, |table, _| {
-            (table.delegate().all_tags().to_vec(), table.delegate().has_pinned())
+        let (all_tags, has_pinned, has_matches) = self.instance_table.read_with(cx, |table, _| {
+            let list = table.delegate();
+            (list.all_tags().to_vec(), list.has_pinned(), list.has_matches())
         });
 
         let filter_strip = if has_pinned || !all_tags.is_empty() || self.tag_filter != InstanceTagFilter::All {
@@ -235,7 +237,33 @@ impl Render for InstancesPage {
             None
         };
 
-        let body: AnyElement = match InterfaceConfig::get(cx).instances_view_mode {
+        let filtered =
+            self.tag_filter != InstanceTagFilter::All || !self.search_input.read(cx).value().trim().is_empty();
+        let body = match InterfaceConfig::get(cx).instances_view_mode {
+            _ if !has_matches && filtered => {
+                let reset =
+                    Button::new("reset-instance-filters")
+                        .label(t::aurora::clear_filters())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.search_input.update(cx, |state, cx| state.set_value("", window, cx));
+                            this.set_tag_filter(InstanceTagFilter::All, cx);
+                        }));
+                components::filter_empty(t::aurora::no_matching_instances(), reset, cx).into_any_element()
+            },
+            _ if !has_matches => {
+                let import = Button::new("import-first-instance")
+                    .icon(PandoraIcon::Download)
+                    .label(t::import::label())
+                    .on_click(|_, window, cx| crate::root::switch_page(crate::ui::PageType::Import, &[], window, cx));
+                v_flex()
+                    .items_center()
+                    .text_center()
+                    .p(SPACE_3)
+                    .gap(SPACE_3)
+                    .child(t::aurora::welcome_desc())
+                    .child(import)
+                    .into_any_element()
+            },
             InstancesViewMode::Cards => {
                 let cards = self.instance_table.update(cx, |table, cx| {
                     table.delegate().render_cards(cx)

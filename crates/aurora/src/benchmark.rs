@@ -1,5 +1,5 @@
-//! A/B benchmarks: run the same instance twice with two configurations (Ephemera on or off, or two performance
-//! presets) and compare frame times.
+//! A/B benchmarks compare frame times on the same instance with different Ephemera, performance
+//! preset or Java worker settings.
 //!
 //! [`run_ab`] owns the instance's state for the whole comparison. It captures the original state before run A and
 //! restores it when the comparison ends, whether both runs succeed, a run fails, the comparison is cancelled (its
@@ -55,6 +55,8 @@ impl PerformancePreset {
 pub struct BenchmarkConfig {
     pub ephemera_enabled: Option<bool>,
     pub preset: Option<PerformancePreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduce_java_workers: Option<bool>,
 }
 
 impl BenchmarkConfig {
@@ -68,11 +70,31 @@ impl BenchmarkConfig {
         if let Some(preset) = self.preset {
             parts.push(preset.display_name().to_owned());
         }
+        if let Some(reduced) = self.reduce_java_workers {
+            parts.push(
+                if reduced {
+                    "Fewer Java workers"
+                } else {
+                    "Default Java workers"
+                }
+                .to_owned(),
+            );
+        }
         if parts.is_empty() {
             "Current settings".to_owned()
         } else {
             parts.join(", ")
         }
+    }
+}
+
+/// When either run specifies workers, resolve Keep against the same pre-run preference.
+/// Two Keep choices leave ordinary launch fallback rules in place for both runs.
+pub fn worker_choices(choices: [Option<bool>; 2], saved: bool) -> [Option<bool>; 2] {
+    if choices == [None, None] {
+        choices
+    } else {
+        choices.map(|choice| choice.or(Some(saved)))
     }
 }
 
@@ -388,8 +410,8 @@ pub trait BenchmarkTarget {
 
     /// Records everything [`BenchmarkTarget::apply`] can change.
     fn capture(&mut self) -> Result<Self::Snapshot, BenchmarkError>;
-    /// Changes the instance to `config`.
-    fn apply(&mut self, config: &BenchmarkConfig) -> Result<(), BenchmarkError>;
+    /// Apply a run relative to the original settings, including when B keeps a setting changed by A.
+    fn apply(&mut self, config: &BenchmarkConfig, original: &Self::Snapshot) -> Result<(), BenchmarkError>;
     /// Puts the captured state back. Must make sure the game is no longer running first.
     fn restore(&mut self, snapshot: &Self::Snapshot) -> Result<(), BenchmarkError>;
     /// Launches the game, measures one run and stops the game.
@@ -413,6 +435,11 @@ impl<T: BenchmarkTarget> StateGuard<T> {
             target,
             snapshot: Some(snapshot),
         })
+    }
+
+    fn apply(&mut self, config: &BenchmarkConfig) -> Result<(), BenchmarkError> {
+        let original = self.snapshot.as_ref().expect("snapshot is present until finish consumes the guard");
+        self.target.apply(config, original)
     }
 
     pub fn target(&mut self) -> &mut T {
@@ -461,7 +488,7 @@ pub async fn run_ab<T: BenchmarkTarget>(
             if is_cancelled() {
                 return Err(BenchmarkError::Cancelled);
             }
-            guard.target().apply(config)?;
+            guard.apply(config)?;
             results.push(guard.target().run(side, config).await?);
         }
         let metrics_b = results.pop().expect("two runs");
@@ -549,14 +576,10 @@ mod tests {
             Ok(self.state.borrow().clone())
         }
 
-        fn apply(&mut self, config: &BenchmarkConfig) -> Result<(), BenchmarkError> {
+        fn apply(&mut self, config: &BenchmarkConfig, original: &State) -> Result<(), BenchmarkError> {
             let mut state = self.state.borrow_mut();
-            if let Some(enabled) = config.ephemera_enabled {
-                state.ephemera = enabled;
-            }
-            if let Some(preset) = config.preset {
-                state.preset = preset;
-            }
+            state.ephemera = config.ephemera_enabled.unwrap_or(original.ephemera);
+            state.preset = config.preset.unwrap_or(original.preset);
             self.log.borrow_mut().applied.push(*config);
             Ok(())
         }
@@ -614,11 +637,58 @@ mod tests {
     const EPHEMERA_ON: BenchmarkConfig = BenchmarkConfig {
         ephemera_enabled: Some(true),
         preset: None,
+        reduce_java_workers: None,
     };
     const EPHEMERA_OFF: BenchmarkConfig = BenchmarkConfig {
         ephemera_enabled: Some(false),
         preset: Some(PerformancePreset::Performance),
+        reduce_java_workers: None,
     };
+
+    #[test]
+    fn keep_workers_only_uses_the_saved_value_in_an_explicit_comparison() {
+        for saved in [true, false] {
+            assert_eq!(worker_choices([None, None], saved), [None, None]);
+            assert_eq!(worker_choices([None, Some(false)], saved), [Some(saved), Some(false)]);
+            assert_eq!(worker_choices([Some(true), None], saved), [Some(true), Some(saved)]);
+            assert_eq!(worker_choices([Some(false); 2], saved), [Some(false); 2]);
+        }
+    }
+
+    #[test]
+    fn worker_comparisons_have_distinct_labels_and_read_old_history() {
+        let legacy: BenchmarkConfig = serde_json::from_str(r#"{"ephemera_enabled":true,"preset":null}"#).unwrap();
+        assert_eq!(legacy, EPHEMERA_ON);
+        let default = BenchmarkConfig {
+            reduce_java_workers: Some(false),
+            ..Default::default()
+        };
+        let fewer = BenchmarkConfig {
+            reduce_java_workers: Some(true),
+            ..Default::default()
+        };
+        assert!(validate_request(&default, &fewer, 60).is_ok());
+        assert_eq!(default.describe(), "Default Java workers");
+        assert_eq!(fewer.describe(), "Fewer Java workers");
+        assert_eq!(
+            serde_json::from_str::<BenchmarkConfig>(&serde_json::to_string(&fewer).unwrap()).unwrap(),
+            fewer
+        );
+    }
+
+    #[test]
+    fn keep_in_run_b_refers_to_the_pre_benchmark_settings() {
+        let state = original();
+        let log = Rc::new(RefCell::new(Log::default()));
+        let outcome =
+            block_on(run_ab(FakeTarget::new(&state, &log), &EPHEMERA_OFF, &BenchmarkConfig::default(), || {
+                false
+            }))
+            .unwrap();
+        assert_eq!(outcome.metrics_a.avg_fps, 120.0);
+        assert_eq!(outcome.metrics_b.avg_fps, 150.0);
+        assert_eq!(log.borrow().restores, 1);
+    }
 
     #[test]
     fn runs_a_then_b_and_restores_the_original_state() {
@@ -669,12 +739,16 @@ mod tests {
         let mut target = FakeTarget::new(&state, &log);
         target.pending_on = Some(Side::B);
         {
-            let mut future = Box::pin(run_ab(target, &EPHEMERA_OFF, &EPHEMERA_ON, || false));
+            let b = BenchmarkConfig {
+                ephemera_enabled: Some(false),
+                ..Default::default()
+            };
+            let mut future = Box::pin(run_ab(target, &EPHEMERA_OFF, &b, || false));
             let mut cx = Context::from_waker(Waker::noop());
             assert!(future.as_mut().poll(&mut cx).is_pending());
-            // Mid-run the instance carries B's changes on top of A's.
-            assert!(state.borrow().ephemera);
-            assert_eq!(state.borrow().preset, PerformancePreset::Performance);
+            // B keeps the original preset and still needs its Ephemera change undone on drop.
+            assert!(!state.borrow().ephemera);
+            assert_eq!(state.borrow().preset, PerformancePreset::Balanced);
             assert_eq!(log.borrow().applied.len(), 2);
         }
         assert_eq!(log.borrow().restores, 1);

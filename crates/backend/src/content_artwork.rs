@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use bridge::instance::{ContentFolder, InstanceContentSummary, InstanceID};
+use bridge::instance::{ContentFolder, InstanceID};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
@@ -17,7 +17,6 @@ use schema::modrinth::{ModrinthProjectsRequest, ModrinthVersionsFromHashesReques
 
 use crate::{
     BackendState,
-    fs::FolderChanges,
     metadata::items::{ModrinthProjectsMetadataItem, ModrinthVersionsFromHashesMetadataItem},
 };
 
@@ -53,57 +52,63 @@ fn needs_lookup(artwork_dir: &Path, hash: &[u8; 20]) -> bool {
     !recent
 }
 
-/// Finds artwork for content in `summaries` that has none, then reloads the folder when any arrived. Runs in the
-/// background after a content folder loads; failures only mean no artwork.
-pub async fn fill(
-    backend: Arc<BackendState>,
-    id: InstanceID,
-    folder: ContentFolder,
-    summaries: Arc<[InstanceContentSummary]>,
-) {
+/// During play keep one pending lookup per folder, without retaining old summaries or
+/// touching the disk. Only the most recently published list is relevant when play ends.
+pub async fn fill(backend: Arc<BackendState>, id: InstanceID, folder: ContentFolder) {
+    backend.gameplay.wait_for_background().await;
+    let candidates = {
+        let mut state = backend.instance_state.write();
+        let Some(instance) = state.instances.get_mut(id) else {
+            return;
+        };
+        instance.content_state[folder].take_artwork_candidates()
+    };
+    if candidates.is_empty() {
+        return;
+    }
     let artwork_dir = backend.directories.content_meta_dir.join("artwork");
-    let wanted: Vec<[u8; 20]> = {
-        let mut in_flight = IN_FLIGHT.lock();
-        let mut wanted = Vec::new();
-        for summary in summaries.iter().filter(|summary| summary.content_summary.png_icon.is_none()) {
-            let hash = summary.content_summary.hash;
-            if hash != [0; 20] && !in_flight.contains(&hash) && needs_lookup(&artwork_dir, &hash) {
-                in_flight.insert(hash);
-                wanted.push(hash);
-            }
+    let dir = artwork_dir.clone();
+    let Ok(wanted) = backend.gameplay.run_file_work(move |_| {
+        // Never hold the shared in-flight lock across filesystem calls.
+        let mut wanted: Vec<_> = candidates.into_iter().filter(|hash| needs_lookup(&dir, hash)).collect();
+        {
+            let mut in_flight = IN_FLIGHT.lock();
+            wanted.retain(|hash| in_flight.insert(*hash));
         }
-        wanted
+        scopeguard::guard(wanted, |hashes| {
+            let mut in_flight = IN_FLIGHT.lock();
+            for hash in hashes {
+                in_flight.remove(&hash);
+            }
+        })
+    }).await else {
+        return;
     };
     if wanted.is_empty() {
         return;
     }
 
-    let mut found_any = false;
+    let mut saved = FxHashSet::default();
     for batch in wanted.chunks(BATCH) {
+        backend.gameplay.wait_for_background().await;
         match lookup(&backend, &artwork_dir, batch).await {
-            Ok(found) => found_any |= found,
+            Ok(found) => saved.extend(found),
             Err(error) => log::debug!("Unable to look up content artwork on Modrinth: {error}"),
         }
     }
-    {
-        let mut in_flight = IN_FLIGHT.lock();
-        for hash in &wanted {
-            in_flight.remove(hash);
-        }
-    }
-
-    if found_any {
-        for hash in &wanted {
+    if !saved.is_empty() {
+        for hash in &saved {
             backend.mod_metadata_manager.forget(hash);
         }
         if let Some(instance) = backend.instance_state.write().instances.get_mut(id) {
-            instance.mark_content_dirty(&backend, folder, FolderChanges::all_dirty(), true);
+            let changes = instance.content_state[folder].artwork_changes(&saved);
+            instance.mark_content_dirty(&backend, folder, changes, true);
         }
     }
 }
 
-/// Looks up one batch of hashes and caches what it finds. Returns whether any icon was saved.
-async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 20]]) -> Result<bool, String> {
+/// Returns only hashes whose icons were successfully written.
+async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>, String> {
     let request = ModrinthVersionsFromHashesRequest {
         hashes: hashes.iter().map(|hash| Arc::from(hex::encode(hash))).collect(),
         algorithm: "sha1".into(),
@@ -126,6 +131,7 @@ async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 
         let request = ModrinthProjectsRequest {
             ids: project_ids.into(),
         };
+        backend.gameplay.wait_for_background().await;
         let projects = backend
             .meta
             .fetch(ModrinthProjectsMetadataItem(&request))
@@ -139,7 +145,9 @@ async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 
     };
 
     let artwork_dir_owned = artwork_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || std::fs::create_dir_all(&artwork_dir_owned))
+    backend
+        .gameplay
+        .run_file_work(move |_| std::fs::create_dir_all(&artwork_dir_owned))
         .await
         .map_err(|err| err.to_string())?
         .map_err(|error| error.to_string())?;
@@ -166,21 +174,22 @@ async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 
 
     use futures::StreamExt;
     let artwork_dir_arc: Arc<Path> = Arc::from(artwork_dir);
-    let results: Vec<bool> = futures::stream::iter(url_to_hashes.into_iter())
+    let results: Vec<Vec<[u8; 20]>> = futures::stream::iter(url_to_hashes.into_iter())
         .map(|(url, group_hashes)| {
             let client = client.clone();
             let artwork_dir = Arc::clone(&artwork_dir_arc);
             async move {
-                let icon = download_icon(&client, &url).await;
-                tokio::task::spawn_blocking(move || {
-                    let mut group_found = false;
+                let bytes = download_icon(&backend.gameplay, &client, &url).await;
+                backend.gameplay.run_file_work(move |_| {
+                    let icon = bytes.as_deref().and_then(crate::mod_metadata::load_icon_bytes);
+                    let mut group_found = Vec::new();
                     match icon {
                         Some(icon) => {
                             for hash in group_hashes {
                                 let hex = hex::encode(hash);
                                 if crate::fs::write_atomic(&artwork_dir.join(format!("{hex}.png")), &icon).is_ok() {
                                     _ = std::fs::remove_file(missing_marker(&artwork_dir, &hash));
-                                    group_found = true;
+                                    group_found.push(hash);
                                 }
                             }
                         },
@@ -193,16 +202,16 @@ async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 
                     group_found
                 })
                 .await
-                .unwrap_or(false)
+                .unwrap_or_default()
             }
         })
-        .buffer_unordered(12)
+        .buffer_unordered(if backend.gameplay.quiet() { 1 } else { 12 })
         .collect()
         .await;
 
     if !missing_hashes.is_empty() {
         let artwork_dir = Arc::clone(&artwork_dir_arc);
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = backend.gameplay.run_file_work(move |_| {
             for hash in missing_hashes {
                 _ = crate::fs::write_atomic(&missing_marker(&artwork_dir, &hash), b"");
             }
@@ -210,22 +219,95 @@ async fn lookup(backend: &Arc<BackendState>, artwork_dir: &Path, hashes: &[[u8; 
         .await;
     }
 
-    Ok(results.into_iter().any(|found| found))
+    Ok(results.into_iter().flatten().collect())
 }
 
-/// Downloads an icon and normalises it to the 64×64 PNG bundled icons use. Anything that is not a decodable image
-/// within `MAX_ICON_BYTES` is ignored.
-async fn download_icon(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
-    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
-    if response.content_length().is_some_and(|length| length as usize > MAX_ICON_BYTES) {
+/// A pause discards a partial icon. It must never create a week-long missing-icon marker.
+async fn download_icon(gameplay: &aurora::gameplay::Gameplay, client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+    loop {
+        gameplay.wait_for_background().await;
+        let request = async {
+            let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+            read_icon(response, MAX_ICON_BYTES).await
+        };
+        if let Some(result) = gameplay.until_network_paused(request).await {
+            return result;
+        }
+    }
+}
+
+/// Stop reading as soon as an icon exceeds the limit, even without a Content-Length header.
+async fn read_icon(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    if response.content_length().is_some_and(|length| length > limit as u64) {
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
-    if bytes.len() > MAX_ICON_BYTES {
-        return None;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > limit - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    tokio::task::spawn_blocking(move || crate::mod_metadata::load_icon_bytes(&bytes).map(|icon| icon.to_vec()))
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn paused_icon_drops_the_partial_response_then_retries_after_play() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/icon", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let gameplay = aurora::gameplay::Gameplay::default();
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 512];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc").await.unwrap();
+            gameplay.set_limits(aurora::gameplay::Limits {
+                defer_network: true,
+                ..Default::default()
+            });
+            // A client dropping an unread response can send either FIN or RST.
+            assert!(!matches!(stream.read(&mut buffer).await, Ok(n) if n > 0));
+            assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+            gameplay.set_limits(Default::default());
+            let (mut retry, _) = listener.accept().await.unwrap();
+            assert!(retry.read(&mut buffer).await.unwrap() > 0);
+            retry.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n123456").await.unwrap();
+        };
+        let ((), icon) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(server, download_icon(&gameplay, &client, &url))
+        })
         .await
-        .ok()
-        .flatten()
+        .unwrap();
+        assert_eq!(icon.unwrap(), b"123456");
+    }
+
+    #[tokio::test]
+    async fn oversized_chunked_icon_stops_before_the_next_chunk() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/icon", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 512];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n2\r\n56\r\n")
+                .await
+                .unwrap();
+            // Never send the terminating chunk. The reader has enough information to stop.
+            std::future::pending::<()>().await;
+        };
+        let download = async { read_icon(client.get(url).send().await.unwrap(), 5).await };
+        tokio::select! {
+            _ = server => unreachable!(),
+            result = download => assert_eq!(result, None),
+            _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("still reading an oversized icon"),
+        }
+    }
 }

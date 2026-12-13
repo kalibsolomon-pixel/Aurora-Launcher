@@ -7,7 +7,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::UNIX_EPOCH,
@@ -33,17 +33,18 @@ pub struct VerifiedFileCache {
     entries: RwLock<FxHashMap<PathBuf, VerifiedEntry>>,
     dirty: AtomicBool,
     saving: AtomicBool,
+    write_lock: parking_lot::Mutex<()>,
 }
 
-static GLOBAL_CACHE: OnceLock<VerifiedFileCache> = OnceLock::new();
+static GLOBAL_CACHE: OnceLock<Arc<VerifiedFileCache>> = OnceLock::new();
 
 pub fn init(cache_path: PathBuf) {
-    let _ = GLOBAL_CACHE.get_or_init(|| VerifiedFileCache::load(cache_path));
+    let _ = GLOBAL_CACHE.get_or_init(|| Arc::new(VerifiedFileCache::load(cache_path)));
 }
 
-pub fn flush_if_dirty_background() {
+pub fn flush_if_dirty_background(gameplay: &Arc<aurora::gameplay::Gameplay>) {
     if let Some(cache) = GLOBAL_CACHE.get() {
-        cache.flush_if_dirty_background();
+        cache.flush_if_dirty_background(gameplay);
     }
 }
 
@@ -136,6 +137,7 @@ impl VerifiedFileCache {
             entries: RwLock::new(entries),
             dirty: AtomicBool::new(false),
             saving: AtomicBool::new(false),
+            write_lock: parking_lot::Mutex::new(()),
         }
     }
 
@@ -240,32 +242,30 @@ impl VerifiedFileCache {
         }
     }
 
-    fn flush_if_dirty_background(&'static self) {
+    fn flush_if_dirty_background(self: &Arc<Self>, gameplay: &Arc<aurora::gameplay::Gameplay>) {
         if !self.dirty.load(Ordering::Acquire) {
             return;
         }
         if self.saving.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err() {
             return;
         }
-        if !self.dirty.swap(false, Ordering::AcqRel) {
-            self.saving.store(false, Ordering::Release);
-            return;
-        }
-        tokio::task::spawn_blocking(move || {
-            let _guard = scopeguard::guard((), |_| {
-                self.saving.store(false, Ordering::Release);
-            });
-            let data = self.encode_snapshot();
-            let _ = crate::fs::write_atomic(&self.path, &data);
+        // Leave dirty set until the worker starts. Shutdown can flush a queued save itself.
+        let cache = scopeguard::guard(self.clone(), |cache| {
+            cache.saving.store(false, Ordering::Release);
         });
+        gameplay.spawn_file_work(move || cache.flush_sync());
     }
 
     fn flush_sync(&self) {
+        // A slower background snapshot must never replace a newer one during shutdown.
+        let _writer = self.write_lock.lock();
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return;
         }
         let data = self.encode_snapshot();
-        let _ = crate::fs::write_atomic(&self.path, &data);
+        if crate::fs::write_atomic(&self.path, &data).is_err() {
+            self.dirty.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -274,6 +274,55 @@ mod tests {
     use sha1::{Digest, Sha1};
 
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_captures_the_latest_changes_while_a_quiet_save_is_queued() {
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("aurora-save-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("cache.bin");
+        let _cleanup = scopeguard::guard((), |_| {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir(&dir);
+        });
+        let mode = Arc::new(aurora::gameplay::Gameplay::default());
+        mode.set_limits(aurora::gameplay::Limits {
+            quiet_launcher: true,
+            ..Default::default()
+        });
+        let busy = mode.reserve_file_worker().await;
+        let cache = Arc::new(VerifiedFileCache::load(path.clone()));
+        let file = dir.join("asset");
+        let entry = VerifiedEntry {
+            len: 32,
+            mtime_secs: 5,
+            mtime_nanos: 0,
+            sha1: [1; 20],
+        };
+        cache.insert(file.clone(), entry);
+        cache.flush_if_dirty_background(&mode);
+        tokio::task::yield_now().await;
+        assert!(cache.saving.load(Ordering::Acquire));
+        assert!(cache.dirty.load(Ordering::Acquire));
+        assert!(!path.exists());
+
+        cache.insert(file.clone(), VerifiedEntry { sha1: [2; 20], ..entry });
+        cache.flush_if_dirty_background(&mode);
+        cache.flush_sync();
+        let latest = || VerifiedFileCache::load(path.clone()).matches(&file, 32, 5, 0, [2; 20]);
+        assert!(latest());
+        assert!(!cache.dirty.load(Ordering::Acquire));
+        drop(busy);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while cache.saving.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(latest());
+    }
 
     #[test]
     fn round_trips_verified_entries_and_detects_tampering() {

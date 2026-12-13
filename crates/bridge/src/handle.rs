@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use schema::backend_config::CompetitiveConfig;
+use tokio::sync::watch;
+use crate::message::{DownloadSession, GameplayControl};
+
 #[cfg(debug_assertions)]
 use tokio::sync::mpsc::{Receiver, Sender};
 #[cfg(not(debug_assertions))]
@@ -20,14 +24,24 @@ pub fn create_pair() -> (BackendReceiver, BackendHandle, FrontendReceiver, Front
 
     let backend_serial = AtomicSetSerial::default();
     let frontend_serial = AtomicSetSerial::default();
+    // A slow content operation can be waiting for the very limit the player is changing.
+    // Coalesce saved edits and session-only edits independently so neither drops the other.
+    let (competitive_tx, competitive_rx) = watch::channel(None);
+    let (session_tx, session_rx) = watch::channel(None);
 
     (
         BackendReceiver {
             receiver: backend_recv,
+            controls: GameplayReceiver {
+                competitive: competitive_rx,
+                session: session_rx,
+            },
             processed_serial: backend_serial.clone(),
         },
         BackendHandle {
             sender: backend_send,
+            competitive: competitive_tx,
+            session: session_tx,
             processed_serial: backend_serial.clone(),
             next_serial: Default::default(),
         },
@@ -44,7 +58,35 @@ pub fn create_pair() -> (BackendReceiver, BackendHandle, FrontendReceiver, Front
 }
 
 #[derive(Debug)]
+struct GameplayReceiver {
+    competitive: watch::Receiver<Option<CompetitiveConfig>>,
+    session: watch::Receiver<Option<DownloadSession>>,
+}
+
+impl GameplayReceiver {
+    async fn changed(&mut self) -> Option<GameplayControl> {
+        tokio::select! {
+            biased;
+            Ok(()) = self.competitive.changed() => self.competitive.borrow_and_update().map(GameplayControl::Save),
+            Ok(()) = self.session.changed() => self.session.borrow_and_update().map(GameplayControl::SessionLimit),
+            else => None,
+        }
+    }
+
+    fn try_recv(&mut self) -> Option<GameplayControl> {
+        if self.competitive.has_changed().unwrap_or(false) {
+            return self.competitive.borrow_and_update().map(GameplayControl::Save);
+        }
+        if self.session.has_changed().unwrap_or(false) {
+            return self.session.borrow_and_update().map(GameplayControl::SessionLimit);
+        }
+        None
+    }
+}
+
+#[derive(Debug)]
 pub struct BackendReceiver {
+    controls: GameplayReceiver,
     #[cfg(debug_assertions)]
     receiver: Receiver<(MessageToBackend, Option<Serial>)>,
     #[cfg(not(debug_assertions))]
@@ -53,8 +95,17 @@ pub struct BackendReceiver {
 }
 
 impl BackendReceiver {
+    pub async fn competitive_change(&mut self) -> Option<GameplayControl> {
+        self.controls.changed().await
+    }
+
     pub async fn recv(&mut self) -> Option<MessageToBackend> {
-        let (message, serial) = self.receiver.recv().await?;
+        // Apply a pending change before the settings page asks for its saved configuration.
+        let (message, serial) = tokio::select! {
+            biased;
+            Some(control) = self.controls.changed() => return Some(MessageToBackend::GameplayControl(control)),
+            next = self.receiver.recv() => next?,
+        };
         if let Some(serial) = serial {
             self.processed_serial.set(serial);
         }
@@ -62,6 +113,9 @@ impl BackendReceiver {
     }
 
     pub fn try_recv(&mut self) -> Option<MessageToBackend> {
+        if let Some(control) = self.controls.try_recv() {
+            return Some(MessageToBackend::GameplayControl(control));
+        }
         let (message, serial) = self.receiver.try_recv().ok()?;
         if let Some(serial) = serial {
             self.processed_serial.set(serial);
@@ -99,6 +153,8 @@ impl FrontendReceiver {
 
 #[derive(Clone, Debug)]
 pub struct BackendHandle {
+    competitive: watch::Sender<Option<CompetitiveConfig>>,
+    session: watch::Sender<Option<DownloadSession>>,
     #[cfg(debug_assertions)]
     sender: Sender<(MessageToBackend, Option<Serial>)>,
     #[cfg(not(debug_assertions))]
@@ -112,6 +168,17 @@ unsafe impl Sync for BackendHandle {}
 
 impl BackendHandle {
     pub fn send(&self, message: MessageToBackend) {
+        if let MessageToBackend::GameplayControl(control) = message {
+            match control {
+                GameplayControl::Save(config) => {
+                    self.competitive.send_replace(Some(config));
+                },
+                GameplayControl::SessionLimit(session) => {
+                    self.session.send_replace(Some(session));
+                },
+            }
+            return;
+        }
         #[cfg(debug_assertions)]
         self.sender.try_send((message, None)).unwrap();
         #[cfg(not(debug_assertions))]

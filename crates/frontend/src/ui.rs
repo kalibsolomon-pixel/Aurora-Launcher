@@ -517,9 +517,15 @@ impl Render for LauncherUI {
             }
         }
 
+        let compact = window.viewport_size().width < window.rem_size() * crate::aurora_ui::tokens::COMPACT_WINDOW.0;
         let (page_type, show_skins, iconized_sidebar, show_sidebar_icons) = {
             let config = InterfaceConfig::get(cx);
-            (config.main_page.clone(), !config.hide_skins, config.sidebar_width == ICONIZED_SIDEBAR_WIDTH, config.show_sidebar_icons)
+            (
+                config.main_page.clone(),
+                !config.hide_skins,
+                compact || config.sidebar_width == ICONIZED_SIDEBAR_WIDTH,
+                config.show_sidebar_icons,
+            )
         };
 
 
@@ -922,7 +928,17 @@ impl Render for LauncherUI {
             .child(sidebar_pages)
             .child(footer);
 
-        ResizePanel::new(&self.sidebar_state, sidebar, self.page.clone().render(&self, window, cx))
+        let page = self.page.clone().render(self, window, cx);
+        // Keep the user's preferred width and drag state intact when the window is temporarily narrow.
+        if compact {
+            h_flex()
+                .size_full()
+                .child(div().flex_none().w(px(ICONIZED_SIDEBAR_WIDTH)).h_full().child(sidebar))
+                .child(div().flex_1().min_w_0().h_full().child(page))
+                .into_any_element()
+        } else {
+            ResizePanel::new(&self.sidebar_state, sidebar, page).into_any_element()
+        }
     }
 }
 

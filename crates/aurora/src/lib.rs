@@ -12,12 +12,15 @@ pub mod conflicts;
 pub mod crash;
 pub mod discover;
 pub mod download;
+pub mod gameplay;
 pub mod github;
 pub mod jar;
 pub mod performance;
 pub mod readiness;
 pub mod restore_points;
 pub mod rollback;
+#[cfg(windows)]
+pub mod system_activity;
 pub mod update_center;
 pub mod versions;
 pub mod world_backups;

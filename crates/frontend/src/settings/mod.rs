@@ -11,6 +11,8 @@ use schema::{
 use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 mod general;
+mod gameplay;
+pub(crate) use gameplay::{CompetitivePreferences, download_panel};
 mod appearance;
 mod network;
 mod java;
@@ -414,6 +416,11 @@ impl SettingsRoot {
                         continue;
                     }
 
+                    let mut inactive = item
+                        .active_when
+                        .zip(root.backend_config())
+                        .is_some_and(|(active, backend)| !active(backend));
+                    let mut dependent = item.active_when.is_some();
                     let widget = match &item.widget {
                         SettingItemWidget::None => {
                             continue;
@@ -422,6 +429,7 @@ impl SettingsRoot {
                             let value = (get)(InterfaceConfig::get(cx));
                             let set = *set;
                             Switch::new(("switch-element", page_ix * 10000 + group_ix * 100 + item_ix))
+                                .accessibility_label((item.title)())
                                 .checked(value)
                                 .on_click(move |value, _, cx| {
                                     (set)(InterfaceConfig::get_mut(cx), *value);
@@ -489,6 +497,15 @@ impl SettingsRoot {
 
                             (func)(backend_config, window, cx)
                         },
+                        SettingItemWidget::Competitive(requires_mode, func) => {
+                            let Some(config) = cx.global::<CompetitivePreferences>().current() else {
+                                has_backend_missing = true;
+                                continue;
+                            };
+                            dependent = *requires_mode;
+                            inactive = dependent && !config.enabled;
+                            (func)(config, window, cx)
+                        },
                         SettingItemWidget::Any(func) => (func)(window, cx),
                         SettingItemWidget::FullWidth(func) => {
                             item_elements.push(
@@ -500,13 +517,9 @@ impl SettingsRoot {
                         },
                     };
 
-                    let inactive = item
-                        .active_when
-                        .zip(root.backend_config())
-                        .is_some_and(|(active, backend)| !active(backend));
                     let indent_level = if item.indent > 0 {
                         item.indent
-                    } else if item.active_when.is_some() {
+                    } else if dependent {
                         1
                     } else {
                         0
@@ -601,6 +614,10 @@ enum SettingItemWidget {
         max: Option<i32>,
     },
     Backend(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
+    Competitive(
+        bool,
+        Rc<dyn Fn(schema::backend_config::CompetitiveConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>,
+    ),
     Any(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
     FullWidth(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
 }
@@ -891,6 +908,8 @@ pub fn open_settings_window_at(main_window: &Window, data: &DataEntities, page: 
         ..Default::default()
     };
     _ = cx.open_window(options, |window, cx| {
+        #[cfg(windows)]
+        crate::handle_windows_close(window, cx);
         let settings_root = cx.new(|cx| {
             let sidebar_state = ResizePanelState::new(px(240.0), px(180.0), px(300.0));
 
@@ -930,6 +949,7 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
     let pages = vec![
         general::create_page(data, window, cx),
         appearance::create_page(data, window, cx),
+        gameplay::create_page(cx),
         java::create_page(),
         network::create_page(),
         storage::create_page(data, cx),

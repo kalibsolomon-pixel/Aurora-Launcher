@@ -197,7 +197,7 @@ fn main() {
 
         run_cli(cli, &frontend_handle, &backend_handle);
 
-        backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit_handler.fork());
+        backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit_handler.fork_idle());
         frontend::start(launcher_dir.clone(), runtime_handle, panic_message, deadlock_message, backend_handle, frontend_recv, quit_handler);
         log::info!("Quitting...");
     } else {

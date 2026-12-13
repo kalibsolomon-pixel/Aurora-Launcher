@@ -42,7 +42,7 @@ pub enum Discovery {
 /// `newer_than` restricts the search to updates of an installed version. Only the JAR cache is written.
 pub async fn latest_compatible(
     client: &reqwest::Client,
-    download_client: &reqwest::Client,
+    download_client: &dyn crate::gameplay::DownloadClient,
     cache: &JarCache,
     product: Product,
     environment: &Environment<'_>,
@@ -53,7 +53,7 @@ pub async fn latest_compatible(
 }
 
 pub(crate) async fn select(
-    download_client: &reqwest::Client,
+    download_client: &dyn crate::gameplay::DownloadClient,
     cache: &JarCache,
     releases: &[Release],
     environment: &Environment<'_>,
