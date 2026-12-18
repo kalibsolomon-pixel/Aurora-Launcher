@@ -2,7 +2,7 @@ use crate::{
     ActiveTheme, Disableable, Side, Sizable, Size, StyledExt, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
-    App, Background, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
+    App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
     RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
     px,
 };
@@ -13,7 +13,7 @@ use std::{rc::Rc, time::Duration};
 ///
 /// Critically damped: the thumb slides inside a track it must not leave, so an
 /// overshoot would push it through the border.
-const THUMB_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_epsilon(0.1);
+const THUMB_SPRING: Spring = Spring::new(Duration::from_millis(155)).with_epsilon(0.1);
 
 /// A Switch element that can be toggled on or off.
 #[derive(IntoElement)]
@@ -123,27 +123,14 @@ impl RenderOnce for Switch {
         let checked = self.checked;
         let on_click = self.on_click.clone();
 
-        let checked_bg = self
-            .color
-            .map(Background::from)
-            .unwrap_or(cx.theme().tokens.primary.into());
-        // Aurora: an off track that reads against cards, and a light thumb in both states, so on and off differ by
-        // position and track color rather than by a faint knob.
-        let unchecked_bg: Background = cx.theme().muted_foreground.opacity(0.3).into();
-        let disabled_checked_bg = checked_bg.clone().opacity(0.5);
-        let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
-        let off_thumb_bg: Background = cx.theme().muted_foreground.opacity(0.8).into();
         let bevel = crate::bevel::enabled(cx);
 
         let (bg_width, bg_height) = match self.size {
-            Size::XSmall | Size::Small => (px(28.), px(16.)),
-            _ => (px(40.), px(22.)),
-        };
-        let bar_width = match self.size {
-            Size::XSmall | Size::Small => px(12.),
-            _ => px(18.),
+            Size::XSmall | Size::Small => (px(32.), px(16.)),
+            _ => (px(40.), px(20.)),
         };
         let inset = px(2.);
+        let bar_width = bg_height - inset * 2;
         let radius = if cx.theme().radius >= px(4.) {
             bg_height
         } else {
@@ -167,6 +154,14 @@ impl RenderOnce for Switch {
             cx,
         );
 
+        // The track and thumb share the same progress, including on a mid-slide reversal.
+        let progress = (thumb_x / (bg_width - bg_height)).clamp(0., 1.);
+        let accent = self.color.unwrap_or(cx.theme().primary);
+        let track = cx.theme().switch.blend(accent.opacity(progress));
+        let border = cx.theme().input.blend(accent.opacity(progress));
+        let thumb = cx.theme().switch_thumb.blend(cx.theme().primary_foreground.opacity(progress));
+        let thumb_x = (thumb_x * window.scale_factor()).round() / window.scale_factor();
+
         div().refine_style(&self.style).child(
             BaseSwitch::new(self.id.clone())
                 .checked(checked)
@@ -180,7 +175,7 @@ impl RenderOnce for Switch {
                 })
                 .h_flex()
                 .gap_2()
-                .items_start()
+                .items_center()
                 .when(self.label_side.is_left(), |this| {
                     this.flex_row_reverse().w_full().justify_between()
                 })
@@ -192,21 +187,16 @@ impl RenderOnce for Switch {
                         .when(cfg!(test), |this| {
                             this.debug_selector(|| "switch-bar".into())
                         })
+                        .flex_none()
                         .w(bg_width)
                         .h(bg_height)
                         .rounded(radius)
                         .flex()
                         .items_center()
                         .border(inset)
-                        .border_color(cx.theme().transparent)
-                        .when(!checked, |this| this.bg(unchecked_bg))
-                        .styles(|styles| {
-                            styles
-                                .checked(|style| style.bg(checked_bg))
-                                .disabled(|style| {
-                                    style.when(checked, |style| style.bg(disabled_checked_bg))
-                                })
-                        })
+                        .bg(track)
+                        .border_color(border)
+                        .when(self.disabled, |this| this.opacity(0.5))
                         .map(|this| self.tooltip.apply(this))
                         .child(
                             // Switch Toggle
@@ -215,14 +205,7 @@ impl RenderOnce for Switch {
                                 .rounded(radius)
                                 .size(bar_width)
                                 .left(thumb_x)
-                                // Aurora: a bright knob only when on; off, it is a dim knob, so the state reads at a glance.
-                                .when(!self.disabled, |this| {
-                                    this.bg(if checked { toggle_bg.clone() } else { off_thumb_bg.clone() })
-                                })
-                                .styles(|styles| {
-                                    styles
-                                        .disabled(|style| style.bg(toggle_bg.clone().opacity(0.35)))
-                                })
+                                .bg(thumb)
                                 // Aurora: a raised knob in a sunken track.
                                 .when(bevel, |this| {
                                     // Tiered glaze: an on knob is ceramic, like Aurora Client's knobs.
@@ -249,6 +232,7 @@ impl RenderOnce for Switch {
                             .when(cfg!(test), |this| {
                                 this.debug_selector(|| "switch-label".into())
                             })
+                            .min_w_0()
                             .line_height(bg_height)
                             .child(label)
                             // Aurora: a leading label sits at field-label size.
@@ -385,6 +369,6 @@ mod tests {
         let label = cx
             .debug_bounds("switch-label")
             .expect("the Switch label must participate in prepaint");
-        assert_eq!(bar.origin.y, label.origin.y);
+        assert_eq!(bar.center().y, label.center().y);
     }
 }

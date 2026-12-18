@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap;
 use schema::{minecraft_profile::{SkinState, SkinVariant}, unique_bytes::UniqueBytes};
 use uuid::Uuid;
-use crate::aurora_ui::{bevel::{self, Bevel}, tokens::{BEVEL_SM, CONTROL_SM, SKIN_TILE, SKIN_TEXTURE, SPACE_1, SPACE_2, SPACE_3}};
+use crate::aurora_ui::tokens::{CARD_RADIUS, CONTROL_SM, SKIN_TILE, SKIN_TEXTURE, SPACE_1, SPACE_2, SPACE_3};
 use crate::{
     component::{player_model_widget::PlayerModelWidget, shrinking_text::ShrinkingText}, data_asset_loader::DataAssetLoader, entity::{DataEntities, account::AccountExt}, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, png_render_cache::ImageTransformation, skin_thumbnail_cache::SkinThumbnailCache,
 };
@@ -303,7 +303,8 @@ impl Render for SkinsPage {
         let theme = cx.theme();
         let secondary = theme.secondary;
         let secondary_hover = theme.secondary_hover;
-        let radius = theme.radius;
+        let radius = CARD_RADIUS;
+        let outline = theme.list_active_border;
         let list_active = theme.list_active;
         let secondary_skeleton = theme.secondary_foreground.opacity(0.5);
 
@@ -490,16 +491,16 @@ impl Render for SkinsPage {
                                 .text_base()
                                 .id(("select-cape", i))
                                 .rounded(radius)
+                                .border_1().border_color(gpui::transparent_black())
                                 .items_center()
                                 .justify_center()
                                 .py(padding)
                                 .px(SPACE_3)
                                 .when_else(selected, |this| {
-                                    this.bg(list_active).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
+                                    this.bg(list_active).border_color(outline)
                                 }, |this| {
                                     this.bg(secondary)
                                         .hover(|style| style.bg(secondary_hover))
-                                        .child(bevel::overlay_glazed(Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, secondary))
                                 })
                                 .when(active, |this| {
                                     this.child(Icon::new(PandoraIcon::Check).absolute().right(SPACE_1).bottom(SPACE_1))
@@ -800,11 +801,13 @@ impl Render for SkinsPage {
                     .text_base()
                     .p(SPACE_2)
                     .size(SKIN_TILE)
+                    .rounded(radius)
+                    .border_1().border_color(gpui::transparent_black())
                     .flex()
                     .items_center()
                     .justify_center()
                     .when_else(selected, |this| {
-                        this.bg(list_active).child(bevel::overlay(Bevel::Inset, BEVEL_SM))
+                        this.bg(list_active).border_color(outline)
                     }, |this| {
                         this.bg(secondary)
                             .hover(|style| style.bg(secondary_hover))

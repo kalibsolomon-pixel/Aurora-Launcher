@@ -42,7 +42,9 @@ pub mod ui;
 #[folder = "../../assets"]
 #[include = "icons/**/*.svg"]
 #[include = "images/**/*.png"]
+#[include = "images/**/*.jpg"]
 #[include = "fonts/**/*.ttf"]
+#[include = "fonts/fira-sans/OFL.txt"]
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -76,6 +78,14 @@ pub fn start(
 
     gpui_platform::application().with_http_client(http_client).with_assets(Assets).run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
+            Assets.load("fonts/fira-sans/fira-sans-bold-italic.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-bold.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-medium-italic.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-medium.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-regular-italic.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-regular.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-semibold-italic.ttf").unwrap().unwrap(),
+            Assets.load("fonts/fira-sans/fira-sans-semibold.ttf").unwrap().unwrap(),
             Assets.load("fonts/inter/Inter-Regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/roboto-mono/RobotoMono-Regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/minecraft.ttf").unwrap().unwrap(),

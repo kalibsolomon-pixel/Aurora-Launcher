@@ -23,7 +23,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     aurora_ui::{
-        bevel,
         components::{self, ActionKind, action_button},
         tokens::*,
     },
@@ -672,17 +671,8 @@ impl SyncingPage {
                     page.send(message, format!("{group_id}/{target}"), cx);
                 }));
 
-        // Like Aurora Client's feature tiles, a shared target is raised and ceramic-glazed; an unshared one stays sunken.
-        let tile = if enabled {
-            components::raised_face(cx).child(bevel::overlay_glazed(
-                bevel::Bevel::Raised,
-                BEVEL_SM,
-                bevel::Glaze::Ceramic,
-                if theme.is_dark() { theme.secondary_hover } else { theme.secondary },
-            ))
-        } else {
-            components::well(cx)
-        };
+        let tile = components::well(cx)
+            .when(enabled, |this| this.bg(theme.list_active));
         tile.relative()
             .flex()
             .items_center()
@@ -690,7 +680,7 @@ impl SyncingPage {
             .py(SPACE_2)
             .pl(SPACE_2)
             .pr(SPACE_3)
-            .child(div().flex_none().text_color(if enabled { theme.primary } else { muted }).child(icon))
+            .child(div().flex_none().text_color(if enabled { theme.link } else { muted }).child(icon))
             .child(
                 v_flex()
                     .flex_1()

@@ -212,7 +212,7 @@ impl InstanceQuickplaySubpage {
                 h_flex()
                     .flex_wrap()
                     .gap(SPACE_2)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
+                    .child(components::card_title(t::aurora::quick_play(), cx))
                     .child(div().flex_1())
                     .child(tabs)
                     .child(show_all),
@@ -246,14 +246,15 @@ impl InstanceQuickplaySubpage {
             quick_play::row_list(rows, servers, cx)
         };
 
+        let heading = if compact {
+            self.list_tabs(cx)
+        } else {
+            components::card_title(title, cx)
+        };
         let header = h_flex()
             .gap(SPACE_2)
             .flex_wrap()
-            .when_else(
-                compact,
-                |row| row.child(self.list_tabs(cx)),
-                |row| row.child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
-            )
+            .child(heading)
             .when_some(count, |row, count| {
                 row.child(div().text_xs().text_color(cx.theme().muted_foreground).child(count.to_string()))
             })
@@ -284,7 +285,7 @@ impl InstanceQuickplaySubpage {
             .max_h_full()
             .gap(SPACE_2)
             .child(header)
-            .child(Input::new(search).prefix(PandoraIcon::Search).cleanable(true).small())
+            .child(Input::new(search).rounded_full().prefix(PandoraIcon::Search).cleanable(true).small())
             .child(v_flex().flex_1().min_h_0().pr(SCROLLBAR_GUTTER).child(body).overflow_y_scrollbar().id(id))
     }
 

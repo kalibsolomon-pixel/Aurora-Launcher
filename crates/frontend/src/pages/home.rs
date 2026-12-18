@@ -1,4 +1,4 @@
-//! Home: the launcher's dashboard, after Aurora 2.x's Home in the C2 style. A hero card plays the Home instance and
+//! Home: the launcher's dashboard, with the Client's Frozen Inlet panorama. A hero card plays the Home instance and
 //! switches it; below, playtime across every instance and Quick play for recent worlds and servers from all of
 //! them. It replaces Pandora's Quickplay page; an instance's own page keeps its tabs.
 
@@ -181,6 +181,17 @@ impl Render for HomePage {
     }
 }
 
+/// One static face from the Client's Frozen Inlet panorama. The image owns its
+/// corner mask because a GPUI parent only clips children to a rectangle.
+fn panorama() -> impl IntoElement {
+    img(ImageSource::Resource(Resource::Embedded("images/frozen-inlet.jpg".into())))
+        .absolute()
+        .inset_0()
+        .size_full()
+        .rounded(CARD_RADIUS)
+        .object_fit(ObjectFit::Cover)
+}
+
 impl HomePage {
     /// Observe every instance, dropping instances that went away.
     fn watch(&mut self, entities: &[Entity<InstanceEntry>], cx: &mut Context<Self>) {
@@ -268,14 +279,26 @@ impl HomePage {
                     .child(open)
                     .child(div().pt(SPACE_1).child(instance_chips(home, cx))),
             );
-        components::card(cx)
+        let canvas = cx.theme().background;
+        div()
+            .relative()
+            .bg(canvas)
+            .rounded(CARD_RADIUS)
+            .p(SPACE_6)
+            .min_h(rems(10.0))
+            .child(panorama())
+            .child(div().absolute().inset_0().rounded(CARD_RADIUS).bg(linear_gradient(
+                90.0,
+                linear_color_stop(canvas.opacity(0.94), 0.24),
+                linear_color_stop(canvas.opacity(0.12), 0.85),
+            )))
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
             .gap(SPACE_4)
             .child(heading)
-            .child(h_flex().child(status_actions(home, &self.data, cx)).child(switcher))
+            .child(h_flex().gap(SPACE_2).child(status_actions(home, &self.data, cx)).child(switcher))
     }
 
     /// The most recently played instances as tiles: art, name, version and time played. A tile opens its instance.
@@ -367,7 +390,7 @@ impl HomePage {
                         h_flex()
                             .gap(SPACE_2)
                             .items_baseline()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+                            .child(components::card_title(heading, cx))
                             .child(div().text_sm().text_color(muted).child("\u{b7}"))
                             .child(
                                 div()
@@ -449,7 +472,7 @@ impl HomePage {
                 h_flex()
                     .gap(SPACE_2)
                     .flex_wrap()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::quick_play()))
+                    .child(components::card_title(t::aurora::quick_play(), cx))
                     .when(rows.as_ref().is_some_and(|rows| !rows.is_empty()), |header| {
                         header
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child("\u{b7}"))
@@ -542,21 +565,28 @@ impl HomePage {
             .child(t::import::label())
             .on_click(|_, window, cx| root::switch_page(PageType::Import, &[], window, cx));
 
-        v_flex().size_full().p(SPACE_3).items_center().child(
-            components::card(cx)
-                .flex()
-                .flex_none()
-                .my_auto()
-                .max_w_full()
-                .flex_col()
-                .items_center()
-                .text_center()
-                .gap(SPACE_3)
-                .p(SPACE_6)
-                .child(img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into()))).size(ICON_FEATURE))
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t::aurora::welcome()))
-                .child(div().text_color(cx.theme().muted_foreground).child(t::aurora::welcome_desc()))
-                .child(h_flex().flex_wrap().justify_center().pt(SPACE_3).gap(SPACE_2).child(create).child(import)),
-        ).overflow_y_scrollbar()
+        let welcome = components::card(cx)
+            .bg(cx.theme().background.opacity(0.92))
+            .flex()
+            .flex_none()
+            .my_auto()
+            .w(rems(29.0))
+            .max_w_full()
+            .flex_col()
+            .items_center()
+            .text_center()
+            .gap(SPACE_3)
+            .p(SPACE_6)
+            .child(img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into()))).size(ICON_FEATURE))
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t::aurora::welcome()))
+            .child(div().text_color(cx.theme().muted_foreground).child(t::aurora::welcome_desc()))
+            .child(h_flex().flex_wrap().justify_center().pt(SPACE_3).gap(SPACE_2).child(create).child(import));
+        div().size_full().p(SPACE_3).child(
+            v_flex()
+                .relative()
+                .size_full()
+                .child(panorama())
+                .child(v_flex().size_full().p(SPACE_4).items_center().child(welcome).overflow_y_scrollbar()),
+        )
     }
 }

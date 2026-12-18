@@ -48,12 +48,6 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         align_top: true,
                         ..Default::default()
                     },
-                    SettingItem {
-                        title: t::aurora::mode,
-                        description: t::aurora::mode_desc,
-                        widget: SettingItemWidget::Any(Rc::new(|_, cx| theme_mode_strip(cx))),
-                        ..Default::default()
-                    },
                 ].into(),
                 searched_items: None
             },
@@ -158,20 +152,22 @@ fn set_theme_color(hex: SharedString, cx: &mut App) {
     InterfaceConfig::apply_theme(cx, true);
 }
 
-/// Square bevelled swatches. Every swatch keeps the same 2 px frame, drawn only when selected, so none shift.
+/// Circular swatches. Every swatch keeps the same 2 px frame, drawn only when selected, so none shift.
 fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
-    use crate::aurora_ui::{components, theme::{THEME_COLOR_PRESETS, parse_theme_color}, tokens::{CONTROL_SM, SPACE_1}};
+    use crate::aurora_ui::{theme::{THEME_COLOR_PRESETS, parse_theme_color}, tokens::{CONTROL_SM, SPACE_1}};
 
     let current = current_theme_color(cx);
     let selected_frame = cx.theme().foreground;
-    // A tight row (SPACE_1), so all presets fit beside the setting's title.
     h_flex()
+        .max_w_full()
+        .flex_wrap()
         .gap(SPACE_1)
         .children(THEME_COLOR_PRESETS.iter().map(|(name, hex)| {
             let color = parse_theme_color(hex).expect("presets are valid colors");
             let selected = current.eq_ignore_ascii_case(hex);
             div()
                 .id(*name)
+                .rounded_full()
                 .flex_none()
                 .p(px(2.0))
                 .border_2()
@@ -179,7 +175,7 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
                 .cursor_pointer()
                 .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(*name).build(window, cx))
                 .on_click(move |_, _, cx| set_theme_color(SharedString::new_static(hex), cx))
-                .child(components::raised(div().size(CONTROL_SM).bg(color), cx))
+                .child(div().size(CONTROL_SM).rounded_full().bg(color))
         }))
         .into_any_element()
 }
@@ -188,11 +184,13 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
 fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
     use crate::aurora_ui::{
         theme::parse_theme_color,
-        tokens::{FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2, SPACE_3},
+        tokens::{FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
     };
 
     let current = current_theme_color(cx);
-    let (cur_h, cur_s, cur_v) = hex_to_hsv(&current).unwrap_or((231.0, 52.0, 75.0));
+    let (cur_h, cur_s, cur_v) = hex_to_hsv(&current)
+        .or_else(|| hex_to_hsv(crate::aurora_ui::theme::DEFAULT_THEME_COLOR))
+        .expect("valid default accent");
 
     let mut hex_init = false;
     let hex_state = window.use_keyed_state("aurora-custom-theme-color", cx, |window, cx| {
@@ -275,7 +273,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let brightness_track = vec![(hsv_color(hf, sf, 0.0), hsv_color(hf, sf, 100.0))];
 
     let sliders = v_flex()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .gap(SPACE_2)
         .child(
@@ -318,26 +316,12 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                 .child(Slider::new(&v_slider).track_gradient(brightness_track).text_color(gpui::white())),
         );
 
-    h_flex()
-        .w(SLIDER_FIELD_WIDTH + FIELD_SM)
+    let swatch = div().size(SPACE_2 * 2.0).rounded_full().bg(preview_color);
+    v_flex()
+        .w(SLIDER_FIELD_WIDTH)
         .max_w_full()
-        .items_start()
-        .gap(SPACE_3)
-        .child(
-            v_flex()
-                .flex_none()
-                .w(FIELD_SM)
-                .gap(SPACE_2)
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(rems(4.5))
-                        .bg(preview_color)
-                        .child(crate::aurora_ui::bevel::overlay(crate::aurora_ui::bevel::Bevel::Raised, crate::aurora_ui::tokens::BEVEL_SM)),
-                )
-                .child(Input::new(&hex_state).small()),
-        )
+        .gap(SPACE_2)
+        .child(h_flex().justify_end().child(Input::new(&hex_state).small().w(FIELD_SM).suffix(swatch)))
         .child(sliders)
         .into_any_element()
 }
@@ -398,26 +382,6 @@ fn hsv_to_hex(h: f32, s: f32, v: f32) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-/// Dark, Light and Auto as a sunken tab strip.
-fn theme_mode_strip(cx: &mut Context<SettingsRoot>) -> AnyElement {
-    use crate::aurora_ui::components;
-    use crate::interface_config::AuroraThemeMode;
-
-    let current = InterfaceConfig::get(cx).theme_mode;
-    let mut strip = components::tab_strip(cx);
-    for (mode, label) in [
-        (AuroraThemeMode::Dark, t::aurora::mode_dark()),
-        (AuroraThemeMode::Light, t::aurora::mode_light()),
-        (AuroraThemeMode::Auto, t::aurora::mode_auto()),
-    ] {
-        strip = strip.child(components::tab(label, label, mode == current, cx).on_click(move |_, _, cx| {
-            InterfaceConfig::get_mut(cx).theme_mode = mode;
-            InterfaceConfig::apply_theme(cx, true);
-        }));
-    }
-    strip.into_any_element()
-}
-
 /// Expands or collapses every advanced option.
 fn advanced_toggle(cx: &mut Context<SettingsRoot>) -> AnyElement {
     let expanded = InterfaceConfig::get(cx).show_advanced_customization;
@@ -432,16 +396,19 @@ fn advanced_toggle(cx: &mut Context<SettingsRoot>) -> AnyElement {
 
 fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
     let aurora = SharedString::new_static(crate::interface_config::DEFAULT_THEME);
-    let themes = std::iter::once(NamedDropdownItem { name: DropdownName::Literal(aurora.clone()), item: aurora.clone() })
+    let themes: Vec<_> = std::iter::once(NamedDropdownItem { name: DropdownName::Literal(aurora.clone()), item: aurora.clone() })
         .chain(ThemeRegistry::global(cx).sorted_themes()
             .iter()
+            .filter(|theme| theme.mode.is_dark())
             .map(|theme| NamedDropdownItem {
                 name: DropdownName::Literal(theme.name.clone()),
                 item: theme.name.clone()
             }))
         .collect();
 
-    let initial = InterfaceConfig::get(cx).active_theme.clone().unwrap_or(aurora);
+    let initial = InterfaceConfig::get(cx).active_theme.clone()
+        .filter(|name| themes.iter().any(|entry| entry.item == *name))
+        .unwrap_or(aurora);
     let dropdown = SearchableNamedDropdown::create_and_select(themes, initial, window, cx);
 
     cx.subscribe(&dropdown, |_, event: &SelectEvent<_>, cx| {
@@ -453,7 +420,7 @@ fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget
     }).detach();
 
     SettingItemWidget::Any(Rc::new(move |_, _| {
-        Select::new(&dropdown).menu_width(px(200.0)).into_any_element()
+        super::settings_field(Select::new(&dropdown))
     }))
 }
 
@@ -477,7 +444,7 @@ fn create_font_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget 
     }).detach();
 
     SettingItemWidget::Any(Rc::new(move |_, _| {
-        Select::new(&dropdown).menu_width(px(200.0)).into_any_element()
+        super::settings_field(Select::new(&dropdown))
     }))
 }
 

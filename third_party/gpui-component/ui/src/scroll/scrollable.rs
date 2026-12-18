@@ -125,7 +125,12 @@ where
     E: InteractiveElement + Styled + ParentElement + Element + 'static,
 {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scroll_handle = scroll_handle_for(&self.id, window, cx);
+        let (scroll_handle, wheel) = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| {
+                (ScrollHandle::default(), super::WheelScroll::default())
+            })
+            .read(cx)
+            .clone();
 
         // Preserve the caller-requested size on the wrapper, while keeping the
         // caller's element as the actual scroll-tracked layout container.
@@ -138,6 +143,9 @@ where
 
         let content = self
             .element
+            .when(self.axis == ScrollbarAxis::Vertical, |content| {
+                content.on_scroll_wheel(wheel.listener(&scroll_handle, window.current_view(), window.line_height()))
+            })
             .id(content_id)
             .flex_none()
             .map(|this| match self.axis {
@@ -209,14 +217,6 @@ where
 #[track_caller]
 pub(super) fn caller_id() -> ElementId {
     ElementId::CodeLocation(*Location::caller())
-}
-
-#[inline]
-fn scroll_handle_for(id: &ElementId, window: &mut Window, cx: &mut App) -> ScrollHandle {
-    window
-        .use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::default())
-        .read(cx)
-        .clone()
 }
 
 /// Copies the outer layout styles from the element, so the wrapper can

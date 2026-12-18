@@ -43,6 +43,7 @@ pub struct ModrinthSearchPage {
     all_installed_content_by_project: FxHashMap<Arc<str>, Vec<InstalledContent>>,
     last_search: Arc<str>,
     scroll_handle: UniformListScrollHandle,
+    wheel: gpui_component::scroll::WheelScroll,
     search_error: Option<SharedString>,
     image_cache: Entity<crate::png_render_cache::BoundedImageCache>,
     content_states: Option<ContentStates>
@@ -234,6 +235,7 @@ impl ModrinthSearchPage {
             all_installed_content_by_project,
             last_search: Arc::from(""),
             scroll_handle: UniformListScrollHandle::new(),
+            wheel: Default::default(),
             search_error: None,
             image_cache: crate::png_render_cache::BoundedImageCache::new(96, cx),
             content_states,
@@ -493,7 +495,7 @@ impl ModrinthSearchPage {
         self.total_hits = search_result.total_hits;
     }
 
-    fn render_items(&mut self, visible_range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+    fn render_items(&mut self, visible_range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let theme = cx.theme();
         let mut should_load_more = false;
         let items = visible_range
@@ -697,6 +699,7 @@ impl ModrinthSearchPage {
                     .child(install_button);
 
                 list_row().child(item)
+                    .on_scroll_wheel(self.wheel.listener(&self.scroll_handle, cx.entity_id(), window.line_height()))
             })
             .collect();
 
@@ -873,7 +876,7 @@ impl Render for ModrinthSearchPage {
             content_states.observe_all();
         }
 
-        // Rows clip half a gap inside the well, so scrolled cards never run into its bevel.
+        // Rows clip half a gap inside the well, so scrolled cards stay clear of its edge.
         let list = h_flex()
             .image_cache(self.image_cache.clone())
             .size_full()
@@ -942,7 +945,7 @@ impl Render for ModrinthSearchPage {
         let config = InterfaceConfig::get(cx);
         let filter_project_type = config.modrinth_page_project_type;
 
-        // Loader filters render as tactile bevelled toggle buttons so selected vs unselected state is unmistakable.
+        // Loader filters render as toggle buttons so selected vs unselected state is unmistakable.
         let loader_button_group = if filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack {
             let mut loaders = h_flex().w_full().flex_wrap().gap(SPACE_1);
             for (id, label, loader) in [

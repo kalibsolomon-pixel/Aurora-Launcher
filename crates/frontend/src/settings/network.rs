@@ -136,10 +136,7 @@ fn create_proxy_protocol_widget() -> SettingItemWidget {
                 state.set_selected_value(&backend.proxy.protocol, window, cx)
             });
         }
-        Select::new(&state)
-            .menu_width(px(200.0))
-            .disabled(!backend.proxy.enabled)
-            .into_any_element()
+        super::settings_field(Select::new(&state).disabled(!backend.proxy.enabled))
     }))
 }
 

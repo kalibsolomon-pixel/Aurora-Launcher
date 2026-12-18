@@ -539,7 +539,7 @@ where
                                             .into_any_element(),
                                     };
 
-                                    this.child(icon)
+                                    this.child(h_flex().flex_none().child(icon))
                                 }),
                         )
                         .when(bevel && self.state.appearance, |this| {
@@ -552,6 +552,16 @@ where
                         }),
                 )
                 .when(self.state.open, |this| {
+                    // Reserve the search row and popup margins before positioning above or below.
+                    let viewport = window.viewport_size().height;
+                    let space = bounds.top().max(viewport - bounds.bottom());
+                    let search_h = if searchable { bounds.size.height } else { px(0.) };
+                    let available = (space - search_h - px(24.) - window.client_inset().unwrap_or_default())
+                        .max(window.line_height());
+                    let menu_height = match self.state.menu_max_h {
+                        Length::Auto => available,
+                        Length::Definite(h) => available.min(h.to_pixels(viewport.into(), window.rem_size())),
+                    };
                     this.child(
                         deferred(crate::popover::dropdown_popup(
                             ("select-popup", cx.entity_id()),
@@ -559,8 +569,8 @@ where
                             v_flex()
                                 .occlude()
                                 .map(|this| match self.state.menu_width {
-                                    Length::Auto => this.w(bounds.size.width + px(2.)),
-                                    Length::Definite(w) => this.w(w),
+                                    Length::Auto => this.w(bounds.size.width),
+                                    Length::Definite(w) => this.w(w).min_w(bounds.size.width),
                                 })
                                 .popover_style(cx)
                                 .child(
@@ -572,7 +582,7 @@ where
                                             },
                                         )
                                         .with_size(self.state.size)
-                                        .max_h(self.state.menu_max_h)
+                                        .max_h(menu_height)
                                         .paddings(Edges::all(px(4.))),
                                 )
                                 .when(bevel, |this| {

@@ -710,7 +710,7 @@ impl Render for InstanceContentSubpage {
 
         self.content_states.observe(self.content_type.content_folder());
 
-        use crate::aurora_ui::{bevel, components, tokens::*};
+        use crate::aurora_ui::{components, tokens::*};
 
         let self_entity = cx.entity();
         let mods_locked = matches!(self.content_type, ContentType::Mods)
@@ -964,7 +964,7 @@ impl Render for InstanceContentSubpage {
                     ContentType::ResourcePacks => t::aurora::search_resource_packs(),
                     ContentType::Shaders => t::aurora::search_shaders(),
                 }).boxed_search())
-                .child(bevel::overlay(bevel::Bevel::Inset, BEVEL_SM))
+                .rounded(CARD_RADIUS)
                 .on_click({
                     let content_list = self.content_list.clone();
                     move |_, _, cx| {

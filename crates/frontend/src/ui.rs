@@ -285,12 +285,6 @@ impl LauncherUI {
                 crate::settings::open_settings_window_at(window, &data, Some(page), cx);
             });
         }
-        cx.observe_window_appearance(window, |_, _, cx| {
-            if InterfaceConfig::get(cx).theme_mode == crate::interface_config::AuroraThemeMode::Auto {
-                InterfaceConfig::apply_theme(cx, false);
-            }
-        }).detach();
-
         let page = match Self::create_page(&data, main_page.clone(), window, cx) {
             Ok(page) => page,
             Err(page_type) => {
@@ -562,9 +556,10 @@ impl Render for LauncherUI {
                         .id(*title)
                         .flex()
                         .items_center()
-                        .gap(SPACE_3)
-                        .px(SPACE_2)
+                        .gap(SPACE_2)
+                        .px(SPACE_3)
                         .h(CONTROL_LG)
+                        .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .when(show_sidebar_icons, |this| this.child(nav_icon(nav_symbol(&page), selected, cx)))
                         .child(*title)
@@ -655,19 +650,9 @@ impl Render for LauncherUI {
                     }
                     let title = *title;
                     let page = page.clone();
-                    group = group.child(div()
+                    group = group.child(crate::aurora_ui::components::selectable(page_type == page, cx)
                         .id(title)
                         .p_2()
-                        .rounded(cx.theme().radius)
-                        .when_else(page_type == page, |this| {
-                            this.bg(cx.theme().sidebar_accent)
-                                .text_color(cx.theme().sidebar_accent_foreground)
-                        }, |this| {
-                            this.hover(|this| {
-                                this.bg(cx.theme().sidebar_accent)
-                                    .text_color(cx.theme().sidebar_accent_foreground)
-                            })
-                        })
                         .child(nav_icon(nav_symbol(&page), page_type == page, cx))
                         .tooltip(move |window, cx| {
                             Tooltip::new(title).build(window, cx)
@@ -691,19 +676,9 @@ impl Render for LauncherUI {
 
                     let icon = instance_icon(instance, crate::aurora_ui::tokens::ICON_ROW, cx);
 
-                    group = group.child(div()
+                    group = group.child(crate::aurora_ui::components::selectable(active, cx)
                         .id(name.clone())
                         .p_2()
-                        .rounded(cx.theme().radius)
-                        .when_else(active, |this| {
-                            this.bg(cx.theme().sidebar_accent)
-                                .text_color(cx.theme().sidebar_accent_foreground)
-                        }, |this| {
-                            this.hover(|this| {
-                                this.bg(cx.theme().sidebar_accent)
-                                    .text_color(cx.theme().sidebar_accent_foreground)
-                            })
-                        })
                         .child(icon)
                         .tooltip({
                             let name = name.clone();
@@ -887,7 +862,8 @@ impl Render for LauncherUI {
             .min_w_0()
             .when_else(iconized_sidebar, |this| this.justify_center(), |this| this.justify_start())
             .text_lg()
-            .font_weight(FontWeight::BOLD)
+            .text_color(cx.theme().foreground)
+            .font_weight(FontWeight::SEMIBOLD)
             .child(aurora_mark(cx))
             .when(!iconized_sidebar, |this| this.child(t::common::app_name()));
         let footer_buttons = h_flex()
@@ -923,7 +899,7 @@ impl Render for LauncherUI {
             .min_size_full()
             .max_size_full()
             .bg(cx.theme().sidebar)
-            .text_color(cx.theme().sidebar_foreground)
+            .text_color(cx.theme().muted_foreground)
             .child(header)
             .child(sidebar_pages)
             .child(footer);
@@ -956,33 +932,15 @@ fn nav_symbol(page: &PageType) -> &'static str {
     }
 }
 
-/// A page's icon tile in the sidebar: the theme color with the symbol in its text color when the page is open, a
-/// quiet raised tile otherwise.
+/// Unframed symbols share the active row's accent.
 fn nav_icon(symbol: &'static str, selected: bool, cx: &App) -> AnyElement {
-    use crate::aurora_ui::{bevel, components, tokens::*};
-
-    let theme = cx.theme();
-    // Tiered glaze: the open page's tile is ceramic, the others satin.
-    let (face, color, glaze, glaze_face) = if selected {
-        (
-            components::accent_face(cx),
-            theme.primary_foreground,
-            bevel::Glaze::Ceramic,
-            crate::aurora_ui::theme::lifted(theme.primary),
-        )
-    } else {
-        (div().bg(theme.secondary), theme.sidebar_foreground.opacity(0.85), bevel::Glaze::Satin, theme.secondary)
-    };
-    face.relative()
-        .flex_none()
-        .size(NAV_ICON)
-        .p(SPACE_1)
+    let color = if selected { cx.theme().link } else { cx.theme().muted_foreground };
+    div().flex_none()
+        .size(crate::aurora_ui::tokens::ICON_INLINE)
         .child(symbols::icon(Some(symbol), color))
-        .child(bevel::overlay_glazed(bevel::Bevel::Raised, BEVEL_SM, glaze, glaze_face))
         .into_any_element()
 }
 
-/// A Material Symbol for a footer button.
 /// A utility button's symbol beside the logo: small and muted, so the logo and the pages lead.
 fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
     div()
@@ -991,24 +949,16 @@ fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Aurora's teal-and-violet ribbon on a bevelled square tile.
-pub(crate) fn aurora_mark(cx: &App) -> AnyElement {
-    use crate::aurora_ui::{components, tokens::{ICON_SIDEBAR, SPACE_1}};
-    let tile = components::raised_face(cx)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(ICON_SIDEBAR)
-        .p(SPACE_1)
-        .child(
-            gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
-                .size_full()
-                .object_fit(ObjectFit::Contain),
-        );
-    components::raised(tile, cx)
+/// The ribbon stands alone in both window headers.
+pub(crate) fn aurora_mark(_cx: &App) -> AnyElement {
+    gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
+        .size(crate::aurora_ui::tokens::ICON_SIDEBAR)
+        .flex_none()
+        .object_fit(ObjectFit::Contain)
+        .into_any_element()
 }
 
-/// An instance's icon (its own image or its fallback icon) at `size`, with a raised bevel.
+/// An instance's icon (its own image or its fallback icon) at the requested size.
 pub fn instance_icon(instance: &InstanceEntry, size: Rems, cx: &mut App) -> AnyElement {
     use crate::aurora_ui::components;
 
@@ -1037,7 +987,7 @@ pub fn embedded_icon_art(path: &str, frame: Pixels, cx: &App) -> AnyElement {
         Some(name) => div()
             .size_full()
             .p(frame * 0.08)
-            .child(symbols::icon(Some(name), crate::aurora_ui::theme::lifted(cx.theme().primary)))
+            .child(symbols::icon(Some(name), cx.theme().link))
             .into_any_element(),
         None => Icon::default().path(SharedString::from(path.to_owned())).size(frame * 0.55).into_any_element(),
     }

@@ -2,7 +2,7 @@
 
 Aurora Launcher's own copy of [gpui-component](https://github.com/longbridge/gpui-component),
 taken from revision `ff3eb1128ac1058f1bb88e777744ce1237aa3b79` as vendored by Pandora Launcher.
-Aurora maintains it so the library's controls can carry Aurora's square, bevelled design
+Aurora maintains it so the library's controls can carry Aurora's shared design
 (`docs/aurora/UI_DESIGN.md`).
 
 | Folder | Crate |

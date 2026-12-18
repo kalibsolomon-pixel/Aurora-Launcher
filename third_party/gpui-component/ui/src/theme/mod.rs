@@ -30,7 +30,7 @@ pub fn init(cx: &mut App) {
     registry::init(cx);
 
     // Ensure theme is loaded directly on startup for WASM compatibility
-    Theme::change(ThemeMode::Light, None, cx);
+    Theme::change(ThemeMode::Dark, None, cx);
     Theme::sync_scrollbar_appearance(cx);
 }
 
@@ -330,17 +330,10 @@ impl Theme {
         cx.set_global(base_theme);
     }
 
-    /// Get the input background color.
-    ///
-    /// For dark, use a transparent color mixed with the input border: `cx.theme().input`,
-    /// otherwise use the `cx.theme().background` color.
+    /// Recessed fields use the same surface as segmented tracks.
     #[inline]
     pub fn input_background(&self) -> Hsla {
-        if self.is_dark() {
-            self.input.mix_oklab(self.transparent, 0.3)
-        } else {
-            self.background
-        }
+        self.tab_bar
     }
 
     /// Get the editor background color, if not set, use the input background color.

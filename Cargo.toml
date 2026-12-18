@@ -50,7 +50,7 @@ futures = "0.3.31"
 gpui = { git = "https://github.com/zed-industries/zed" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 # Aurora maintains its own copy of gpui-component (originally longbridge/gpui-component at ff3eb112, as vendored by
-# Pandora Launcher), so it can carry Aurora's square, bevelled controls. See third_party/gpui-component/README.md.
+# Pandora Launcher), so it can carry Aurora's shared control styles. See third_party/gpui-component/README.md.
 gpui-component = { path = "third_party/gpui-component/ui" }
 gpui-component-assets = { path = "third_party/gpui-component/assets" }
 hex = { version = "0.4.3", features = ["serde"] }

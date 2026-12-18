@@ -10,7 +10,7 @@ use bridge::{
     modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Root, Theme, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, Root, Theme, scroll::ScrollableElement, v_flex};
 use rustc_hash::FxHashSet;
 
 use crate::{Backwards, CloseWindow, Forwards, OpenSettings, entity::DataEntities, game_output::{GameOutput, GameOutputRoot}, interface_config::{InterfaceConfig, LiveGameOutputDisplay}, modals, pages::instance::instance_page::InstanceSubpageType, ui::{LauncherUI, PageType}};
@@ -50,13 +50,14 @@ impl LauncherRoot {
 
 static RENDER_CUSTOM_TITLEBAR: AtomicBool = AtomicBool::new(true);
 
-/// The window frame's bevel, painted over the window's edges when Aurora draws its own title bar and the window is
-/// neither maximized nor fullscreen (UI_DESIGN.md, `BEVEL_FRAME`).
-pub(crate) fn window_frame(window: &Window) -> impl IntoElement {
-    use crate::aurora_ui::{bevel, tokens::BEVEL_FRAME};
+/// Outline the floating window without taking space from the native resize targets.
+pub(crate) fn window_frame(window: &Window, cx: &App) -> impl IntoElement {
+    use crate::aurora_ui::tokens::{FRAME_RADIUS, FRAME_STROKE};
 
     let framed = should_render_custom_titlebar() && !window.is_maximized() && !window.is_fullscreen();
-    div().absolute().top_0().left_0().size_full().when(framed, |this| this.child(bevel::overlay(bevel::Bevel::Raised, BEVEL_FRAME)))
+    div().absolute().top_0().left_0().size_full().when(framed, |this| {
+        this.rounded(FRAME_RADIUS).border(FRAME_STROKE).border_color(cx.theme().window_border)
+    })
 }
 
 pub(crate) fn should_render_custom_titlebar() -> bool {
@@ -95,7 +96,7 @@ impl Render for LauncherRoot {
             .size_full()
             .relative()
             .child(self.ui.clone())
-            .child(window_frame(window))
+            .child(window_frame(window, cx))
             .children(sheet_layer)
             .children(dialog_layer)
             .children(notification_layer)

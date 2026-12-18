@@ -5187,16 +5187,6 @@ en = "Tints buttons, selections, tabs and badges"
 en = "Custom color"
 [aurora.custom_color_desc]
 en = "Any color as #RRGGBB"
-[aurora.mode]
-en = "Mode"
-[aurora.mode_desc]
-en = "Dark, light, or follow the system"
-[aurora.mode_dark]
-en = "Dark"
-[aurora.mode_light]
-en = "Light"
-[aurora.mode_auto]
-en = "Auto"
 [aurora.advanced]
 en = "Advanced"
 [aurora.advanced_desc]

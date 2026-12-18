@@ -227,23 +227,20 @@ impl RenderOnce for Slider {
                                 // (5px/5px at 125%, 6px/6px at 150%, 8px/8px at 200%).
                                 this.top(px(-4.)).left(position).ml(-px(4.)).w(px(8.)).h(px(20.))
                             } else {
-                                this.top(px(-5.)).left(position).ml(-px(8.)).size_4()
+                                // Keep a wide hit target around the narrow marker.
+                                this.top(px(-7.)).left(position).ml(-px(8.)).w(px(16.)).h(px(20.))
                             }
                         })
                         .when(axis.is_vertical(), |this| {
-                            this.bottom(position).left(px(-5.)).mb(-px(8.)).size_4()
+                            this.bottom(position).left(px(-7.)).mb(-px(8.)).h(px(16.)).w(px(20.))
                         })
                         .flex()
                         .items_center()
                         .justify_center()
                         .flex_shrink_0()
-                        .rounded_full_style(cx)
-                        .bg(if is_gradient {
-                            gpui::hsla(0., 0., 0., 0.55).into()
-                        } else {
-                            bar_color.opacity(0.5)
+                        .when(is_gradient, |this| {
+                            this.rounded(px(2.)).bg(gpui::hsla(0., 0., 0., 0.55)).p(px(1.))
                         })
-                        .p(px(1.))
                         .on_hover({
                             let interaction = ring.interaction.clone();
                             move |entered, _, cx| {
@@ -279,7 +276,14 @@ impl RenderOnce for Slider {
                             div()
                                 .flex_shrink_0()
                                 .size_full()
-                                .rounded_full_style(cx)
+                                .when(!is_gradient, |this| {
+                                    if axis.is_horizontal() {
+                                        this.w(px(5.))
+                                    } else {
+                                        this.h(px(5.))
+                                    }
+                                })
+                                .rounded(px(2.))
                                 .bg(thumb_bg),
                         )
                 })
@@ -313,9 +317,9 @@ impl RenderOnce for Slider {
                         SliderIndicator::new(&self.state)
                             .relative()
                             .when(axis.is_horizontal(), |this| {
-                                this.w_full().when_else(self.track.is_some(), |this| this.h(px(12.)), |this| this.h_1p5())
+                                this.w_full().when_else(self.track.is_some(), |this| this.h(px(12.)), |this| this.h(px(6.)))
                             })
-                            .when(axis.is_vertical(), |this| this.h_full().w_1p5())
+                            .when(axis.is_vertical(), |this| this.h_full().w(px(6.)))
                             .when(self.track.is_none(), |this| {
                                 this.bg(bar_color.opacity(0.2)).active(|this| this.bg(bar_color.opacity(0.4)))
                             })

@@ -193,7 +193,7 @@ impl Element for ResizePanel {
         let border = if is_dragging {
             cx.theme().drag_border
         } else {
-            cx.theme().border
+            cx.theme().sidebar_border
         };
         window.paint_quad(gpui::fill(line_bounds, border));
 

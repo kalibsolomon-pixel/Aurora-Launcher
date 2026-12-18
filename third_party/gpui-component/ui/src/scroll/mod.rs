@@ -1,5 +1,8 @@
 mod scrollable;
 mod scrollable_mask;
+mod wheel;
+
+pub use wheel::WheelScroll;
 
 pub use gpui_base::AutoScroll;
 pub use gpui_base::{

@@ -17,10 +17,8 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::aurora_ui::theme::lifted;
 use crate::{
     aurora_ui::{
-        bevel,
         components::{self, ActionKind, action_button},
         tokens::*,
     },
@@ -148,7 +146,7 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
             h_flex()
                 .gap(SPACE_2)
                 .items_baseline()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(t::aurora::playtime()))
+                .child(components::card_title(t::aurora::playtime(), cx))
                 .when_some(scope, |this, scope| {
                     this.child(div().text_sm().text_color(muted).child("\u{b7}"))
                         .child(div().text_sm().text_color(muted).child(scope))
@@ -228,7 +226,7 @@ pub fn combined_playtime<'a>(playtimes: impl IntoIterator<Item = &'a InstancePla
 /// never looks like a short session. Faint guides mark the busiest day and half of it.
 fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.primary);
+    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.link);
     let busiest = days.iter().copied().max().unwrap_or(0).max(1);
     let today = chrono::Utc::now().date_naive();
     let last = days.len() - 1;
@@ -253,21 +251,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
         if secs == 0 {
             return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
         }
-        // Earlier days are the theme color a step darker; today is the color itself, lifted at the top.
-        let (top, bottom) = if is_today {
-            (lifted(color), color)
-        } else {
-            (
-                Hsla {
-                    l: color.l * 0.82,
-                    ..color
-                },
-                Hsla {
-                    l: color.l * 0.62,
-                    ..color
-                },
-            )
-        };
+        let bar = if is_today { color } else { color.opacity(0.56) };
         let share = (secs as f32 / busiest as f32).max(0.05);
         let label = h_flex()
             .absolute()
@@ -281,15 +265,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .text_color(if is_today { foreground } else { foreground.opacity(0.85) })
             .when(is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
             .child(short_duration(secs));
-        column.child(
-            div()
-                .relative()
-                .w_full()
-                .h(relative(share))
-                .bg(linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0)))
-                .child(label)
-                .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM)),
-        )
+        column.child(div().relative().w_full().h(relative(share)).bg(bar).child(label).rounded_t(FIELD_RADIUS))
     });
 
     let labels = days.iter().enumerate().map(|(index, _)| {
@@ -334,7 +310,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
 /// The last 30 UTC days as compact bars with 5 evenly spaced date ticks and hover tooltips.
 fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.primary);
+    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.link);
     let busiest = days.iter().copied().max().unwrap_or(0).max(1);
     let today = chrono::Utc::now().date_naive();
     let last = days.len() - 1;
@@ -359,29 +335,9 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
         if secs == 0 {
             return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
         }
-        let (top, bottom) = if is_today {
-            (lifted(color), color)
-        } else {
-            (
-                Hsla {
-                    l: color.l * 0.82,
-                    ..color
-                },
-                Hsla {
-                    l: color.l * 0.62,
-                    ..color
-                },
-            )
-        };
+        let bar = if is_today { color } else { color.opacity(0.56) };
         let share = (secs as f32 / busiest as f32).max(0.05);
-        column.child(
-            div()
-                .relative()
-                .w_full()
-                .h(relative(share))
-                .bg(linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0)))
-                .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM)),
-        )
+        column.child(div().relative().w_full().h(relative(share)).bg(bar).rounded_t(FIELD_RADIUS))
     });
 
     let tick_indices = [0usize, 7, 14, 21, 29];
@@ -427,7 +383,7 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
     use chrono::Datelike;
 
     let theme = cx.theme();
-    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.primary);
+    let (muted, foreground, color) = (theme.muted_foreground, theme.foreground, theme.link);
     let busiest = months.iter().copied().max().unwrap_or(0).max(1);
     let today = chrono::Utc::now().date_naive();
     let current_abs = today.year() * 12 + (today.month() as i32 - 1);
@@ -461,29 +417,9 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
         if secs == 0 {
             return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
         }
-        let (top, bottom) = if is_current {
-            (lifted(color), color)
-        } else {
-            (
-                Hsla {
-                    l: color.l * 0.82,
-                    ..color
-                },
-                Hsla {
-                    l: color.l * 0.62,
-                    ..color
-                },
-            )
-        };
+        let bar = if is_current { color } else { color.opacity(0.56) };
         let share = (secs as f32 / busiest as f32).max(0.05);
-        column.child(
-            div()
-                .relative()
-                .w_full()
-                .h(relative(share))
-                .bg(linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0)))
-                .child(bevel::overlay(bevel::Bevel::Raised, BEVEL_SM)),
-        )
+        column.child(div().relative().w_full().h(relative(share)).bg(bar).rounded_t(FIELD_RADIUS))
     });
 
     let labels = (0..months.len()).map(|index| {
@@ -895,7 +831,7 @@ fn quick_row(
                 .child(detail),
         )
         .children(actions)
-        .child(bevel::overlay_glazed(bevel::Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, cx.theme().sidebar))
+        .rounded(FIELD_RADIUS)
 }
 
 /// A row's Play or Join: neutral, so the page's one solid accent stays the main Play button.

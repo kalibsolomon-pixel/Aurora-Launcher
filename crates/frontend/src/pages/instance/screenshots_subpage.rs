@@ -22,9 +22,8 @@ use image::{Frame, ImageReader, Limits};
 
 use crate::{
     aurora_ui::{
-        bevel::{self, Bevel},
         components,
-        tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
+        tokens::{CARD_RADIUS, SPACE_1, SPACE_2, SPACE_3, SPACE_4},
     },
     entity::instance::InstanceEntry,
     icon::PandoraIcon,
@@ -346,7 +345,12 @@ impl Render for InstanceScreenshotsSubpage {
                                 .aspect_ratio(16.0 / 9.0)
                                 .overflow_hidden()
                                 .when_some(thumbnail, |tile, image| {
-                                    tile.child(gpui::img(image).size_full().object_fit(ObjectFit::Cover))
+                                    tile.child(
+                                        gpui::img(image)
+                                            .size_full()
+                                            .rounded(cx.theme().radius)
+                                            .object_fit(ObjectFit::Cover),
+                                    )
                                 })
                                 .when(entry.thumbnail.is_none(), |tile| {
                                     tile.text_xs().text_color(muted).child(t::aurora::screenshots_preview_unavailable())
@@ -360,7 +364,7 @@ impl Render for InstanceScreenshotsSubpage {
                                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(caption))
                                 .child(div().text_xs().text_color(muted.opacity(0.75)).truncate().child(subtitle)),
                         )
-                        .child(bevel::overlay(Bevel::Raised, BEVEL_SM))
+                        .rounded(CARD_RADIUS)
                 });
                 div()
                     .id("screenshots-scroll")

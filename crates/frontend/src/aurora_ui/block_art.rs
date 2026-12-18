@@ -123,7 +123,7 @@ fn cached_block_image(block: Block) -> Arc<RenderImage> {
     Arc::clone(&images[block as usize])
 }
 
-/// Paints `block` filling its parent. Callers put it in an `icon_frame`, which gives it the bevel.
+/// Paints `block` filling its parent. Callers put it in an `icon_frame`.
 pub fn block_art(block: Block, _cx: &App) -> impl IntoElement {
     gpui::img(cached_block_image(block)).size_full()
 }

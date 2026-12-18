@@ -40,11 +40,9 @@ pub struct InterfaceConfig {
     pub font_family: Option<SharedString>,
     #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
     pub font_size: Option<i32>,
-    /// The theme color as `#RRGGBB`; unset means Aurora's default Indigo.
+    /// The theme color as `#RRGGBB`; unset means Aurora's default pale green.
     #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
     pub theme_color: Option<SharedString>,
-    #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub theme_mode: AuroraThemeMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub show_advanced_customization: bool,
 
@@ -186,13 +184,10 @@ pub struct InterfaceConfig {
     pub player_model_zoom: i32,
 }
 
-/// The base theme entry that means "Aurora's own theme for the current mode".
+/// The built-in entry in the base theme picker.
 pub const DEFAULT_THEME: &'static str = "Aurora";
 
-#[cfg(windows)]
-pub const DEFAULT_FONT: &'static str = "Inter 24pt 24pt";
-#[cfg(not(windows))]
-pub const DEFAULT_FONT: &'static str = "Inter 24pt";
+pub const DEFAULT_FONT: &str = "Fira Sans";
 
 pub const DEFAULT_FONT_SIZE: i32 = 16;
 
@@ -338,16 +333,16 @@ impl InterfaceConfig {
     }
 
     pub fn apply_theme(cx: &mut App, log: bool) {
-        let appearance = cx.window_appearance();
         cx.update_global::<InterfaceConfigHolder, _>(|holder, cx| {
-            let aurora_theme = crate::aurora_ui::theme::builtin_theme(holder.config.theme_mode.resolve(appearance));
+            let aurora_theme = crate::aurora_ui::theme::builtin_theme();
             let registry = gpui_component::ThemeRegistry::global(cx);
             let theme_config = if let Some(active_theme) = &holder.config.active_theme {
-                if let Some(theme_config) = registry.themes().get(active_theme).cloned() {
+                if let Some(theme_config) = registry.themes().get(active_theme).filter(|theme| theme.mode.is_dark()).cloned()
+                {
                     theme_config
                 } else {
                     if log {
-                        log::warn!("Unable to find theme with name {}, using default theme", active_theme);
+                        log::warn!("Unable to find dark theme with name {}, using default theme", active_theme);
                     }
                     aurora_theme
                 }
@@ -374,29 +369,6 @@ impl InterfaceConfig {
         // Scrollbars always show, so a clipped list reads as scrollable.
         gpui_component::Theme::set_scrollbar_mode(gpui_component::scroll::ScrollbarMode::Always, cx);
         cx.refresh_windows();
-    }
-}
-
-/// Dark or light Aurora theme, or whichever the system uses. Only applies while no custom base theme is chosen.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
-#[serde(rename_all = "lowercase")]
-pub enum AuroraThemeMode {
-    #[default]
-    Dark,
-    Light,
-    Auto,
-}
-
-impl AuroraThemeMode {
-    pub fn resolve(self, appearance: gpui::WindowAppearance) -> gpui_component::ThemeMode {
-        match self {
-            AuroraThemeMode::Dark => gpui_component::ThemeMode::Dark,
-            AuroraThemeMode::Light => gpui_component::ThemeMode::Light,
-            AuroraThemeMode::Auto => match appearance {
-                gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => gpui_component::ThemeMode::Light,
-                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => gpui_component::ThemeMode::Dark,
-            },
-        }
     }
 }
 
@@ -487,7 +459,6 @@ impl Default for InterfaceConfig {
             font_family: None,
             font_size: None,
             theme_color: None,
-            theme_mode: Default::default(),
             show_advanced_customization: false,
             main_window_bounds: Default::default(),
             main_page: Default::default(),
@@ -718,6 +689,18 @@ pub(crate) fn write_safe(path: &Path, content: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn old_modes_are_ignored_without_resetting_customization() {
+        for mode in ["light", "auto", "dark"] {
+            let config: InterfaceConfig = serde_json::from_value(serde_json::json!({
+                "theme_mode": mode, "theme_color": "#5C6BC0", "font_size": 18
+            })).unwrap();
+            assert_eq!(config.theme_color.as_deref(), Some("#5C6BC0"));
+            assert_eq!(config.font_size, Some(18));
+            assert!(serde_json::to_value(config).unwrap().get("theme_mode").is_none());
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn loads_interface_preferences_written_before_aurora_extras() {

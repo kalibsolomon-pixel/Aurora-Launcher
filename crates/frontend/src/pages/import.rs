@@ -6,7 +6,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, scroll::ScrollableElement, spinner::Spinner, v_flex
 };
 use rustc_hash::FxHashSet;
-use crate::aurora_ui::{bevel::{self, Bevel}, components, tokens::{BEVEL_SM, ICON_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4}};
+use crate::aurora_ui::{components, tokens::{ICON_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4}};
 use crate::{component::path_label::PathLabel, entity::{DataEntities, instance::InstanceEntries}, icon::PandoraIcon, pages::page::Page};
 
 pub struct ImportPage {
@@ -121,7 +121,7 @@ fn source_details(launcher: OtherLauncher) -> (&'static str, &'static str, Share
     }
 }
 
-/// One import source: a sunken tile, raised with its symbol in the theme color when chosen.
+/// One import source: highlight the selected source and its symbol.
 fn source_tile(
     id: impl Into<ElementId>,
     symbol: &'static str,
@@ -131,14 +131,9 @@ fn source_tile(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (muted, hover) = (theme.muted_foreground, theme.secondary);
-    let satin = || bevel::overlay_glazed(Bevel::Raised, BEVEL_SM, bevel::Glaze::Satin, theme.secondary_hover);
-    let face = if selected {
-        components::raised_face(cx).child(satin())
-    } else {
-        components::raised_face(cx).child(satin()).hover(move |style| style.bg(hover))
-    };
-    face.id(id)
+    let muted = theme.muted_foreground;
+    components::selectable(selected, cx)
+        .id(id)
         .relative()
         .flex()
         .items_center()
@@ -161,7 +156,7 @@ fn source_tile(
                                 .object_fit(ObjectFit::Contain),
                         )
                     } else {
-                        this.child(symbols::icon(Some(symbol), if selected { theme.primary } else { theme.foreground }))
+                        this.child(symbols::icon(Some(symbol), if selected { theme.link } else { theme.foreground }))
                     }
                 }),
         )

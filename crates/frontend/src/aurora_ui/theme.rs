@@ -1,16 +1,16 @@
-//! Aurora's built-in themes (Graphite and Light) and the user's theme color, applied on top of whichever base theme
-//! is active. Geometry is always square.
+//! Aurora's dark base theme and user-selected accent.
 
 use std::rc::Rc;
 
-use gpui::{Hsla, black, px, white};
-use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
+use gpui::{Hsla, black, white};
+use gpui_component::{Theme, ThemeConfig, ThemeSet};
 
-/// Aurora Client's factory accent, so the launcher and the Client match out of the box.
-pub const DEFAULT_THEME_COLOR: &str = "#5C6BC0";
+/// Pale green on the launcher's gray-blue canvas.
+pub const DEFAULT_THEME_COLOR: &str = "#B4E8BA";
 
 /// Swatches offered on the Customization page, in display order.
-pub const THEME_COLOR_PRESETS: [(&str, &str); 9] = [
+pub const THEME_COLOR_PRESETS: [(&str, &str); 10] = [
+    ("Pale green", DEFAULT_THEME_COLOR),
     ("Indigo", "#5C6BC0"),
     ("Blue", "#3B82F6"),
     ("Teal", "#2FB7A3"),
@@ -23,19 +23,14 @@ pub const THEME_COLOR_PRESETS: [(&str, &str); 9] = [
 ];
 
 thread_local! {
-    static BUILTIN_THEMES: Vec<Rc<ThemeConfig>> = serde_json::from_str::<ThemeSet>(include_str!("themes.json"))
-        .expect("the bundled Aurora themes are valid")
-        .themes
-        .into_iter()
-        .map(Rc::new)
-        .collect();
+    static BUILTIN_THEME: Rc<ThemeConfig> = {
+        let set: ThemeSet = serde_json::from_str(include_str!("themes.json")).expect("valid bundled theme");
+        Rc::new(set.themes.into_iter().find(|theme| theme.mode.is_dark()).expect("bundled dark theme"))
+    };
 }
 
-/// Aurora Graphite for dark mode, Aurora Light for light mode.
-pub fn builtin_theme(mode: ThemeMode) -> Rc<ThemeConfig> {
-    BUILTIN_THEMES.with(|themes| {
-        themes.iter().find(|theme| theme.mode == mode).cloned().expect("both Aurora theme modes are bundled")
-    })
+pub fn builtin_theme() -> Rc<ThemeConfig> {
+    BUILTIN_THEME.with(Rc::clone)
 }
 
 /// Parses a `#RRGGBB` theme color. Anything else is rejected so a saved value can never become an odd color.
@@ -47,15 +42,20 @@ pub fn parse_theme_color(hex: &str) -> Option<Hsla> {
     gpui_component::try_parse_color(hex).ok()
 }
 
-/// The theme color lifted 15% toward white: hover states and the top of accent gradients. Only lightness changes,
-/// so the hue never drifts (an HSL mix with white would pull it toward red).
-pub fn lifted(color: Hsla) -> Hsla {
-    Hsla { l: color.l + (1.0 - color.l) * 0.15, ..color }
+/// Lift lightness 15% toward white on hover, preserving the accent hue.
+fn lifted(color: Hsla) -> Hsla {
+    Hsla {
+        l: color.l + (1.0 - color.l) * 0.15,
+        ..color
+    }
 }
 
-/// The theme color deepened 25% toward black: pressed states.
-pub fn deepened(color: Hsla) -> Hsla {
-    Hsla { l: color.l * 0.75, ..color }
+/// Lower lightness 25% on press.
+fn deepened(color: Hsla) -> Hsla {
+    Hsla {
+        l: color.l * 0.75,
+        ..color
+    }
 }
 
 /// Relative luminance in linear sRGB. HSL lightness alone treats vivid blue and yellow alike.
@@ -101,13 +101,13 @@ pub fn accent_text(mut color: Hsla, surface: Hsla) -> Hsla {
     color
 }
 
-/// Forces square geometry and tints every accent role with `color`.
+/// Use the same geometry for built-in and custom themes.
 pub fn apply(theme: &mut Theme, color: Hsla) {
-    theme.radius = px(0.0);
-    theme.radius_lg = px(0.0);
-    theme.tile_radius = px(0.0);
-    // gpui-component's own controls paint the gem-facet bevel too.
-    theme.bevel = true;
+    theme.radius = super::tokens::FIELD_RADIUS;
+    theme.radius_lg = super::tokens::FRAME_RADIUS;
+    theme.tile_radius = super::tokens::CARD_RADIUS;
+    theme.bevel = false;
+    theme.shadow = false;
 
     let hover = lifted(color);
     let active = deepened(color);
@@ -121,14 +121,21 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
     theme.button_primary_hover = hover;
     theme.button_primary_active = active;
     theme.button_primary_foreground = on_color;
-    theme.ring = color;
+    let ink = accent_text(color, theme.secondary_hover);
+    theme.link = ink;
+    theme.link_hover = accent_text(hover, theme.secondary_hover);
+    theme.link_active = accent_text(active, theme.secondary_hover);
+    theme.ring = ink;
+    theme.sidebar_border = theme.sidebar.blend(ink.opacity(0.28));
+    theme.window_border = theme.background.blend(ink.opacity(0.30));
     theme.selection = color.opacity(0.4);
     theme.list_active = color.opacity(0.2);
-    theme.list_active_border = color;
+    theme.list_active_border = ink;
     theme.sidebar_primary = color;
     theme.sidebar_primary_foreground = on_color;
     theme.progress_bar = color;
-    theme.slider_bar = color;
+    theme.slider_bar = ink;
+    theme.slider_thumb = ink;
     theme.drag_border = color;
     theme.drop_target = color.opacity(0.12);
     theme.chart_2 = color;
@@ -144,12 +151,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_themes_cover_both_modes_with_square_geometry() {
-        for mode in [ThemeMode::Dark, ThemeMode::Light] {
-            let theme = builtin_theme(mode);
-            assert_eq!(theme.mode, mode);
-            assert_eq!(theme.radius, Some(0));
-        }
+    fn launcher_ships_one_dark_theme_with_client_geometry() {
+        let set: ThemeSet = serde_json::from_str(include_str!("themes.json")).unwrap();
+        assert_eq!(set.themes.len(), 1);
+        let config = builtin_theme();
+        assert!(config.mode.is_dark());
+        let mut theme = Theme::default();
+        theme.apply_config(&config);
+        let accent = parse_theme_color(DEFAULT_THEME_COLOR).unwrap();
+        assert_eq!(theme.primary, accent);
+        assert_eq!(theme.background, parse_theme_color("#1B2330").unwrap());
+        apply(&mut theme, accent);
+        assert!(!theme.bevel);
+        assert_eq!(theme.radius, gpui::px(4.0));
+        assert_eq!(theme.tile_radius, gpui::px(7.0));
+        assert_eq!(theme.radius_lg, gpui::px(10.0));
+        assert_eq!(theme.tokens.primary.color, accent);
     }
 
     #[test]
@@ -157,7 +174,7 @@ mod tests {
         for (_, hex) in THEME_COLOR_PRESETS {
             let accent = parse_theme_color(hex).unwrap();
             assert!(contrast(luminance(accent), luminance(on_accent(accent))) >= 4.5, "{hex}");
-            for face in ["#2D303C", "#F4F5F9"] {
+            for face in ["#1B2330", "#263140", "#334155", "#111924"] {
                 let card = parse_theme_color(face).unwrap();
                 for surface in [card, card.blend(accent.opacity(0.18))] {
                     let text = accent_text(accent, surface);
@@ -165,7 +182,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(on_accent(parse_theme_color(DEFAULT_THEME_COLOR).unwrap()), white());
+        assert_eq!(on_accent(parse_theme_color(DEFAULT_THEME_COLOR).unwrap()), black());
     }
 
     #[test]

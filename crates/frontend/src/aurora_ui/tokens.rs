@@ -2,7 +2,7 @@
 //! here, on one 4 px grid, so spacing and alignment stay consistent; screens never use ad-hoc numbers.
 //!
 //! Spacing and sizes are in rems, so they grow with the launcher's font size (one rem is the font size, 16 px by
-//! default, where every value below lands on the 4 px grid). Bevel bands, grooves and the scrollbar gutter are
+//! default, where every value below lands on the 4 px grid). Borders, dividers and the scrollbar gutter are
 //! edges, not layout, and stay in pixels.
 
 use gpui::{Pixels, Rems, px, rems};
@@ -26,11 +26,13 @@ pub const CONTROL_SM: Rems = rems(1.5);
 pub const CONTROL_MD: Rems = rems(1.75);
 /// The primary Play button and the page tab bar.
 pub const CONTROL_LG: Rems = rems(2.5);
-/// A tab inside a `CONTROL_MD` tab strip (the strip less its `SPACE_1` padding).
-pub const TAB_HEIGHT: Rems = rems(1.25);
+/// A segmented choice inside a strip with two pixels of padding on each side.
+pub const TAB_HEIGHT: Rems = rems(1.5);
 
 /// Short text fields, such as a `#RRGGBB` color.
 pub const FIELD_SM: Rems = rems(7.5);
+/// Aligned dropdowns and numeric fields in the settings inspector.
+pub const SETTINGS_FIELD: Rems = rems(13.0);
 /// Search fields in page toolbars.
 pub const SEARCH_WIDTH: Rems = rems(13.75);
 /// A stacked setting control with a full-width slider.
@@ -52,8 +54,6 @@ pub const CHART_LABEL: Rems = rems(1.25);
 
 /// Instance icon and account picture in the sidebar, and Aurora's mark.
 pub const ICON_SIDEBAR: Rems = rems(2.25);
-/// A page's icon tile in the sidebar.
-pub const NAV_ICON: Rems = rems(1.75);
 /// The widest a page's content gets; wider windows centre it.
 pub const CONTENT_MAX: Rems = rems(84.0);
 /// Below this window width the full sidebar would crowd the play controls.
@@ -72,15 +72,12 @@ pub const ICON_HERO: Rems = rems(3.5);
 /// Instance art in Home's hero card.
 pub const ICON_FEATURE: Rems = rems(4.5);
 
-/// Bevel band of controls up to `CONTROL_MD`, list icons, chips and swatches (shared with gpui-component).
-pub const BEVEL_SM: Pixels = gpui_component::bevel::BAND_SM;
-/// Bevel band of cards, primary buttons and header icons (shared with gpui-component).
-pub const BEVEL_MD: Pixels = gpui_component::bevel::BAND_MD;
-/// Bevel band of the window frame.
-pub const BEVEL_FRAME: Pixels = px(6.0);
-
-/// The groove between rows: a dark line over a light line.
-pub const GROOVE: Pixels = px(2.0);
+/// The split window, recessed groups and small fields use progressively tighter corners.
+pub const FRAME_RADIUS: Pixels = px(10.0);
+pub const CARD_RADIUS: Pixels = px(7.0);
+pub const FIELD_RADIUS: Pixels = px(4.0);
+pub const FRAME_STROKE: Pixels = px(3.0);
+pub const SELECTION_MARK: Pixels = px(3.0);
 
 /// Width of a scrollbar, equal to `SPACE_3` at the default font size so it sits inside a page's or well's padding
 /// (shared with gpui-component).

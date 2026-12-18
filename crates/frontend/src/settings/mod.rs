@@ -2,13 +2,13 @@ use std::{path::Path, rc::Rc, sync::Arc};
 
 use bridge::{handle::BackendHandle, message::MessageToBackend};
 use gpui::{*, prelude::*};
-use gpui_component::{ActiveTheme, Root, StyledExt, WindowExt, h_flex, input::{Input, InputEvent, InputState}, notification::{Notification, NotificationType}, separator::Separator, spinner::Spinner, switch::Switch, v_flex};
+use gpui_component::{ActiveTheme, Root, WindowExt, h_flex, input::{Input, InputEvent, InputState}, notification::{Notification, NotificationType}, scroll::{ScrollableElement, WheelScroll}, separator::Separator, spinner::Spinner, switch::Switch, v_flex};
 use schema::{
     backend_config::{BackendConfig, DiscordRichPresenceConfig, ProxyConfig},
     instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
 
-use crate::{aurora_ui::{bevel, components, tokens::{BEVEL_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{aurora_ui::{components, tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4}}, component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 mod general;
 mod gameplay;
@@ -18,10 +18,21 @@ mod network;
 mod java;
 mod storage;
 
+fn settings_field(control: impl IntoElement + gpui_component::FocusableExt) -> AnyElement {
+    // This column clips overflow. Keep the accent border without an outer, clipped halo.
+    div()
+        .w(crate::aurora_ui::tokens::SETTINGS_FIELD)
+        .max_w_full()
+        .child(control.focus_ring(false))
+        .into_any_element()
+}
+
 struct SettingsRoot {
     settings: Settings,
     search_state: Entity<InputState>,
     group_list_state: ListState,
+    group_page: Option<usize>,
+    group_wheel: WheelScroll,
     use_custom_titlebar: bool,
     sidebar_state: ResizePanelState,
     backend_handle: BackendHandle,
@@ -199,12 +210,14 @@ impl Render for SettingsRoot {
 
         let sidebar = v_flex()
             .size_full()
-            .p_3()
+            .py(SPACE_3)
+            .pl(SPACE_3)
             .when(cfg!(target_os = "macos"), |this| this.pt_8())
             .gap_3()
             .child(
                 h_flex()
                     .gap(SPACE_2)
+                    .pr(SPACE_3)
                     .items_center()
                     .child(crate::ui::aurora_mark(cx))
                     .child(
@@ -213,16 +226,23 @@ impl Render for SettingsRoot {
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t::aurora::settings_subtitle())),
                     ),
             )
-            .child(Input::new(&self.search_state).prefix(PandoraIcon::Search).w_full())
-            .children(self.render_sidebar_items(cx))
-            .child(div().flex_1())
+            .child(div().pr(SPACE_3).child(Input::new(&self.search_state).prefix(PandoraIcon::Search).rounded_full().w_full()))
+            .child(v_flex()
+                .flex_1()
+                .min_h_0()
+                .gap(SPACE_1)
+                .pr(SPACE_3)
+                .text_color(cx.theme().muted_foreground)
+                .children(self.render_sidebar_items(cx))
+                .overflow_y_scrollbar())
             .child(
                 h_flex()
                     .text_xs()
                     .gap_2()
+                    .pr(SPACE_3)
                     .text_color(cx.theme().muted_foreground)
                     .child(version_icon.clone())
-                    .child(version_string.clone()),
+                    .child(div().min_w_0().truncate().child(version_string.clone())),
             );
 
         let left_content = if let Some(selected_page) = self.settings.selected_page {
@@ -244,7 +264,7 @@ impl Render for SettingsRoot {
             .size_full()
             .relative()
             .child(ResizePanel::new(&self.sidebar_state, sidebar, content))
-            .when(self.use_custom_titlebar, |this| this.child(crate::root::window_frame(window)))
+            .when(self.use_custom_titlebar, |this| this.child(crate::root::window_frame(window, cx)))
     }
 }
 
@@ -259,24 +279,27 @@ impl SettingsRoot {
         for page_ix in pages {
             let page = &self.settings.pages[page_ix];
 
-            let mut page_element = h_flex()
+            let selected = self.settings.selected_page == Some(page_ix);
+            let page_element = components::selectable(selected, cx)
+                .flex()
+                .flex_none()
+                .items_center()
                 .id(("page_item", page_ix))
-                .relative()
-                .px(SPACE_2)
+                .px(SPACE_3)
                 .py(SPACE_1)
                 .w_full()
-                .justify_between()
-                .rounded(cx.theme().radius)
+                .font_weight(FontWeight::MEDIUM)
                 .text_sm()
                 .overflow_x_hidden()
-                .whitespace_nowrap()
                 .child(h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap(SPACE_2)
                     .child(div().flex_none().size(crate::aurora_ui::tokens::ICON_INLINE).child(symbols::icon(
                         Some(page.symbol),
-                        if self.settings.selected_page == Some(page_ix) { cx.theme().primary } else { cx.theme().muted_foreground },
+                        if selected { cx.theme().link } else { cx.theme().muted_foreground },
                     )))
-                    .child((page.title)()))
+                    .child(div().flex_1().min_w_0().child((page.title)())))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     root.settings.selected_page = Some(page_ix);
                     InterfaceConfig::get_mut(cx).settings_page = Some(root.settings.pages[page_ix].id.into());
@@ -284,24 +307,6 @@ impl SettingsRoot {
                     root.settings.deferred_scroll_to_group = false;
                     cx.notify();
                 }));
-
-            if self.settings.selected_page == Some(page_ix) {
-                // The selected page is raised, like the selected item in the main sidebar.
-                page_element = page_element.font_medium()
-                    .bg(bevel::raised_face(cx))
-                    .text_color(cx.theme().sidebar_accent_foreground)
-                    .child(bevel::overlay_glazed(
-                        bevel::Bevel::Raised,
-                        BEVEL_SM,
-                        bevel::Glaze::Satin,
-                        cx.theme().secondary_hover,
-                    ));
-            } else {
-                page_element = page_element.hover(|this| {
-                    this.bg(cx.theme().sidebar_accent.opacity(0.8))
-                        .text_color(cx.theme().sidebar_accent_foreground)
-                })
-            }
 
             let page_open = self.settings.selected_page == Some(page_ix) || page.searched_groups.is_some();
             if page.groups.len() > 1 && page_open {
@@ -327,7 +332,6 @@ impl SettingsRoot {
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .overflow_x_hidden()
-                        .whitespace_nowrap()
                         .hover(|this| {
                             this.bg(cx.theme().sidebar_accent.opacity(0.8))
                                 .text_color(cx.theme().sidebar_accent_foreground)
@@ -354,12 +358,13 @@ impl SettingsRoot {
                 }
 
                 let combined = v_flex()
+                    .flex_none()
                     .w_full()
                     .child(page_element)
                     .child(h_flex()
                         .w_full()
                         .child(Separator::vertical().mx_2())
-                        .child(v_flex().w_full().children(group_elements))
+                        .child(v_flex().flex_1().min_w_0().children(group_elements))
                     );
 
                 page_elements.push(combined.into_any());
@@ -380,19 +385,28 @@ impl SettingsRoot {
 
         let group_count = page.searched_groups.as_ref().map(|g| g.len())
             .unwrap_or(page.groups.len());
-        if self.group_list_state.item_count() != group_count {
+        if self.group_page != Some(page_ix) || self.group_list_state.item_count() != group_count {
+            self.group_wheel.cancel();
+            self.group_page = Some(page_ix);
             self.group_list_state.reset(group_count);
         }
         if self.settings.deferred_scroll_to_group {
             self.settings.deferred_scroll_to_group = false;
-            if let Some(group) = self.settings.selected_group && group < group_count {
-                self.group_list_state.scroll_to_reveal_item(group);
+            if let Some(group) = self.settings.selected_group {
+                let index = match &page.searched_groups {
+                    Some(groups) => groups.iter().position(|&g| g == group),
+                    None => Some(group),
+                };
+                if let Some(item_ix) = index.filter(|&ix| ix < group_count) {
+                    self.group_wheel.cancel();
+                    self.group_list_state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+                }
             }
         }
         let selected_group = self.settings.selected_group;
 
         let entity = cx.entity();
-        list(self.group_list_state.clone(), move |list_ix, window, cx| {
+        let groups = list(self.group_list_state.clone(), move |list_ix, window, cx| {
             let is_last_group = list_ix + 1 == group_count;
             let mut group_ix = list_ix;
             cx.update_entity(&entity, |root, cx| {
@@ -487,7 +501,7 @@ impl SettingsRoot {
                                     }
                                 }).detach();
                             }
-                            gpui_component::input::NumberInput::new(&state).w(px(200.0)).into_any_element()
+                            gpui_component::input::NumberInput::new(&state).w(crate::aurora_ui::tokens::SETTINGS_FIELD).max_w_full().into_any_element()
                         },
                         SettingItemWidget::Backend(func) => {
                             let Some(backend_config) = root.backend_config() else {
@@ -524,7 +538,10 @@ impl SettingsRoot {
                     } else {
                         0
                     };
+                    // Let the color controls move below their label before the tracks or presets clip.
+                    let wrap_controls = page.id == "appearance" && !item.advanced;
                     let item_element = h_flex()
+                        .when(wrap_controls, |row| row.flex_wrap())
                         .justify_between()
                         .when_else(item.align_top, |row| row.items_start(), |row| row.items_center())
                         .gap(SPACE_4)
@@ -535,11 +552,17 @@ impl SettingsRoot {
                         // Settings that depend on a switch sit indented under it (two steps for nested dependencies).
                         .when(indent_level > 0, |row| row.pl(crate::aurora_ui::tokens::SPACE_6 * indent_level as f32))
                         .child(v_flex()
-                            .flex_1()
-                            .max_w_3_5()
+                            .when_else(wrap_controls,
+                                |label| label.flex_grow(1.0).flex_basis(rems(14.0)).min_w_0(),
+                                |label| label.flex_1().min_w_0())
                             .child(div().font_weight(FontWeight::MEDIUM).child((item.title)()))
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child((item.description)())))
-                        .child(h_flex().max_w_2_5().min_w_0().overflow_x_hidden().justify_end().child(widget));
+                        .child(h_flex()
+                            .when_else(wrap_controls, |control| control.max_w_full(), |control| control.max_w(relative(0.55)))
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .justify_end()
+                            .child(widget));
 
                     item_elements.push(item_element);
                 }
@@ -552,51 +575,45 @@ impl SettingsRoot {
                     }
                     rows.push(element);
                 }
-                let items = components::card(cx)
+                let mut items = components::card(cx)
                     .flex()
                     .flex_col()
                     .w_full()
                     .py(SPACE_1)
                     .when(has_backend_missing, |this| {
                         this.child(h_flex().gap_1().py(SPACE_3).child(t::settings::loading()).child(Spinner::new()))
-                    })
-                    .children(rows);
+                    });
 
                 let bottom_pad = if is_last_group { crate::aurora_ui::tokens::SPACE_6 } else { SPACE_2 };
                 if let Some(title) = group.title {
-                    v_flex()
-                        .w_full()
-                        .max_w(rems(58.0))
-                        .pl_3()
-                        .pr(crate::aurora_ui::tokens::SPACE_6)
-                        .pt(SPACE_3)
-                        .pb(bottom_pad)
-                        .gap(SPACE_2)
-                        // Headings lead their card: brighter and heavier than the rows inside it.
-                        .child(div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(selected_group == Some(group_ix), Styled::underline)
-                            .child((title)()))
-                        .child(items)
-                        .into_any_element()
-                } else {
-                    v_flex()
-                        .w_full()
-                        .max_w(rems(58.0))
-                        .pl_3()
-                        .pr(crate::aurora_ui::tokens::SPACE_6)
-                        .pt_3()
-                        .pb(bottom_pad)
-                        .child(items)
-                        .into_any_element()
+                    items = items.child(components::card_title((title)(), cx)
+                        .py(SPACE_2)
+                        .when(selected_group == Some(group_ix), Styled::underline))
+                        .child(components::groove());
                 }
+                v_flex()
+                    .on_scroll_wheel(root.group_wheel.listener(&root.group_list_state, cx.entity_id(), px(20.)))
+                    .w_full()
+                    .px(crate::aurora_ui::tokens::SPACE_6)
+                    .pt(SPACE_3)
+                    .pb(bottom_pad)
+                    .child(items.children(rows))
+                    .into_any_element()
             })
-        }).size_full().into_any_element()
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(groups.size_full())
+            .vertical_scrollbar(&self.group_list_state)
+            .into_any_element()
     }
 
     pub fn on_search(&mut self, entity: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
         if let InputEvent::Change = event {
+            self.group_page = None;
             self.settings.search(&*entity.read(cx).value());
         }
     }
@@ -928,7 +945,9 @@ pub fn open_settings_window_at(main_window: &Window, data: &DataEntities, page: 
                 search_state,
                 use_custom_titlebar,
                 sidebar_state,
-                group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
+                group_list_state: ListState::new(0, ListAlignment::Top, px(100.)).measure_all(),
+                group_page: None,
+                group_wheel: WheelScroll::default(),
                 backend_handle: data.backend_handle.clone(),
                 get_configuration_task: None,
                 actual_backend_config: None,

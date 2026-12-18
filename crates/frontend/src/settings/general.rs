@@ -241,7 +241,7 @@ fn create_language_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWid
     }).detach();
 
     SettingItemWidget::Any(Rc::new(move |_, _| {
-        Select::new(&dropdown).menu_width(px(200.0)).search_placeholder(t::common::search()).into_any_element()
+        super::settings_field(Select::new(&dropdown).search_placeholder(t::common::search()))
     }))
 }
 
@@ -273,7 +273,7 @@ fn create_live_game_output_dropdown(window: &mut Window, cx: &mut App) -> Settin
     }).detach();
 
     SettingItemWidget::Any(Rc::new(move |_, _| {
-        Select::new(&dropdown).menu_width(px(200.0)).into_any_element()
+        super::settings_field(Select::new(&dropdown))
     }))
 }
 
@@ -365,6 +365,7 @@ fn launcher_shortcuts_buttons(backend_handle: &BackendHandle) -> AnyElement {
     h_flex()
         .gap_2()
         .flex_wrap()
+        .justify_end()
         .child(make_button(
             "create-desktop-shortcut",
             t::aurora::shortcut_desktop(),

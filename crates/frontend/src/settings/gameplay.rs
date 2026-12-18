@@ -666,21 +666,20 @@ fn download_limit() -> SettingItemWidget {
             let state = speed_state("gameplay-download-limit", config.download_limit, None, window, cx);
             let saved = Select::new(&state)
                 .accessibility_label(t::aurora::download_limit())
-                .menu_width(px(168.0))
                 .disabled(!config.enabled);
             if let Some(session) = cx.global::<crate::entity::GameplayActivity>().session.filter(|_| config.enabled) {
                 use gpui::prelude::*;
                 gpui_component::v_flex()
                     .items_end()
                     .gap_1()
-                    .child(div().w(px(168.0)).child(saved))
+                    .child(super::settings_field(saved))
                     .child(SessionSpeed {
                         id: "session-download-limit".into(),
                         session,
                     })
                     .into_any_element()
             } else {
-                saved.into_any_element()
+                super::settings_field(saved)
             }
         }),
     )

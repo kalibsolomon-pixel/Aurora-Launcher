@@ -7,7 +7,7 @@ use crate::list::cache::{MeasuredEntrySize, RowEntry, RowsCache};
 use crate::{
     ActiveTheme, IconName, Size,
     input::{Input, InputEvent},
-    scroll::Scrollbar,
+    scroll::{Scrollbar, WheelScroll},
     v_flex,
 };
 use crate::{Icon, IndexPath, Selectable, Sizable, StyledExt};
@@ -77,6 +77,7 @@ pub struct ListState<D: ListDelegate> {
     delegate: D,
     last_query: Option<String>,
     scroll_handle: VirtualListScrollHandle,
+    wheel: WheelScroll,
     rows_cache: RowsCache,
     selected_index: Option<IndexPath>,
     item_to_measure_index: IndexPath,
@@ -115,6 +116,7 @@ where
             deferred_scroll_to_index: None,
             mouse_right_clicked_index: None,
             scroll_handle: VirtualListScrollHandle::new(),
+            wheel: WheelScroll::default(),
             reset_on_cancel: true,
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
@@ -477,6 +479,11 @@ where
 
         div()
             .id(id)
+            .on_scroll_wheel(self.wheel.listener(
+                self.scroll_handle.base_handle(),
+                cx.entity_id(),
+                window.line_height(),
+            ))
             .role(Role::ListItem)
             .aria_position_in_set(ix.row + 1)
             .aria_size_of_set(total_items)
@@ -615,6 +622,7 @@ where
 
         // Scroll to the selected item if it is set.
         if let Some((ix, strategy)) = self.deferred_scroll_to_index.take() {
+            self.wheel.cancel();
             if let Some(item_ix) = self.rows_cache.position_of(&ix) {
                 self.scroll_handle.scroll_to_item(item_ix, strategy);
             }
