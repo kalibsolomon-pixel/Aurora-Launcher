@@ -119,8 +119,9 @@ impl PlayerModelWidget {
             return;
         }
 
-        // GPUI refreshes on activation. Resume from the paused pose without advancing through missed frames.
-        if !window.is_window_active() && cx.global::<crate::entity::GameplayActivity>().quiet_launcher {
+        // GPUI refreshes on activation. Pause software animation whenever the window is inactive
+        // and resume from the paused pose without advancing through missed frames.
+        if !window.is_window_active() {
             self.last_render = None;
             return;
         }

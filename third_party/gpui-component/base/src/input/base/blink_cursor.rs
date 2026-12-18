@@ -40,7 +40,10 @@ impl BlinkCursor {
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
-        self.epoch = 0;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.visible = false;
+        self.paused = false;
+        self._task = Task::ready(());
         cx.notify();
     }
 

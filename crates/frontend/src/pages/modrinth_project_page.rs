@@ -27,6 +27,7 @@ pub struct ModrinthProjectPage {
     specific_installed_content: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>>,
     all_installed_content: Vec<InstalledContent>,
     content_states: Option<ContentStates>,
+    image_cache: Entity<crate::png_render_cache::BoundedImageCache>,
     _project_retry_task: Task<()>,
     _project_subscription: Option<Subscription>,
 }
@@ -117,6 +118,7 @@ impl ModrinthProjectPage {
             specific_installed_content,
             all_installed_content,
             content_states,
+            image_cache: crate::png_render_cache::BoundedImageCache::new(32, cx),
             _project_retry_task: Task::ready(()),
             _project_subscription: None,
         };
@@ -491,6 +493,6 @@ impl Render for ModrinthProjectPage {
                 .into_any_element()
         };
 
-        content
+        div().w_full().image_cache(self.image_cache.clone()).child(content)
     }
 }

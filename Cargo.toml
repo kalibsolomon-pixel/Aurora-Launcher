@@ -20,8 +20,12 @@ codegen-units = 1
 opt-level = 3
 
 [patch.crates-io]
+ustr = { path = "patches/ustr" }
 zbus-lockstep = { path = "patches/zbus-lockstep" }
 zbus-lockstep-macros = { path = "patches/zbus-lockstep-macros" }
+
+[patch."https://github.com/zed-industries/zed"]
+gpui_windows = { path = "patches/gpui_windows" }
 
 [workspace.dependencies]
 auth = { path = "crates/auth" }
@@ -66,7 +70,9 @@ os_info = "3.12.0"
 paste = "1.0.15"
 rand = "0.8.5"
 regex = "1.12.2"
-reqwest = { version = "0.12.24", features = ["json", "rustls-tls", "stream", "multipart", "gzip"] }
+reqwest = { version = "0.12.24", default-features = false, features = ["charset", "http2", "system-proxy", "json", "rustls-tls", "stream", "multipart", "gzip"] }
+rustls = { version = "0.23.43", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0.9"
 rust-embed = "8.7.2"
 rustc-hash = "2.1.1"
 sanitize-filename = "0.6.0"
@@ -91,7 +97,7 @@ tokio-util = "0.7.17"
 enumset = { version = "1.1.10", features = [ "serde" ] }
 serde_with = "3.15.1"
 parking_lot = "0.12.5"
-lzma-rs = "0.3.0"
+lzma-rust2 = "0.16.5"
 httparse = "1.10.1"
 enum-map = "2.7.3"
 strum = { version = "0.27.2", features = ["derive"] }

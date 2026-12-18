@@ -5410,7 +5410,7 @@ en = "Stop saved-server pings and pause automatic avatar and artwork downloads d
 [aurora.download_limit]
 en = "Content download speed"
 [aurora.download_limit_desc]
-en = "Share this limit across mods, packs, game files and updates. After play holds new downloads until the last matching game closes. Open transfers share 250 kbps."
+en = "Share this limit across mods, packs, game files and updates. After play pauses new requests, including retries and the next part of a file. Open requests share 250 kbps."
 [aurora.download_after_play]
 en = "After play"
 [aurora.this_session]

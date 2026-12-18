@@ -74,7 +74,7 @@ fn main() {
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .max_blocking_threads(12)
+            .max_blocking_threads(24)
             .thread_keep_alive(std::time::Duration::from_secs(3))
             .enable_all()
             .build()

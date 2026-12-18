@@ -36,10 +36,23 @@ pub struct VerifiedFileCache {
     write_lock: parking_lot::Mutex<()>,
 }
 
+static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static GLOBAL_CACHE: OnceLock<Arc<VerifiedFileCache>> = OnceLock::new();
 
 pub fn init(cache_path: PathBuf) {
-    let _ = GLOBAL_CACHE.get_or_init(|| Arc::new(VerifiedFileCache::load(cache_path)));
+    let _ = CACHE_PATH.set(cache_path);
+}
+
+fn global_cache() -> Option<&'static Arc<VerifiedFileCache>> {
+    if let Some(cache) = GLOBAL_CACHE.get() {
+        return Some(cache);
+    }
+    let path = CACHE_PATH.get()?;
+    Some(GLOBAL_CACHE.get_or_init(|| Arc::new(VerifiedFileCache::load(path.clone()))))
+}
+
+pub fn is_dirty() -> bool {
+    GLOBAL_CACHE.get().is_some_and(|cache| cache.dirty.load(Ordering::Acquire))
 }
 
 pub fn flush_if_dirty_background(gameplay: &Arc<aurora::gameplay::Gameplay>) {
@@ -72,7 +85,7 @@ pub fn check_verified_sha1(path: &Path, expected_hash: [u8; 20], expected_size: 
     let mtime = file_mtime(&meta);
 
     if let Some((mtime_secs, mtime_nanos)) = mtime
-        && let Some(cache) = GLOBAL_CACHE.get()
+        && let Some(cache) = global_cache()
         && cache.matches(path, len, mtime_secs, mtime_nanos, expected_hash)
     {
         return true;
@@ -81,7 +94,7 @@ pub fn check_verified_sha1(path: &Path, expected_hash: [u8; 20], expected_size: 
     let ok = crate::fs::check_sha1_hash(path, expected_hash).unwrap_or(false);
     if ok
         && let Some((mtime_secs, mtime_nanos)) = mtime
-        && let Some(cache) = GLOBAL_CACHE.get()
+        && let Some(cache) = global_cache()
     {
         cache.insert(
             path.to_path_buf(),
@@ -96,9 +109,30 @@ pub fn check_verified_sha1(path: &Path, expected_hash: [u8; 20], expected_size: 
     ok
 }
 
+/// Records `path` as verified with `sha1` using metadata already read from the open file handle.
+pub fn record_verified_sha1_from_meta(path: &Path, meta: &std::fs::Metadata, sha1: [u8; 20]) {
+    let Some(cache) = global_cache() else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    if let Some((mtime_secs, mtime_nanos)) = file_mtime(meta) {
+        cache.insert(
+            path.to_path_buf(),
+            VerifiedEntry {
+                len: meta.len(),
+                mtime_secs,
+                mtime_nanos,
+                sha1,
+            },
+        );
+    }
+}
+
 /// Records `path` as verified with `sha1` using its current on-disk `(len, modified)`.
 pub fn record_verified_sha1(path: &Path, sha1: [u8; 20]) {
-    let Some(cache) = GLOBAL_CACHE.get() else {
+    let Some(cache) = global_cache() else {
         return;
     };
     let Ok(meta) = std::fs::metadata(path) else {

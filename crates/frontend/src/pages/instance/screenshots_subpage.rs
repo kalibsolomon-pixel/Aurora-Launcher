@@ -49,6 +49,7 @@ struct ScreenshotEntry {
 pub struct InstanceScreenshotsSubpage {
     screenshots_dir: Arc<Path>,
     entries: Vec<ScreenshotEntry>,
+    preview_cache: Entity<crate::png_render_cache::BoundedImageCache>,
     loading: bool,
     _load_task: Task<()>,
 }
@@ -56,9 +57,11 @@ pub struct InstanceScreenshotsSubpage {
 impl InstanceScreenshotsSubpage {
     pub fn new(instance: &Entity<InstanceEntry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let screenshots_dir: Arc<Path> = instance.read(cx).dot_minecraft_folder.join("screenshots").into();
+        let preview_cache = crate::png_render_cache::BoundedImageCache::new(16, cx);
         let mut this = Self {
             screenshots_dir,
             entries: Vec::new(),
+            preview_cache,
             loading: false,
             _load_task: Task::ready(()),
         };
@@ -106,6 +109,7 @@ impl InstanceScreenshotsSubpage {
     fn open_preview(&self, entry: ScreenshotEntry, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity().downgrade();
         let screenshots_dir = self.screenshots_dir.clone();
+        let preview_cache = self.preview_cache.clone();
         let confirm_delete = cx.new(|_| false);
 
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -220,14 +224,19 @@ impl InstanceScreenshotsSubpage {
                 );
             }
 
-            let mut body = v_flex().gap(SPACE_2).child(div().text_xs().text_color(muted).child(subtitle)).child(
-                components::well(cx)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(SPACE_2)
-                    .child(gpui::img(path).max_w_full().max_h(PREVIEW_HEIGHT).object_fit(ObjectFit::Contain)),
-            );
+            let preview_cache = preview_cache.clone();
+            let mut body = v_flex()
+                .gap(SPACE_2)
+                .image_cache(preview_cache)
+                .child(div().text_xs().text_color(muted).child(subtitle))
+                .child(
+                    components::well(cx)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(SPACE_2)
+                        .child(gpui::img(path).max_w_full().max_h(PREVIEW_HEIGHT).object_fit(ObjectFit::Contain)),
+                );
             if confirming {
                 body = body.child(
                     div()

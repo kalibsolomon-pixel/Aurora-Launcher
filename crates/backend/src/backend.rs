@@ -43,14 +43,14 @@ pub struct HttpClientProvider {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HttpProfile {
+pub(crate) enum HttpProfile {
     SameOrigin,
     Redirecting,
     PacedDownload,
 }
 
 impl HttpProfile {
-    fn configure_http2(self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    pub(crate) fn configure_http2(self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         if self == Self::PacedDownload {
             // Limit read-ahead on the wire as well as pacing consumption of response chunks.
             // A separate connection pool keeps unrelated metadata and sign-in requests responsive.
@@ -60,13 +60,36 @@ impl HttpProfile {
                 .http2_initial_connection_window_size(65_535)
                 .http2_max_frame_size(16 * 1024)
         } else {
+            // Keep adaptive_window off so hyper does not reset initial windows back to 65 KiB.
             builder
-                .http2_adaptive_window(true)
-                .http2_initial_stream_window_size(1024 * 1024)
-                .http2_initial_connection_window_size(4 * 1024 * 1024)
-                .http2_max_frame_size(64 * 1024)
+                .http2_adaptive_window(false)
+                .http2_initial_stream_window_size(4 * 1024 * 1024)
+                .http2_initial_connection_window_size(16 * 1024 * 1024)
+                .http2_max_frame_size(128 * 1024)
         }
     }
+}
+
+/// One shared rustls config across SameOrigin, Redirecting, and PacedDownload pools so
+/// root certificates are built once and TLS 1.3 session tickets are reused across pools.
+fn shared_tls_config() -> rustls::ClientConfig {
+    static TLS_CONFIG: std::sync::OnceLock<rustls::ClientConfig> = std::sync::OnceLock::new();
+    TLS_CONFIG
+        .get_or_init(|| {
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let provider = rustls::crypto::CryptoProvider::get_default()
+                .cloned()
+                .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+            let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("valid default TLS protocol versions")
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+            tls
+        })
+        .clone()
 }
 
 impl HttpClientProvider {
@@ -104,11 +127,11 @@ impl HttpClientProvider {
             .read_timeout(Duration::from_secs(30))
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(30))
-            .pool_max_idle_per_host(32)
-            .pool_idle_timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(96)
+            .pool_idle_timeout(Duration::from_secs(45))
             .http2_keep_alive_interval(Duration::from_secs(30))
             .http2_keep_alive_while_idle(false)
-            .use_rustls_tls()
+            .use_preconfigured_tls(shared_tls_config())
             .user_agent(&config.user_agent);
 
         builder = if profile != HttpProfile::SameOrigin {
@@ -229,15 +252,14 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
             directories.metadata_dir.clone(),
         ));
 
-        let (watcher_tx, watcher_rx) = tokio::sync::mpsc::channel::<notify_debouncer_full::DebounceEventResult>(64);
-        // Explicit 250ms tick_rate cuts debouncer idle wakeups 10x compared to default 25ms (100ms/4).
-        let watcher = notify_debouncer_full::new_debouncer(
-            Duration::from_millis(250),
-            Some(Duration::from_millis(250)),
-            move |event| {
-                let _ = watcher_tx.blocking_send(event);
-            },
-        )
+        // Event-driven 250ms debounce over raw `notify::RecommendedWatcher`: avoids spawning
+        // `notify_debouncer_full`'s dedicated polling OS thread and its `FileIdMap` cache.
+        let (raw_tx, raw_rx) = tokio::sync::mpsc::channel::<notify::Result<notify::Event>>(256);
+        let (watcher_tx, watcher_rx) = tokio::sync::mpsc::channel::<Result<Vec<notify::Event>, Vec<notify::Error>>>(64);
+        tokio::task::spawn(debounce_fs_events(raw_rx, watcher_tx));
+        let watcher = notify::recommended_watcher(move |event| {
+            let _ = raw_tx.try_send(event);
+        })
         .unwrap();
 
         let state_instances = BackendStateInstances {
@@ -276,7 +298,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
             server_list_pinger: Arc::new(ServerListPinger::new()),
             quit_coordinator: quit_handler,
             should_quit: AtomicBool::new(false),
-            content_install_semaphore: Semaphore::new(20),
+            content_install_semaphore: Semaphore::new(32),
             gameplay,
             manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
             discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
@@ -335,7 +357,7 @@ fn download_session(
 }
 
 pub struct BackendStateFileWatching {
-    watcher: notify_debouncer_full::Debouncer<notify::RecommendedWatcher, notify_debouncer_full::RecommendedCache>,
+    watcher: notify::RecommendedWatcher,
     watching: HashMap<Arc<Path>, WatchTarget>,
     watch_target_to_path: HashMap<WatchTarget, Arc<Path>>,
     symlink_src_to_links: HashMap<Arc<Path>, IndexSet<Arc<Path>>>,
@@ -780,7 +802,7 @@ impl BackendState {
         self.manual_curseforge_downloads.start(files, self).await;
     }
 
-    async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
+    async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<Result<Vec<notify::Event>, Vec<notify::Error>>>) {
         log::info!("Starting backend");
 
         if option_env!("PANDORA_UPDATE_PUBKEY").is_some() {
@@ -846,9 +868,9 @@ impl BackendState {
                 (path, time, loaded)
             };
 
-            // Avoid spinning up the Rayon thread pool when there are 0-2 instances.
+            // Avoid spinning up the Rayon thread pool for small instance libraries.
             let mut results: Vec<(PathBuf, SystemTime, Result<Instance, crate::instance::InstanceLoadError>)> =
-                if parallel && candidate_paths.len() > 2 {
+                if parallel && candidate_paths.len() > 8 {
                     crate::ensure_rayon_pool();
                     candidate_paths.into_par_iter().map(load_one).collect()
                 } else {
@@ -981,32 +1003,62 @@ impl BackendState {
         Some(instance_id)
     }
 
-    async fn handle(self: Arc<Self>, mut backend_recv: BackendReceiver, mut watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
+    async fn handle(self: Arc<Self>, mut backend_recv: BackendReceiver, mut watcher_rx: Receiver<Result<Vec<notify::Event>, Vec<notify::Error>>>) {
         #[cfg(unix)]
         let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).unwrap();
 
         let started_at = Instant::now();
         let mut last_activity = started_at;
-        let mut last_trim: Option<Instant> = None;
+        // Give the startup working set time to settle. Never evict it repeatedly after input.
+        const IDLE_TRIM_DELAY: Duration = Duration::from_secs(60);
+        let mut trimmed = false;
         let mut last_tick = started_at;
         let mut last_housekeeping = started_at;
+        let mut deferred = crate::backend_filesystem::DeferredScans::default();
 
         loop {
+            if !self.gameplay.quiet() {
+                deferred.resume(&self);
+            }
             #[cfg(unix)]
             let signal_recv = signal.recv();
             #[cfg(not(unix))]
             let signal_recv = std::future::pending::<Option<()>>();
 
-            // The deadline follows the last tick rather than the last message, so steady message or
-            // watcher traffic can't postpone housekeeping such as noticing an exited game.
-            let tick_interval = if self.has_active_work() {
-                Duration::from_secs(1)
-            } else if last_trim.is_none() {
-                Duration::from_secs(5)
+            // Wake at 1s while games/launches are active; when completely idle with no dirty caches
+            // or pending metadata expiry, sleep indefinitely with zero timer wakeups.
+            let next_wakeup: Option<Instant> = if self.has_active_work() {
+                Some(last_tick + Duration::from_secs(1))
             } else {
-                Duration::from_secs(15)
+                let mut earliest: Option<Instant> = None;
+                let mut schedule = |at: Instant| {
+                    earliest = Some(match earliest {
+                        Some(cur) => cur.min(at),
+                        None => at,
+                    });
+                };
+
+                if !trimmed {
+                    schedule(last_activity + IDLE_TRIM_DELAY);
+                }
+
+                if crate::verify_cache::is_dirty() || self.mod_metadata_manager.has_dirty_changes() {
+                    schedule(last_tick + Duration::from_secs(15));
+                }
+
+                if let Some(expiry) = self.meta.next_expiry() {
+                    schedule(expiry);
+                }
+
+                earliest
             };
-            let tick_deadline = tokio::time::Instant::from_std(last_tick + tick_interval);
+
+            let tick_sleep = async {
+                match next_wakeup {
+                    Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
 
             tokio::select! {
                 message = backend_recv.recv() => {
@@ -1021,7 +1073,7 @@ impl BackendState {
                 event = watcher_rx.recv() => {
                     if let Some(event) = event {
                         last_activity = Instant::now();
-                        self.service_gameplay(&mut backend_recv, self.handle_filesystem(event)).await;
+                        self.service_gameplay(&mut backend_recv, self.handle_filesystem(event, &mut deferred)).await;
                     } else {
                         log::info!("Backend filesystem has shut down");
                         break;
@@ -1031,7 +1083,7 @@ impl BackendState {
                     last_activity = Instant::now();
                     self.check_child_processes(false);
                 },
-                _ = tokio::time::sleep_until(tick_deadline) => {
+                _ = tick_sleep => {
                     last_tick = Instant::now();
                     // Keep exit detection and the close grace period responsive during quiet play.
                     let housekeeping = !self.gameplay.quiet() || last_housekeeping.elapsed() >= Duration::from_secs(15);
@@ -1039,15 +1091,9 @@ impl BackendState {
                         last_housekeeping = last_tick;
                     }
                     self.handle_tick(housekeeping);
-                    if !self.has_active_work() && last_activity.elapsed() >= Duration::from_secs(4) {
-                        let should_trim = match last_trim {
-                            None => true,
-                            Some(prev) => prev < last_activity && prev.elapsed() >= Duration::from_secs(60),
-                        };
-                        if should_trim {
-                            trim_idle_memory();
-                            last_trim = Some(Instant::now());
-                        }
+                    if !trimmed && !self.has_active_work() && last_activity.elapsed() >= IDLE_TRIM_DELAY {
+                        trim_idle_memory();
+                        trimmed = true;
                     }
                 }
             }
@@ -1168,7 +1214,7 @@ impl BackendState {
     }
 
     fn handle_tick(&self, housekeeping: bool) {
-        if housekeeping {
+        if housekeeping && !self.gameplay.quiet() {
             self.meta.expire();
             self.mod_metadata_manager.write_changes_background();
             crate::verify_cache::flush_if_dirty_background(&self.gameplay);
@@ -2496,13 +2542,17 @@ impl BackendStateFileWatching {
             log::debug!("Watching {:?} (real path {:?}) as {:?}", path, canonical, target);
         }
 
+        use notify::Watcher;
         if let Err(err) = self.watcher.watch(&path, notify::RecursiveMode::NonRecursive) {
             log::error!("Unable to watch filesystem: {:?}", err);
             return;
         }
 
-        if let Some(old_path) = self.watch_target_to_path.get(&target) {
-            self.remove(&old_path.clone());
+        if let Some(old_path) = self.watch_target_to_path.get(&target).cloned() {
+            self.remove(&old_path);
+            if old_path != path {
+                let _ = self.watcher.unwatch(&old_path);
+            }
         }
 
         self.watching.insert(path.clone(), target);
@@ -2544,6 +2594,7 @@ impl BackendStateFileWatching {
         let content_folder_targets = ContentFolder::iter().map(|folder| {
             WatchTarget::InstanceContentDir { id, folder }
         });
+        use notify::Watcher;
         for target in targets.into_iter().chain(content_folder_targets) {
             if let Some(path) = self.watch_target_to_path.remove(&target) {
                 self.remove(&path);
@@ -2677,8 +2728,66 @@ enum PrelaunchModCopySource {
     }
 }
 
+/// Event-driven 250ms filesystem event debouncer running on Tokio instead of a dedicated
+/// 4 Hz polling OS thread. Stitches paired `RenameMode::From` + `RenameMode::To` events into
+/// `RenameMode::Both` so renames keep their identity across OS watchers.
+async fn debounce_fs_events(
+    mut raw_rx: Receiver<notify::Result<notify::Event>>,
+    out_tx: tokio::sync::mpsc::Sender<Result<Vec<notify::Event>, Vec<notify::Error>>>,
+) {
+    use notify::{EventKind, event::{ModifyKind, RenameMode}};
+
+    const DEBOUNCE_WINDOW: Duration = Duration::from_millis(250);
+
+    while let Some(first) = raw_rx.recv().await {
+        let mut events = Vec::new();
+        let mut errors = Vec::new();
+        match first {
+            Ok(ev) => events.push(ev),
+            Err(err) => errors.push(err),
+        }
+
+        let deadline = tokio::time::Instant::now() + DEBOUNCE_WINDOW;
+        loop {
+            match tokio::time::timeout_at(deadline, raw_rx.recv()).await {
+                Ok(Some(Ok(ev))) => events.push(ev),
+                Ok(Some(Err(err))) => errors.push(err),
+                Ok(None) | Err(_) => break,
+            }
+        }
+
+        if !errors.is_empty() && out_tx.send(Err(errors)).await.is_err() {
+            break;
+        }
+
+        // Stitch adjacent RenameMode::From + RenameMode::To pairs into RenameMode::Both.
+        let mut stitched = Vec::with_capacity(events.len());
+        let mut iter = events.into_iter().peekable();
+        while let Some(ev) = iter.next() {
+            if matches!(ev.kind, EventKind::Modify(ModifyKind::Name(RenameMode::From)))
+                && ev.paths.len() == 1
+                && let Some(next) = iter.peek()
+                && matches!(next.kind, EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+                && next.paths.len() == 1
+                && ev.attrs.tracker() == next.attrs.tracker()
+            {
+                let next = iter.next().unwrap();
+                let mut combined = notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)));
+                combined.paths.push(ev.paths.into_iter().next().unwrap());
+                combined.paths.push(next.paths.into_iter().next().unwrap());
+                stitched.push(combined);
+            } else {
+                stitched.push(ev);
+            }
+        }
+
+        if !stitched.is_empty() && out_tx.send(Ok(stitched)).await.is_err() {
+            break;
+        }
+    }
+}
+
 /// Compacts process heaps and hints the OS to release cold startup/idle pages from the working set.
-/// Hot UI pages stay resident or fault back instantaneously on interaction.
 fn trim_idle_memory() {
     #[cfg(windows)]
     unsafe {

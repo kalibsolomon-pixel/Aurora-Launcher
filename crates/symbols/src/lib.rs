@@ -106,13 +106,11 @@ mod catalog {
         pub path: &'static str,
     }
 
-    struct PathCatalog {
-        entries: Vec<(&'static str, &'static str)>,
-    }
-
     struct SearchCatalog {
         entries: Vec<(&'static str, u8, u32)>,
     }
+
+    const RAW_PATHS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols_paths.bin"));
 
     fn read_u16(bytes: &[u8], cursor: &mut usize) -> usize {
         let value = u16::from_le_bytes([bytes[*cursor], bytes[*cursor + 1]]) as usize;
@@ -131,28 +129,41 @@ mod catalog {
         value
     }
 
-    fn paths_catalog() -> &'static PathCatalog {
-        static PATHS: OnceLock<PathCatalog> = OnceLock::new();
-        PATHS.get_or_init(|| {
-            let raw: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols_paths.bin"));
-            let mut cursor = 0usize;
-            let count = read_u32(raw, &mut cursor) as usize;
-            let mut entries = Vec::with_capacity(count);
-            for _ in 0..count {
-                let name_len = read_u16(raw, &mut cursor);
-                let name_str =
-                    std::str::from_utf8(&raw[cursor..cursor + name_len]).expect("symbol utf8");
-                cursor += name_len;
+    #[inline]
+    fn path_count() -> usize {
+        u32::from_le_bytes([RAW_PATHS[0], RAW_PATHS[1], RAW_PATHS[2], RAW_PATHS[3]]) as usize
+    }
 
-                let path_len = read_u16(raw, &mut cursor);
-                let path_str =
-                    std::str::from_utf8(&raw[cursor..cursor + path_len]).expect("path utf8");
-                cursor += path_len;
+    #[inline]
+    fn path_entry(index: usize) -> (&'static str, &'static str) {
+        let slot = 4 + index * 4;
+        let mut cursor = u32::from_le_bytes([
+            RAW_PATHS[slot],
+            RAW_PATHS[slot + 1],
+            RAW_PATHS[slot + 2],
+            RAW_PATHS[slot + 3],
+        ]) as usize;
+        let name_len = read_u16(RAW_PATHS, &mut cursor);
+        let name_str =
+            std::str::from_utf8(&RAW_PATHS[cursor..cursor + name_len]).expect("symbol utf8");
+        cursor += name_len;
+        let path_len = read_u16(RAW_PATHS, &mut cursor);
+        let path_str =
+            std::str::from_utf8(&RAW_PATHS[cursor..cursor + path_len]).expect("path utf8");
+        (name_str, path_str)
+    }
 
-                entries.push((name_str, path_str));
-            }
-            PathCatalog { entries }
-        })
+    #[inline]
+    fn path_name(index: usize) -> &'static str {
+        let slot = 4 + index * 4;
+        let mut cursor = u32::from_le_bytes([
+            RAW_PATHS[slot],
+            RAW_PATHS[slot + 1],
+            RAW_PATHS[slot + 2],
+            RAW_PATHS[slot + 3],
+        ]) as usize;
+        let name_len = read_u16(RAW_PATHS, &mut cursor);
+        std::str::from_utf8(&RAW_PATHS[cursor..cursor + name_len]).expect("symbol utf8")
     }
 
     fn search_catalog() -> &'static SearchCatalog {
@@ -176,13 +187,20 @@ mod catalog {
         })
     }
 
-    /// The SVG path for a known icon name.
+    /// The SVG path for a known icon name, binary-searched directly in the offset-indexed blob
+    /// without paging the entire table into memory.
     pub fn path(name: &str) -> Option<&'static str> {
-        let cat = paths_catalog();
-        cat.entries
-            .binary_search_by(|(n, _)| (*n).cmp(name))
-            .ok()
-            .map(|index| cat.entries[index].1)
+        let mut lo = 0usize;
+        let mut hi = path_count();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match path_name(mid).cmp(name) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(path_entry(mid).1),
+            }
+        }
+        None
     }
 
     /// The path for an instance's stored icon, falling back for unknown names
@@ -208,7 +226,6 @@ mod catalog {
     /// `category` (an index into [`CATEGORIES`]) narrows the set. An empty query
     /// shows the curated defaults first, then the most popular icons.
     pub fn search(query: &str, category: Option<usize>, limit: usize) -> Vec<Symbol> {
-        let pcat = paths_catalog();
         let scat = search_catalog();
         let words: Vec<String> = query
             .split(|c: char| c.is_whitespace() || c == ',')
@@ -229,12 +246,16 @@ mod catalog {
                     }
                 }
             }
-            let mut popular: Vec<(u32, &'static str, &'static str)> = pcat
+            let mut popular: Vec<(u32, &'static str, &'static str)> = scat
                 .entries
                 .iter()
-                .zip(scat.entries.iter())
-                .filter_map(|(&(name, svg_path), &(_, cat_idx, pop))| {
-                    if in_category(cat_idx) && !DEFAULT_ICONS.contains(&name) {
+                .enumerate()
+                .filter_map(|(idx, &(_, cat_idx, pop))| {
+                    if !in_category(cat_idx) {
+                        return None;
+                    }
+                    let (name, svg_path) = path_entry(idx);
+                    if !DEFAULT_ICONS.contains(&name) {
                         Some((pop, name, svg_path))
                     } else {
                         None
@@ -250,12 +271,11 @@ mod catalog {
             return out;
         }
         let mut scored: Vec<(u32, u32, &'static str, &'static str)> = Vec::new();
-        for (&(name, svg_path), &(tags, cat_idx, pop)) in
-            pcat.entries.iter().zip(scat.entries.iter())
-        {
+        for (idx, &(tags, cat_idx, pop)) in scat.entries.iter().enumerate() {
             if !in_category(cat_idx) {
                 continue;
             }
+            let name = path_name(idx);
             let mut total = 0u32;
             let mut all = true;
             for word in &words {
@@ -267,6 +287,7 @@ mod catalog {
                 total += score;
             }
             if all {
+                let (_, svg_path) = path_entry(idx);
                 scored.push((total, pop, name, svg_path));
             }
         }

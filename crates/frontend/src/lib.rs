@@ -65,6 +65,23 @@ impl AssetSource for Assets {
 
 actions!([Quit, CloseWindow, OpenSettings, Forwards, Backwards, Confirm]);
 
+static EXTRA_FONTS_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Loads optional bundled fonts (`Inter`, `Minecraft`) on demand when selected or when
+/// opening the font picker, avoiding unnecessary DirectWrite font-table memory at startup.
+pub(crate) fn ensure_extra_fonts_loaded(cx: &App) {
+    if EXTRA_FONTS_LOADED
+        .compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = cx.text_system().add_fonts(vec![
+        Assets.load("fonts/inter/Inter-Regular.ttf").unwrap().unwrap(),
+        Assets.load("fonts/minecraft.ttf").unwrap().unwrap(),
+    ]);
+}
+
 pub fn start(
     launcher_dir: PathBuf,
     tokio_handle: tokio::runtime::Handle,
@@ -86,9 +103,7 @@ pub fn start(
             Assets.load("fonts/fira-sans/fira-sans-regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/fira-sans/fira-sans-semibold-italic.ttf").unwrap().unwrap(),
             Assets.load("fonts/fira-sans/fira-sans-semibold.ttf").unwrap().unwrap(),
-            Assets.load("fonts/inter/Inter-Regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/roboto-mono/RobotoMono-Regular.ttf").unwrap().unwrap(),
-            Assets.load("fonts/minecraft.ttf").unwrap().unwrap(),
         ]);
 
         gpui_component::init(cx);

@@ -350,11 +350,16 @@ impl InterfaceConfig {
                 aurora_theme
             };
 
+            let font_family = holder.config.font_family.clone().unwrap_or(SharedString::new_static(DEFAULT_FONT));
+            if font_family.eq_ignore_ascii_case("Inter") || font_family.eq_ignore_ascii_case("Minecraft") {
+                crate::ensure_extra_fonts_loaded(cx);
+            }
+
             let theme = gpui_component::Theme::global_mut(cx);
 
             theme.apply_config(&theme_config);
 
-            theme.font_family = holder.config.font_family.clone().unwrap_or(SharedString::new_static(DEFAULT_FONT));
+            theme.font_family = font_family;
             theme.font_size = gpui::px(holder.config.font_size.unwrap_or(DEFAULT_FONT_SIZE).clamp(8, 32) as f32);
             theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
 

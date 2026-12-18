@@ -71,10 +71,20 @@ fn pack_material_symbols() {
     cat_rs.push_str("];\n");
     fs::write(out_dir.join("symbols_categories.rs"), cat_rs).expect("write categories");
 
-    // Pack paths blob: u32 count, then per entry: u16 name_len, name, u16 path_len, path.
-    let mut raw_paths = Vec::with_capacity(2_400_000);
-    raw_paths.extend_from_slice(&(path_entries.len() as u32).to_le_bytes());
-    for (name, svg_path) in &path_entries {
+    // Pack paths blob with an upfront u32 offset table so `path(name)` can binary-search
+    // directly on the static bytes (~48 KiB touched) without scanning all 2.85 MiB at startup:
+    //   u32 count
+    //   [u32; count] byte offsets from start of blob to each record
+    //   records: u16 name_len, name, u16 path_len, path
+    let count = path_entries.len();
+    let header_len = 4 + count * 4;
+    let mut raw_paths = Vec::with_capacity(header_len + 2_400_000);
+    raw_paths.extend_from_slice(&(count as u32).to_le_bytes());
+    raw_paths.resize(header_len, 0);
+    for (index, (name, svg_path)) in path_entries.iter().enumerate() {
+        let offset = u32::try_from(raw_paths.len()).expect("symbols paths blob fits in u32");
+        let slot = 4 + index * 4;
+        raw_paths[slot..slot + 4].copy_from_slice(&offset.to_le_bytes());
         let nb = name.as_bytes();
         let pb = svg_path.as_bytes();
         raw_paths.extend_from_slice(&(u16::try_from(nb.len()).expect("name len")).to_le_bytes());

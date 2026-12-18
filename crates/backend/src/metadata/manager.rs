@@ -268,6 +268,13 @@ impl MetadataManager {
         }
     }
 
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.expiring
+            .values()
+            .filter_map(|queue| queue.lock().front().map(|(expires_at, _)| *expires_at))
+            .min()
+    }
+
     pub fn expire(&self) {
         let now = Instant::now();
         let mut expired_any = false;
@@ -513,60 +520,55 @@ impl MetadataManager {
         });
         let disk_cache_ttl = if force_reload { None } else { item.disk_cache_ttl() };
         let join_handle = tokio::task::spawn(async move {
-            let mut file_fallback = None;
-
-            if let Some(cache_file) = &cache_file {
-                let cache_file = cache_file.as_ref().to_owned();
-                let meta = tokio::task::spawn_blocking(move || {
-                    let is_fresh = if let Some(ttl) = disk_cache_ttl {
-                        std::fs::metadata(&cache_file)
+            // Only read the disk cache upfront when a fresh TTL or exact content hash can satisfy
+            // the request without hitting the network. Stale fallbacks are loaded lazily on error.
+            if let Some(cache_file) = &cache_file
+                && (expected_hash.is_some() || disk_cache_ttl.is_some())
+            {
+                let cache_path = cache_file.as_ref().to_owned();
+                let cached = tokio::task::spawn_blocking(move || {
+                    if let Some(ttl) = disk_cache_ttl
+                        && expected_hash.is_none()
+                    {
+                        let is_fresh = std::fs::metadata(&cache_path)
                             .and_then(|m| m.modified())
                             .ok()
                             .and_then(|modified| modified.elapsed().ok())
-                            .is_some_and(|age| age <= ttl)
-                    } else {
-                        false
-                    };
-                    let Ok(file) = std::fs::read(&cache_file) else {
-                        return None;
-                    };
-
-                    let correct_hash = if let Some(expected_hash) = &expected_hash {
-                        let mut hasher = Sha1::new();
-                        hasher.update(&file);
-                        let actual_hash = hasher.finalize();
-
-                        expected_hash == &*actual_hash
-                    } else {
-                        true
-                    };
-
-                    if !correct_hash {
-                        log::info!("Sha1 mismatch for {:?}, downloading file again...", cache_file);
-                        return None;
+                            .is_some_and(|age| age <= ttl);
+                        if !is_fresh {
+                            return None;
+                        }
                     }
-
-                    let result = I::deserialize(&file);
-                    match result {
-                        Ok(meta) => {
-                            Some((meta, is_fresh))
-                        },
+                    let Ok(file) = std::fs::read(&cache_path) else {
+                        return None;
+                    };
+                    if let Some(expected_hash) = &expected_hash {
+                        let actual_hash = Sha1::digest(&file);
+                        if expected_hash != &*actual_hash {
+                            log::info!("Sha1 mismatch for {:?}, downloading file again...", cache_path);
+                            return None;
+                        }
+                    }
+                    match I::deserialize(&file) {
+                        Ok(meta) => Some(meta),
                         Err(error) => {
-                            log::warn!("Error parsing cached metadata file for {:?}, downloading file again... {}", cache_file, error);
+                            log::warn!(
+                                "Error parsing cached metadata file for {:?}, downloading file again... {}",
+                                cache_path,
+                                error
+                            );
                             None
                         },
                     }
-                }).await.unwrap();
-                if let Some((meta, is_fresh)) = meta {
-                    if expected_hash.is_some() || is_fresh {
-                        return Ok(Arc::new(meta));
-                    } else {
-                        file_fallback = Some(Arc::new(meta));
-                    }
+                })
+                .await
+                .unwrap();
+                if let Some(meta) = cached {
+                    return Ok(Arc::new(meta));
                 }
             }
 
-            let mut result: Result<Arc<I::T>, MetaLoadError> = async move {
+            let mut result: Result<Arc<I::T>, MetaLoadError> = async {
                 let permit = semaphore.acquire().await;
                 let response = request.send().await?;
                 drop(permit);
@@ -623,10 +625,9 @@ impl MetadataManager {
 
                 if let Some(cache_file) = &cache_file {
                     let cache_path = cache_file.as_ref().to_owned();
-                    let _ = tokio::task::spawn_blocking(move || {
+                    tokio::task::spawn_blocking(move || {
                         let _ = crate::fs::write_atomic(&cache_path, &processed_bytes);
-                    })
-                    .await;
+                    });
                 }
 
                 Ok(Arc::new(meta))
@@ -634,6 +635,21 @@ impl MetadataManager {
             .await;
 
             if let Err(error) = &result {
+                let file_fallback = if let Some(cache_file) = &cache_file
+                    && expected_hash.is_none()
+                {
+                    let cache_path = cache_file.as_ref().to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        let file = std::fs::read(&cache_path).ok()?;
+                        I::deserialize(&file).ok().map(Arc::new)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                };
+
                 if let Some(file_fallback) = file_fallback {
                     log::warn!(
                         "Error while fetching metadata {:?}, using file fallback: {error:?}",

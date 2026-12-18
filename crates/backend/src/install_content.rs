@@ -1,4 +1,4 @@
-use std::{ffi::{OsStr, OsString}, io::Write, path::Path, sync::Arc};
+use std::{ffi::{OsStr, OsString}, path::Path, sync::Arc};
 
 use bridge::{
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget}, instance::{ContentFolder, ContentSummary, ContentType, ModpackFileSource}, manual_download::ManualCurseforgeDownload, modal_action::{ModalAction, ProgressTrackerFinishType}, safe_path::SafePath
@@ -1120,11 +1120,18 @@ impl BackendState {
             }
         }
 
+        let run_tasks = async {
+            use futures::{StreamExt, TryStreamExt};
+            futures::stream::iter(tasks)
+                .buffer_unordered(32)
+                .try_collect::<Vec<_>>()
+                .await
+        };
         if manual_downloads.is_empty() {
-            _ = futures::future::try_join_all(tasks).await;
+            _ = run_tasks.await;
         } else {
             _ = futures::join! {
-                futures::future::try_join_all(tasks),
+                run_tasks,
                 self.create_manual_curseforge_download_session(manual_downloads),
             };
         }
@@ -1149,7 +1156,8 @@ impl BackendState {
         let hash_folder = self.directories.content_library_dir.join(&hash_as_str[..2]);
         let mut path = hash_folder.join(&hash_as_str);
 
-        if let Some(extension) = name.extension {
+        let extension = name.extension;
+        if let Some(extension) = extension.as_deref() {
             path.set_extension(extension);
         }
 
@@ -1190,100 +1198,81 @@ impl BackendState {
             .and_then(|u| u.host_str().map(|h| h.ends_with("forgecdn.net")))
             .unwrap_or(false);
         let download_meta_header = serde_json::to_string(&download_meta).unwrap_or_default();
+        let mut extra_headers: Vec<(&'static str, &str)> = vec![("modrinth-download-meta", &download_meta_header)];
+        if parsed_host_is_forgecdn && let Some(api_key) = CURSEFORGE_API_KEY {
+            extra_headers.push(("x-api-key", api_key));
+        }
 
-        let mut attempt = 0u32;
-        let (response, permit, transfer) = loop {
-            attempt += 1;
-            let permit = self.content_install_semaphore.acquire().await.unwrap();
-            let (transfer, client) = self.gameplay.begin_request(&self.http_client_provider).await;
-            let mut builder = client.get(&*url)
-                .header("modrinth-download-meta", &download_meta_header);
-            if parsed_host_is_forgecdn && let Some(api_key) = CURSEFORGE_API_KEY {
-                builder = builder.header("x-api-key", api_key);
-            }
-            let error = match builder.send().await {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status == StatusCode::OK {
-                        break (resp, permit, transfer);
-                    }
-                    if status != StatusCode::TOO_MANY_REQUESTS && !status.is_server_error() {
-                        return Err(ContentInstallError::NotOK(status));
-                    }
-                    ContentInstallError::NotOK(status)
-                },
-                Err(err) => ContentInstallError::Reqwest(err),
-            };
-            if attempt == 3 {
-                return Err(error);
-            }
-            // One rate-limited host must not monopolize the shared in-game slot during backoff.
-            drop(transfer);
-            drop(permit);
-            tokio::time::sleep(std::time::Duration::from_millis(150 * u64::from(attempt))).await;
+        let map_stream_err = |err: aurora::download::StreamDownloadError| match err {
+            aurora::download::StreamDownloadError::Reqwest(e) => ContentInstallError::Reqwest(e),
+            aurora::download::StreamDownloadError::HttpStatus(s) => ContentInstallError::NotOK(s),
+            aurora::download::StreamDownloadError::SizeMismatch { .. } => ContentInstallError::WrongFilesize,
+            other => std::io::Error::other(other).into(),
         };
 
-        let mut temp_path = path.to_path_buf();
-        temp_path.add_extension(format!("{}.part", rand::RngCore::next_u32(&mut rand::thread_rng())));
+        let progress_cb = |n: usize| {
+            tracker.add_count(n);
+        };
+        let options = aurora::download::DownloadOptions {
+            expected_size: Some(size as u64),
+            headers: &extra_headers,
+            timeout: None,
+            enforce_https: false,
+            on_progress: Some(&progress_cb),
+        };
 
-        let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
-        let writer_task = tokio::task::spawn_blocking(move || -> Result<_, ContentInstallError> {
-            let (staged, file) = aurora::download::StagedDownload::create(temp_path)?;
-            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
-            let mut hasher = Sha1::new();
-            let mut total_bytes = 0usize;
+        // For <= 2 MiB mods, read asynchronously into memory without parking a blocking writer
+        // thread across network I/O, then hash, persist, and parse metadata in a single file pass.
+        if (size as u64) < aurora::download::RANGE_DOWNLOAD_MIN_SIZE {
+            let permit = self.content_install_semaphore.acquire().await.unwrap();
+            let bytes = aurora::download::download_bytes(
+                &self.http_client_provider,
+                &url,
+                options,
+                &self.gameplay,
+            )
+            .await
+            .map_err(map_stream_err)?;
+            drop(permit);
 
-            while let Some(chunk) = chunk_rx.blocking_recv() {
-                if chunk.len() > size - total_bytes {
+            let mod_metadata_manager = self.mod_metadata_manager.clone();
+            let path_for_write = path.clone();
+            let summary = self.gameplay.run_file_work(move |_| -> Result<Arc<ContentSummary>, ContentInstallError> {
+                if bytes.len() != size {
                     return Err(ContentInstallError::WrongFilesize);
                 }
-                total_bytes += chunk.len();
-                hasher.update(&chunk);
-                writer.write_all(&chunk)?;
-            }
-            writer.flush()?;
-            drop(writer);
+                let actual_hash = Sha1::digest(&bytes);
+                if *actual_hash != sha1 {
+                    log::warn!("Expected hash {}, got {}", hex::encode(sha1), hex::encode(actual_hash));
+                    return Err(ContentInstallError::WrongHash);
+                }
+                crate::fs::write_atomic(&path_for_write, &bytes)?;
+                crate::verify_cache::record_verified_sha1(&path_for_write, sha1);
+                Ok(mod_metadata_manager.get_bytes_with_hash(&bytes, sha1, extension.as_deref()))
+            }).await.map_err(std::io::Error::other)??;
 
-            let actual_hash = hasher.finalize();
-            if total_bytes != size {
-                return Err(ContentInstallError::WrongFilesize);
-            }
-            if *actual_hash != sha1 {
-                log::warn!("Expected hash {}, got {}", hex::encode(sha1), hex::encode(actual_hash));
-                return Err(ContentInstallError::WrongHash);
-            }
-            Ok(staged)
-        });
-
-        use futures::StreamExt;
-        let mut stream = response.bytes_stream();
-        let mut stream_err: Option<reqwest::Error> = None;
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(chunk) => {
-                    let len = chunk.len();
-                    self.gameplay.pace(len).await;
-                    if chunk_tx.send(chunk).await.is_err() {
-                        break;
-                    }
-                    tracker.add_count(len);
-                },
-                Err(err) => {
-                    stream_err = Some(err);
-                    break;
-                },
-            }
+            tracker.set_finished(ProgressTrackerFinishType::Normal);
+            return Ok((path, summary));
         }
-        drop(chunk_tx);
-        drop(transfer);
+
+        // Large files (> 2 MiB) stream through StagedDownload with automatic parallel HTTP Range requests.
+        let mut temp_path = path.to_path_buf();
+        temp_path.add_extension(format!("{}.part", rand::RngCore::next_u32(&mut rand::thread_rng())));
+        let permit = self.content_install_semaphore.acquire().await.unwrap();
+        let (staged, actual_hash) = aurora::download::stage_content(
+            &self.http_client_provider,
+            &url,
+            options,
+            &self.gameplay,
+            temp_path,
+        )
+        .await
+        .map_err(map_stream_err)?;
         drop(permit);
-
-        if let Some(err) = stream_err {
-            let _ = writer_task.await;
-            return Err(ContentInstallError::Reqwest(err));
+        if actual_hash != sha1 {
+            return Err(ContentInstallError::WrongHash);
         }
 
-        let staged = writer_task.await.map_err(std::io::Error::other)??;
         staged.publish(&path)?;
         crate::verify_cache::record_verified_sha1(&path, sha1);
         tracker.set_finished(ProgressTrackerFinishType::Normal);
@@ -1361,7 +1350,7 @@ fn content_source_from_url(url: &str) -> Option<ContentSource> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, io::Write};
 
     use super::*;
 

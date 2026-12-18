@@ -33,9 +33,12 @@ fn watch_progress(window: &mut Window, cx: &mut App, modal_action: &ModalAction)
             }) else {
                 break;
             };
-            if quiet {
-                cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-            }
+            let cooldown = if quiet {
+                std::time::Duration::from_millis(200)
+            } else {
+                std::time::Duration::from_millis(33)
+            };
+            cx.background_executor().timer(cooldown).await;
         }
     })
 }

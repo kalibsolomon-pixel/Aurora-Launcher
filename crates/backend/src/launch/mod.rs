@@ -1,5 +1,5 @@
 use std::{
-    borrow::Cow, cmp::Ordering, collections::{BTreeSet, HashMap, HashSet}, ffi::{OsStr, OsString}, fs::File, io::Write, path::{Path, PathBuf}, process::Stdio, sync::{Arc, OnceLock}, time::Duration
+    borrow::Cow, cmp::Ordering, collections::{BTreeSet, HashMap, HashSet}, ffi::{OsStr, OsString}, fs::File, io::Write, path::{Path, PathBuf}, process::Stdio, sync::{Arc, OnceLock}
 };
 
 use bridge::{
@@ -1551,84 +1551,36 @@ fn java_major_version(launch_wrapper: &Path, binary: &Path) -> Option<u32> {
     Some(major)
 }
 
-/// A second instance can be preparing while the first is in a match. Check the shared budget
-/// between reads, even for a download started before the first game opened.
-async fn read_launch_file(
-    mut response: reqwest::Response,
-    gameplay: &aurora::gameplay::Gameplay,
-) -> Result<bytes::Bytes, reqwest::Error> {
-    let Some(first) = response.chunk().await? else {
-        return Ok(bytes::Bytes::new());
-    };
-    gameplay.pace(first.len()).await;
-    let Some(second) = response.chunk().await? else {
-        return Ok(first);
-    };
-    let mut body = bytes::BytesMut::with_capacity(first.len() + second.len());
-    body.extend_from_slice(&first);
-    gameplay.pace(second.len()).await;
-    body.extend_from_slice(&second);
-    while let Some(chunk) = response.chunk().await? {
-        gameplay.pace(chunk.len()).await;
-        body.extend_from_slice(&chunk);
+fn write_and_record_verified(path: &Path, bytes: &[u8], expected_hash: [u8; 20]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    if let Ok(meta) = file.metadata() {
+        crate::verify_cache::record_verified_sha1_from_meta(path, &meta, expected_hash);
     }
-    Ok(body.freeze())
+    Ok(())
 }
 
-/// Downloads bytes from `url` with HTTP status validation and bounded exponential-backoff retry
-/// on transient network, 429, or 5xx errors.
+async fn download_launch_artifact(
+    clients: &dyn aurora::gameplay::DownloadClient,
+    url: &str,
+    expected_size: Option<u64>,
+    gameplay: &aurora::gameplay::Gameplay,
+    on_progress: Option<&(dyn Fn(usize) + Send + Sync)>,
+) -> Result<bytes::Bytes, aurora::download::StreamDownloadError> {
+    let options = aurora::download::DownloadOptions {
+        expected_size,
+        on_progress,
+        ..Default::default()
+    };
+    aurora::download::download_bytes(clients, url, options, gameplay).await
+}
+
 async fn download_bytes_with_retry(
     clients: &dyn aurora::gameplay::DownloadClient,
     url: &str,
     gameplay: &aurora::gameplay::Gameplay,
-) -> Result<bytes::Bytes, reqwest::Error> {
-    const MAX_ATTEMPTS: u32 = 3;
-    let mut attempt = 0u32;
-    loop {
-        attempt += 1;
-        let (transfer, http_client) = gameplay.begin_request(clients).await;
-        match http_client.get(url).send().await {
-            Ok(response) => {
-                let status = response.status();
-                if status.is_success() {
-                    match read_launch_file(response, gameplay).await {
-                        Ok(bytes) => return Ok(bytes),
-                        Err(err) if attempt < MAX_ATTEMPTS => {
-                            log::debug!("Retrying body read for {url} (attempt {attempt}): {err}");
-                        },
-                        Err(err) => return Err(err),
-                    }
-                } else {
-                    let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
-                    let retry_after = response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .map(|secs| Duration::from_secs(secs.min(3)));
-                    let err = match response.error_for_status() {
-                        Err(err) => err,
-                        // 1xx/3xx (such as an unfollowed redirect) aren't errors to reqwest. Return the body
-                        // as before; the caller's hash check rejects it.
-                        Ok(response) => return read_launch_file(response, gameplay).await,
-                    };
-                    if !retryable || attempt >= MAX_ATTEMPTS {
-                        return Err(err);
-                    }
-                    let delay = retry_after.unwrap_or_else(|| Duration::from_millis(150 * u64::from(attempt) * u64::from(attempt)));
-                    drop(transfer);
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
-            },
-            Err(err) if attempt < MAX_ATTEMPTS => {
-                log::debug!("Retrying request for {url} (attempt {attempt}): {err}");
-            },
-            Err(err) => return Err(err),
-        }
-        drop(transfer);
-        tokio::time::sleep(Duration::from_millis(150 * u64::from(attempt) * u64::from(attempt))).await;
-    }
+) -> Result<bytes::Bytes, aurora::download::StreamDownloadError> {
+    download_launch_artifact(clients, url, None, gameplay, None).await
 }
 
 fn expand_logging_argument(argument: &str, path: &Path) -> OsString {
@@ -1701,7 +1653,7 @@ pub enum LoadJavaRuntimeError {
     #[error("Downloaded file had wrong raw size")]
     WrongRawSize,
     #[error("Failed to decompress file")]
-    Lzma(#[from] lzma_rs::error::Error),
+    Lzma(std::io::Error),
     #[error("Downloaded file had the wrong hash")]
     WrongHash,
     #[error("Unable to find binary")]
@@ -1710,9 +1662,9 @@ pub enum LoadJavaRuntimeError {
     UnableToFindExternalBinary(u32, Vec<u32>),
 }
 
-const JAVA_DOWNLOAD_CONCURRENCY: usize = 24;
-const ASSET_DOWNLOAD_CONCURRENCY: usize = 48;
-const LIBRARY_DOWNLOAD_CONCURRENCY: usize = 24;
+const JAVA_DOWNLOAD_CONCURRENCY: usize = 64;
+const ASSET_DOWNLOAD_CONCURRENCY: usize = 96;
+const LIBRARY_DOWNLOAD_CONCURRENCY: usize = 64;
 
 /// Use identical checks in both modes. The callback returns the progress credit for a valid file.
 fn verify_files<T: Send>(
@@ -1845,7 +1797,21 @@ async fn do_java_runtime_load(
 
         let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
             let _slot = gameplay.begin_launch_file().await;
-            let bytes = download_bytes_with_retry(http_client, work.download_url.as_str(), gameplay).await?;
+            let bytes = download_launch_artifact(
+                http_client,
+                work.download_url.as_str(),
+                Some(work.download_size as u64),
+                gameplay,
+                None,
+            )
+            .await
+            .map_err(|err| match err {
+                aurora::download::StreamDownloadError::Reqwest(e) => LoadJavaRuntimeError::Reqwest(e),
+                aurora::download::StreamDownloadError::SizeMismatch { expected, actual } => {
+                    LoadJavaRuntimeError::WrongResponseSize(expected as usize, actual as usize)
+                },
+                other => LoadJavaRuntimeError::IoError(std::io::Error::other(other)),
+            })?;
             if bytes.len() != work.download_size {
                 return Err(LoadJavaRuntimeError::WrongResponseSize(work.download_size, bytes.len()));
             }
@@ -1859,10 +1825,66 @@ async fn do_java_runtime_load(
 
             // Fuse decompression, SHA-1 verification, and buffered write into one blocking pass.
             gameplay.run_file_work(move |_| -> Result<(), LoadJavaRuntimeError> {
+                if lzma && raw_size >= 1024 * 1024 {
+                    // Stream large LZMA files (e.g. JRE lib/modules) directly to a sibling temp file
+                    // so we never allocate >100 MiB decompressed buffers in RAM.
+                    let mut reader = lzma_rust2::LzmaReader::new_mem_limit(std::io::Cursor::new(&bytes), u32::MAX, None)
+                        .map_err(LoadJavaRuntimeError::Lzma)?;
+                    let mut part_path = path.clone();
+                    part_path.add_extension(format!("{}.part", rand::RngCore::next_u32(&mut rand::thread_rng())));
+                    let cleanup = scopeguard::guard(part_path.clone(), |p| {
+                        let _ = std::fs::remove_file(p);
+                    });
+
+                    let file = std::fs::File::create(&part_path)?;
+                    let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+                    let mut hasher = Sha1::new();
+                    let mut buf = vec![0u8; 128 * 1024];
+                    let mut written = 0usize;
+                    loop {
+                        let n = std::io::Read::read(&mut reader, &mut buf).map_err(LoadJavaRuntimeError::Lzma)?;
+                        if n == 0 {
+                            break;
+                        }
+                        written += n;
+                        if written > raw_size {
+                            return Err(LoadJavaRuntimeError::WrongRawSize);
+                        }
+                        hasher.update(&buf[..n]);
+                        writer.write_all(&buf[..n])?;
+                    }
+                    if written != raw_size {
+                        return Err(LoadJavaRuntimeError::WrongRawSize);
+                    }
+                    if expected_hash != *hasher.finalize() {
+                        return Err(LoadJavaRuntimeError::WrongHash);
+                    }
+                    writer.flush()?;
+                    let meta = writer.get_ref().metadata().ok();
+                    drop(writer);
+
+                    #[cfg(unix)]
+                    if executable {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&part_path, std::fs::Permissions::from_mode(0o755));
+                    }
+
+                    std::fs::rename(&part_path, &path)?;
+                    scopeguard::ScopeGuard::into_inner(cleanup);
+                    if let Some(meta) = meta {
+                        crate::verify_cache::record_verified_sha1_from_meta(&path, &meta, expected_hash);
+                    } else {
+                        crate::verify_cache::record_verified_sha1(&path, expected_hash);
+                    }
+                    return Ok(());
+                }
+
                 let decompressed;
                 let raw_bytes: &[u8] = if lzma {
+                    let mut reader = lzma_rust2::LzmaReader::new_mem_limit(std::io::Cursor::new(&bytes), u32::MAX, None)
+                        .map_err(LoadJavaRuntimeError::Lzma)?;
                     let mut output = Vec::with_capacity(raw_size);
-                    lzma_rs::lzma_decompress(&mut std::io::Cursor::new(&bytes), &mut output)?;
+                    std::io::Read::read_to_end(&mut reader, &mut output).map_err(LoadJavaRuntimeError::Lzma)?;
                     decompressed = output;
                     &decompressed
                 } else {
@@ -1878,7 +1900,7 @@ async fn do_java_runtime_load(
                     return Err(LoadJavaRuntimeError::WrongHash);
                 }
 
-                std::fs::write(&path, raw_bytes)?;
+                write_and_record_verified(&path, raw_bytes, expected_hash)?;
 
                 #[cfg(unix)]
                 if executable {
@@ -1886,7 +1908,6 @@ async fn do_java_runtime_load(
                     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
                 }
 
-                crate::verify_cache::record_verified_sha1(&path, expected_hash);
                 Ok(())
             })
             .await
@@ -2054,7 +2075,15 @@ async fn do_asset_objects_load(
             &work.hash_str[..2],
             &work.hash_str
         );
-        let bytes = download_bytes_with_retry(http_client, &url, gameplay).await?;
+        let bytes = download_launch_artifact(http_client, &url, Some(work.size as u64), gameplay, None)
+            .await
+            .map_err(|err| match err {
+                aurora::download::StreamDownloadError::Reqwest(e) => LoadAssetObjectsError::Reqwest(e),
+                aurora::download::StreamDownloadError::SizeMismatch { expected, actual } => {
+                    LoadAssetObjectsError::WrongResponseSize(expected as usize, actual as usize)
+                },
+                other => LoadAssetObjectsError::IoError(std::io::Error::other(other)),
+            })?;
         if bytes.len() != work.size as usize {
             return Err(LoadAssetObjectsError::WrongResponseSize(work.size as usize, bytes.len()));
         }
@@ -2069,8 +2098,7 @@ async fn do_asset_objects_load(
             if expected_hash != *actual_hash {
                 return Err(LoadAssetObjectsError::WrongHash);
             }
-            std::fs::write(&path, &bytes)?;
-            crate::verify_cache::record_verified_sha1(&path, expected_hash);
+            write_and_record_verified(&path, &bytes, expected_hash)?;
             Ok(())
         })
         .await
@@ -2104,7 +2132,7 @@ pub enum LoadLibrariesError {
     IllegalLibraryPath(Ustr),
 }
 
-async fn do_libraries_load(
+pub(crate) async fn do_libraries_load(
     http_client: &dyn aurora::gameplay::DownloadClient,
     gameplay: &aurora::gameplay::Gameplay,
     artifacts: &[GameLibraryArtifact],
@@ -2198,7 +2226,21 @@ async fn do_libraries_load(
         let mut stream = futures::stream::iter(missing.into_iter().map(|work| async move {
             let _slot = gameplay.begin_launch_file().await;
             let _ = work.raw_path;
-            let bytes = download_bytes_with_retry(http_client, work.url.as_str(), gameplay).await?;
+            let bytes = download_launch_artifact(
+                http_client,
+                work.url.as_str(),
+                work.expected_size,
+                gameplay,
+                None,
+            )
+            .await
+            .map_err(|err| match err {
+                aurora::download::StreamDownloadError::Reqwest(e) => LoadLibrariesError::Reqwest(e),
+                aurora::download::StreamDownloadError::SizeMismatch { expected, actual } => {
+                    LoadLibrariesError::WrongResponseSize(expected as usize, actual as usize)
+                },
+                other => LoadLibrariesError::IoError(std::io::Error::other(other)),
+            })?;
 
             if let Some(expected_size) = work.expected_size && bytes.len() != expected_size as usize {
                 return Err(LoadLibrariesError::WrongResponseSize(expected_size as usize, bytes.len()));
@@ -2214,8 +2256,7 @@ async fn do_libraries_load(
                     if expected_hash != *actual_hash {
                         return Err(LoadLibrariesError::WrongHash);
                     }
-                    std::fs::write(&artifact_path, &bytes)?;
-                    crate::verify_cache::record_verified_sha1(&artifact_path, expected_hash);
+                    write_and_record_verified(&artifact_path, &bytes, expected_hash)?;
                 } else {
                     std::fs::write(&artifact_path, &bytes)?;
                 }
@@ -2867,14 +2908,16 @@ mod performance_tests {
 
         let mode = Gameplay::default();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let _transfer = mode.begin_download().await;
-        let response = client.get(format!("http://{addr}/asset.bin")).send().await.unwrap();
+        let url = format!("http://{addr}/asset.bin");
+        let mut request = std::pin::pin!(super::download_bytes_with_retry(&client, &url, &mode));
+        // Poll the request before enabling the cap, without allowing the server to send the body.
+        assert!(futures::poll!(&mut request).is_pending());
         mode.set_limits(Limits {
             download_kbps: NonZeroU32::new(1_000),
             ..Default::default()
         });
         let start = Instant::now();
-        let body = super::read_launch_file(response, &mode).await.unwrap();
+        let body = request.await.unwrap();
         assert!(start.elapsed() >= Duration::from_millis(87));
         assert_eq!(body.as_ref(), [[1; 4096], [2; 4096], [3; 4096]].concat());
         server.await.unwrap();
@@ -3141,7 +3184,7 @@ mod performance_tests {
             .unwrap();
         let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-        // Optimized: 48-way concurrency + tuned keep-alive / nodelay / pool_max_idle_per_host(32).
+        // Offer 48 concurrent jobs to the shared download budget.
         let new_client = reqwest::Client::builder()
             .no_proxy()
             .tcp_nodelay(true)
@@ -3161,7 +3204,7 @@ mod performance_tests {
 
         assert_eq!(old_total, new_total);
         println!(
-            "BENCH downloads (240x8KiB @ 8ms RTT): baseline_8way={old_ms:.1}ms optimized_48way={new_ms:.1}ms speedup={:.2}x",
+            "BENCH downloads (240x8KiB @ 8ms RTT): baseline_8way={old_ms:.1}ms shared_budget={new_ms:.1}ms speedup={:.2}x",
             old_ms / new_ms.max(0.001)
         );
 

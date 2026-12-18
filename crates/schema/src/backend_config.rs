@@ -86,7 +86,7 @@ impl CompetitiveConfig {
 #[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadLimit {
     Unlimited,
-    /// Wait before opening another file. Existing transfers share the lowest available rate.
+    /// Wait before each new request. Open responses share the lowest available rate.
     AfterPlay,
     Kbps250,
     Kbps500,

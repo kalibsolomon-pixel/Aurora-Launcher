@@ -425,6 +425,7 @@ fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget
 }
 
 fn create_font_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
+    crate::ensure_extra_fonts_loaded(cx);
     let fonts = cx.text_system().all_font_names()
         .iter().filter(|name| !name.starts_with('.')).map(|font_name| {
             let font_name = SharedString::from(font_name);

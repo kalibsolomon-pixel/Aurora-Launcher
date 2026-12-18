@@ -4,7 +4,7 @@
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
 use tokio::{
-    sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard, Semaphore, SemaphorePermit, watch},
+    sync::{Mutex, OwnedMutexGuard, Semaphore, SemaphorePermit, watch},
     time::Instant,
 };
 
@@ -30,12 +30,18 @@ pub struct Limits {
     pub download_kbps: Option<NonZeroU32>,
 }
 
+// Each permit represents one HTTP request, including retries and individual ranges.
+// A separate file limit bounds out-of-order buffers without reducing small-file concurrency.
+const MAX_REQUESTS: u32 = 48;
+const MAX_LARGE_FILES: usize = 8;
+
 #[derive(Debug)]
 pub struct Gameplay {
     limits: watch::Sender<Limits>,
     file_worker: Arc<Mutex<()>>,
     launch_files: Semaphore,
-    transfers: RwLock<()>,
+    transfers: Semaphore,
+    large_files: Semaphore,
     last_read: Mutex<Option<PacedRead>>,
 }
 
@@ -85,7 +91,8 @@ impl Default for Gameplay {
             limits: watch::Sender::new(Limits::default()),
             file_worker: Arc::new(Mutex::new(())),
             launch_files: Semaphore::new(2),
-            transfers: RwLock::new(()),
+            transfers: Semaphore::new(MAX_REQUESTS as usize),
+            large_files: Semaphore::new(MAX_LARGE_FILES),
             last_read: Mutex::new(None),
         }
     }
@@ -215,37 +222,45 @@ impl Gameplay {
         }
     }
 
-    pub async fn begin_request(&self, clients: &dyn DownloadClient) -> (RwLockReadGuard<'_, ()>, reqwest::Client) {
+    pub async fn begin_request(&self, clients: &dyn DownloadClient) -> (SemaphorePermit<'_>, reqwest::Client) {
         let permit = self.begin_download().await;
         (permit, clients.for_download(self.downloads_limited()))
     }
 
-    /// Track every bulk request, including ones that started before play. When capped,
-    /// wait for all previous requests to finish before starting the next one. Downgrade
-    /// immediately so lifting the cap can admit readers while this download continues.
-    pub async fn begin_download(&self) -> RwLockReadGuard<'_, ()> {
-        let current = *self.limits.borrow();
-        if !current.pause_new_downloads
-            && current.download_kbps.is_none()
-            && let Ok(permit) = self.transfers.try_read()
-        {
-            return permit;
-        }
+    pub(crate) async fn begin_large_file(&self) -> SemaphorePermit<'_> {
+        self.large_files.acquire().await.expect("file budget never closes")
+    }
+
+    pub(crate) fn spare_download_capacity(&self) -> bool {
+        self.large_files.available_permits() == MAX_LARGE_FILES - 1
+            && self.transfers.available_permits() >= MAX_REQUESTS as usize / 2
+    }
+
+    /// A capped request waits for all older requests to drain. Keep one permit so that
+    /// lifting the cap can admit other readers immediately, even while this one is open.
+    pub async fn begin_download(&self) -> SemaphorePermit<'_> {
         let mut limits = self.limits.subscribe();
         loop {
-            // Pause before requesting a socket, so a long match cannot time out an idle response.
-            // Already-open transfers keep sharing the cap and do not hold a paused queue open.
             let current = *limits.borrow_and_update();
             if current.pause_new_downloads {
                 let _ = limits.changed().await;
                 continue;
             }
-            let limited = current.download_kbps.is_some();
+            let count = if current.download_kbps.is_some() {
+                MAX_REQUESTS
+            } else {
+                1
+            };
             tokio::select! {
                 biased;
-                _ = limits.wait_for(|state| state.pause_new_downloads || state.download_kbps.is_some() != limited) => continue,
-                guard = self.transfers.write(), if limited => return guard.downgrade(),
-                guard = self.transfers.read(), if !limited => return guard,
+                _ = limits.changed() => continue,
+                result = self.transfers.acquire_many(count) => {
+                    let mut permit = result.expect("download budget never closes");
+                    if count > 1 {
+                        drop(permit.split(count as usize - 1));
+                    }
+                    return permit;
+                }
             }
         }
     }
@@ -419,6 +434,30 @@ mod tests {
         assert!(std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await);
         mode.set_limits(Limits::default());
         assert!(tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn aggregate_request_and_large_file_limits_apply_across_callers() {
+        let mode = Gameplay::default();
+        let mut open = Vec::new();
+        for _ in 0..MAX_REQUESTS {
+            open.push(mode.begin_download().await);
+        }
+        let mut next = std::pin::pin!(mode.begin_download());
+        assert!(futures::poll!(&mut next).is_pending());
+        open.pop();
+        drop(next.await);
+        drop(open);
+        let mut large = vec![mode.begin_large_file().await];
+        assert!(mode.spare_download_capacity());
+        for _ in 1..MAX_LARGE_FILES {
+            large.push(mode.begin_large_file().await);
+        }
+        assert!(!mode.spare_download_capacity());
+        let mut waiting = std::pin::pin!(mode.begin_large_file());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        large.pop();
+        drop(waiting.await);
     }
 
     #[tokio::test]

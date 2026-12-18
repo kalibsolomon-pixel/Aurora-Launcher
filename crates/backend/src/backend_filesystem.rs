@@ -8,7 +8,7 @@ use notify::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use strum::IntoEnumIterator;
 
-use crate::{BackendState, WatchTarget, fs::FolderChanges, skin_manager::SkinManager};
+use crate::{BackendState, WatchTarget, fs::FolderChanges, instance::Instance, skin_manager::SkinManager};
 
 #[derive(Debug)]
 enum FilesystemEvent {
@@ -34,8 +34,45 @@ struct AfterDebounceEffects {
     server_dat_changes: FxHashSet<InstanceID>,
 }
 
+/// Invalidate immediately so explicit reads stay correct. Coalesce automatic reloads
+/// until quiet play ends, without retaining every path event or spawning waiting tasks.
+#[derive(Default)]
+pub(crate) struct DeferredScans {
+    content: FxHashSet<(InstanceID, ContentFolder)>,
+    worlds: FxHashSet<InstanceID>,
+    servers: FxHashSet<InstanceID>,
+}
+
+impl DeferredScans {
+    pub(crate) fn resume(&mut self, backend: &Arc<BackendState>) {
+        if self.content.is_empty() && self.worlds.is_empty() && self.servers.is_empty() {
+            return;
+        }
+        let state = backend.instance_state.read();
+        for (id, folder) in self.content.drain() {
+            if state.instances.get(id).is_some_and(|i| i.content_state[folder].load_state.should_load()) {
+                tokio::spawn(Instance::load_content(backend.clone(), id, folder));
+            }
+        }
+        for id in self.worlds.drain() {
+            if state.instances.get(id).is_some_and(|i| i.worlds_state.should_load()) {
+                tokio::spawn(Instance::load_worlds(backend.clone(), id));
+            }
+        }
+        for id in self.servers.drain() {
+            if state.instances.get(id).is_some_and(|i| i.servers_state.should_load()) {
+                tokio::spawn(Instance::load_servers(backend.clone(), id));
+            }
+        }
+    }
+}
+
 impl BackendState {
-    pub async fn handle_filesystem(self: &Arc<Self>, result: notify_debouncer_full::DebounceEventResult) {
+    pub(crate) async fn handle_filesystem(
+        self: &Arc<Self>,
+        result: Result<Vec<notify::Event>, Vec<notify::Error>>,
+        deferred: &mut DeferredScans,
+    ) {
         match result {
             Ok(events) => {
                 let mut after_debounce_effects = AfterDebounceEffects {
@@ -47,7 +84,7 @@ impl BackendState {
 
                 let mut last_event: Option<FilesystemEvent> = None;
                 for event in events {
-                    let Some(next_event) = get_simple_event(event.event) else {
+                    let Some(next_event) = get_simple_event(event) else {
                         continue;
                     };
 
@@ -68,19 +105,29 @@ impl BackendState {
                 }
                 SkinManager::skin_library_mark_dirty(self, after_debounce_effects.skin_manager_changes);
                 let mut instances = self.instance_state.write();
+                let quiet = self.gameplay.quiet();
                 for ((instance, folder), changes) in after_debounce_effects.content_changes {
                     if let Some(instance) = instances.instances.get_mut(instance) {
-                        instance.mark_content_dirty(self, folder, changes, true);
+                        instance.mark_content_dirty(self, folder, changes, !quiet);
+                        if quiet {
+                            deferred.content.insert((instance.id, folder));
+                        }
                     }
                 }
                 for (instance, changes) in after_debounce_effects.world_changes {
                     if let Some(instance) = instances.instances.get_mut(instance) {
-                        instance.mark_world_dirty(self, changes, true);
+                        instance.mark_world_dirty(self, changes, !quiet);
+                        if quiet {
+                            deferred.worlds.insert(instance.id);
+                        }
                     }
                 }
                 for instance in after_debounce_effects.server_dat_changes {
                     if let Some(instance) = instances.instances.get_mut(instance) {
-                        instance.mark_servers_dirty(self, true);
+                        instance.mark_servers_dirty(self, !quiet);
+                        if quiet {
+                            deferred.servers.insert(instance.id);
+                        }
                     }
                 }
             },

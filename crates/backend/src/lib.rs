@@ -44,6 +44,9 @@ mod update_center;
 mod verify_cache;
 mod world_backups;
 
+#[cfg(test)]
+mod download_bench;
+
 pub const KNOWN_SHADER_MODS: &[&'static str] = &["iris", "oculus", "optifine"];
 
 /// Lazily initializes Rayon's global thread pool with a bounded thread count (2-3)

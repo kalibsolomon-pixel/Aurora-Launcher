@@ -1,5 +1,5 @@
 use std::{
-    ffi::OsStr, hash::Hash, io::{BufRead, Cursor, Read}, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}
+    ffi::OsStr, hash::Hash, io::{BufRead, Cursor, Read}, path::{Path, PathBuf}, sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}}
 };
 
 use bridge::{instance::{ContentSummary, ContentType, ContentUpdateStatus, ModpackFile, ModpackFilePath, ModpackFileSource, UNKNOWN_CONTENT_SUMMARY}, safe_path::SafePath};
@@ -124,12 +124,13 @@ pub struct ModMetadataManager {
     gameplay: Arc<aurora::gameplay::Gameplay>,
     content_library_dir: Arc<Path>,
     sources_dir: PathBuf,
+    legacy_sources_json: PathBuf,
     /// Icons found on Modrinth for content without its own; see `content_artwork`.
     artwork_dir: PathBuf,
     cached_curseforge_info_dat: PathBuf,
     by_hash: RwLock<FxHashMap<[u8; 20], Arc<ContentSummary>>>,
     path_hash_cache: RwLock<FxHashMap<PathBuf, (u64, u64, u32, [u8; 20])>>,
-    content_sources: RwLock<ContentSources>,
+    content_sources: OnceLock<RwLock<ContentSources>>,
     content_sources_dirty: AtomicBool,
     parents_by_missing_child: RwLock<FxHashMap<[u8; 20], FxHashSet<[u8; 20]>>>,
     cached_curseforge_info: RwLock<FxHashMap<u32, CachedCurseforgeFileInfo>>,
@@ -150,23 +151,6 @@ impl ModMetadataManager {
         let sources_dir = content_meta_dir.join("sources");
         let artwork_dir = content_meta_dir.join("artwork");
         let cached_curseforge_info_dat = content_meta_dir.join("cached_curseforge_info.dat");
-
-        let content_sources = if sources_dir.is_dir() {
-            ContentSources::load_all(&sources_dir).unwrap_or_default()
-        } else if let Ok(data) = std::fs::read(&legacy_sources_json) {
-            let legacy = serde_json::from_slice(&data);
-            if let Ok(legacy) = legacy {
-                let content_sources = ContentSources::from_legacy(legacy);
-                content_sources.write_all_to_file(&sources_dir);
-                _ = std::fs::remove_file(legacy_sources_json);
-                content_sources
-            } else {
-                _ = std::fs::remove_file(legacy_sources_json);
-                Default::default()
-            }
-        } else {
-            Default::default()
-        };
 
         let mut cached_curseforge_info = FxHashMap::default();
         if schema::curseforge::curseforge_enabled() && let Ok(data) = std::fs::read(&cached_curseforge_info_dat) {
@@ -215,11 +199,12 @@ impl ModMetadataManager {
             gameplay,
             content_library_dir,
             sources_dir,
+            legacy_sources_json,
             artwork_dir,
             cached_curseforge_info_dat,
             by_hash: Default::default(),
             path_hash_cache: Default::default(),
-            content_sources: RwLock::new(content_sources),
+            content_sources: OnceLock::new(),
             content_sources_dirty: AtomicBool::new(false),
             parents_by_missing_child: Default::default(),
             cached_curseforge_info: RwLock::new(cached_curseforge_info),
@@ -231,8 +216,34 @@ impl ModMetadataManager {
         }
     }
 
+    fn content_sources_lock(&self) -> &RwLock<ContentSources> {
+        self.content_sources.get_or_init(|| {
+            let loaded = if self.sources_dir.is_dir() {
+                ContentSources::load_all(&self.sources_dir).unwrap_or_default()
+            } else if let Ok(data) = std::fs::read(&self.legacy_sources_json) {
+                if let Ok(legacy) = serde_json::from_slice(&data) {
+                    let sources = ContentSources::from_legacy(legacy);
+                    sources.write_all_to_file(&self.sources_dir);
+                    _ = std::fs::remove_file(&self.legacy_sources_json);
+                    sources
+                } else {
+                    _ = std::fs::remove_file(&self.legacy_sources_json);
+                    Default::default()
+                }
+            } else {
+                Default::default()
+            };
+            RwLock::new(loaded)
+        })
+    }
+
+    pub fn has_dirty_changes(&self) -> bool {
+        self.curseforge_info_dirty.load(Ordering::Acquire)
+            || self.content_sources_dirty.load(Ordering::Acquire)
+    }
+
     pub fn read_content_sources(&self) -> RwLockReadGuard<'_, ContentSources> {
-        self.content_sources.read()
+        self.content_sources_lock().read()
     }
 
     /// Flushes dirty content-source / CurseForge metadata on a blocking worker without stalling the async runtime.
@@ -282,8 +293,10 @@ impl ModMetadataManager {
             }
             _ = crate::fs::write_atomic(&self.cached_curseforge_info_dat, &data);
         }
-        if self.content_sources_dirty.swap(false, Ordering::AcqRel) {
-            let snapshots = self.content_sources.write().take_dirty_snapshots();
+        if self.content_sources_dirty.swap(false, Ordering::AcqRel)
+            && let Some(sources) = self.content_sources.get()
+        {
+            let snapshots = sources.write().take_dirty_snapshots();
             if !snapshots.is_empty() {
                 _ = std::fs::create_dir_all(&self.sources_dir);
                 for (first_byte, data) in snapshots {
@@ -298,7 +311,7 @@ impl ModMetadataManager {
         if source == ContentSource::Manual {
             return;
         }
-        if self.content_sources.write().set(&hash, source) {
+        if self.content_sources_lock().write().set(&hash, source) {
             self.content_sources_dirty.store(true, Ordering::Release);
         }
     }

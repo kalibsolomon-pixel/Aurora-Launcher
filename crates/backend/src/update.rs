@@ -180,48 +180,41 @@ async fn download_update(
         return Err("Unable to decode sha1 hash".into());
     };
 
-    let (transfer, http_client) = gameplay.begin_request(clients).await;
-    let Ok(response) = http_client.get(&*update.exe.download).send().await else {
-        return Err("Error making download request".into());
-    };
-
-    if response.status() != StatusCode::OK {
-        return Err("Download URL returned non-200 status code".into());
-    }
-
     tracker.set_total(update.exe.size);
-
-    use futures::StreamExt;
-    let mut stream = response.bytes_stream();
-
-    let mut bytes = Vec::with_capacity(update.exe.size.min(256 * 1024 * 1024));
-    let mut hasher = Sha1::new();
-
-    while let Some(item) = stream.next().await {
-        let Ok(item) = item else {
-            return Err("Error while downloading update".into());
-        };
-
-        if item.len() > update.exe.size.saturating_sub(bytes.len()) {
-            return Err("Launcher update is larger than expected".into());
+    let progress_cb = |n: usize| {
+        tracker.add_count(n);
+    };
+    let bytes = aurora::download::download_bytes(
+        clients,
+        &update.exe.download,
+        aurora::download::DownloadOptions {
+            expected_size: Some(update.exe.size as u64),
+            headers: &[],
+            timeout: None,
+            enforce_https: true,
+            on_progress: Some(&progress_cb),
+        },
+        gameplay,
+    )
+    .await
+    .map_err(|err| -> Arc<str> {
+        match err {
+            aurora::download::StreamDownloadError::HttpStatus(_) => "Download URL returned non-200 status code".into(),
+            aurora::download::StreamDownloadError::SizeMismatch { .. } => "Size of downloaded file does not match".into(),
+            _ => "Error while downloading update".into(),
         }
-        gameplay.pace(item.len()).await;
-        hasher.update(&*item);
-        bytes.extend_from_slice(&*item);
-        tracker.add_count(item.len());
-    }
+    })?;
 
-    drop(transfer);
     if bytes.len() != update.exe.size {
         return Err("Size of downloaded file does not match".into());
     }
-    let actual_hash: [u8; 20] = hasher.finalize().into();
+    let actual_hash: [u8; 20] = Sha1::digest(&bytes).into();
     if actual_hash != expected_hash {
         return Err("Hash of downloaded file does not match".into());
     }
 
     tracker.set_finished(bridge::modal_action::ProgressTrackerFinishType::Normal);
-    Ok(bytes)
+    Ok(bytes.to_vec())
 }
 
 fn validate_and_install_update(

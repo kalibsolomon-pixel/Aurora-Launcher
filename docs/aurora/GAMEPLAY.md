@@ -17,10 +17,15 @@ Returning to the menu keeps the limits in place until the last matching game clo
 
 | What you need | What to select |
 | --- | --- |
-| Hold new downloads during a match | **After play**. Transfers already open share 250 kbps. |
+| Hold new downloads during a match | **After play**. Open requests share 250 kbps. New requests and retries wait. |
 | Keep a download moving slowly | **250 kbps** or **500 kbps**. |
 | Let installs progress while playing | Start at the default **1 Mbps**. Try **2**, **5** or **10 Mbps** if the connection stays stable. |
 | Remove the speed cap and keep the other settings | **Unlimited**. |
+
+Large files can arrive in several parts. **After play** lets an open part finish at the
+shared limit, then holds the next request. Waiting for play to end does not use up the
+download timeout. **Reduce launcher activity** also postpones automatic library, world and
+server list scans. Opening those pages can still load the information you request.
 
 The cap covers mods, packs, Aurora Client, Ephemera, launcher updates and game files
 for additional launches. All these downloads share the same limit. Network buffers can

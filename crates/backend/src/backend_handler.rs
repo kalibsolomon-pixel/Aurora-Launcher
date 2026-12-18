@@ -873,258 +873,262 @@ impl BackendState {
                 }
             },
             MessageToBackend::UpdateCheck { instance: id, modal_action } => {
-                let (loader, version, update_channel) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let configuration = instance.configuration.get();
-                    (configuration.loader, configuration.minecraft_version, configuration.update_channel)
-                } else {
-                    self.send.send_error("Can't update instance, unknown id");
-                    modal_action.set_finished_with_error("Can't update instance, unknown id".into());
-                    return;
-                };
-
-                let mut content = Vec::new();
-                for folder in ContentFolder::iter() {
-                    let Some(summaries) = Instance::load_content(self.clone(), id, folder).await else {
-                        modal_action.set_finished();
+                let this = self.clone();
+                tokio::task::spawn(async move {
+                    let (loader, version, update_channel) = if let Some(instance) = this.instance_state.write().instances.get_mut(id) {
+                        let configuration = instance.configuration.get();
+                        (configuration.loader, configuration.minecraft_version, configuration.update_channel)
+                    } else {
+                        this.send.send_error("Can't update instance, unknown id");
+                        modal_action.set_finished_with_error("Can't update instance, unknown id".into());
                         return;
                     };
-                    content.extend_from_slice(&*summaries);
-                }
 
-                let installed_fabric_api: Option<Arc<str>> = content
-                    .iter()
-                    .find(|summary| summary.enabled && summary.content_summary.id.as_deref() == Some("fabric-api"))
-                    .map(|summary| summary.content_summary.version_str.clone());
-                let installed_fabric_api = &installed_fabric_api;
+                    let mut content = Vec::new();
+                    for folder in ContentFolder::iter() {
+                        let Some(summaries) = Instance::load_content(this.clone(), id, folder).await else {
+                            modal_action.set_finished();
+                            return;
+                        };
+                        content.extend_from_slice(&*summaries);
+                    }
 
-                let instance_modrinth_loader = loader.as_modrinth_loader();
-                if instance_modrinth_loader == ModrinthLoader::Unknown {
-                    modal_action.set_finished_with_error("Unable to update instance, unsupported loader".into());
-                    return;
-                }
+                    let installed_fabric_api: Option<Arc<str>> = content
+                        .iter()
+                        .find(|summary| summary.enabled && summary.content_summary.id.as_deref() == Some("fabric-api"))
+                        .map(|summary| summary.content_summary.version_str.clone());
+                    let installed_fabric_api = &installed_fabric_api;
 
-                let tracker = modal_action.push_tracker("Checking content".into());
-                tracker.set_total(content.len());
+                    let instance_modrinth_loader = loader.as_modrinth_loader();
+                    if instance_modrinth_loader == ModrinthLoader::Unknown {
+                        modal_action.set_finished_with_error("Unable to update instance, unsupported loader".into());
+                        return;
+                    }
 
-                let semaphore = Semaphore::new(8);
+                    let tracker = modal_action.push_tracker("Checking content".into());
+                    tracker.set_total(content.len());
 
-                let meta = self.meta.clone();
+                    let semaphore = Semaphore::new(24);
 
-                let mut futures = Vec::new();
+                    let meta = this.meta.clone();
 
-                struct UpdateResult {
-                    mod_summary: Arc<ContentSummary>,
-                    action: ContentUpdateAction,
-                }
+                    let mut futures = Vec::new();
 
-                { // Scope is needed so await doesn't complain about the non-send RwLockReadGuard
-                    let sources = self.mod_metadata_manager.read_content_sources();
-                    for summary in content.iter() {
-                        let source = sources.get(&summary.content_summary.hash);
-                        let semaphore = &semaphore;
-                        let meta = &meta;
-                        let tracker = &tracker;
-                        let aurora_product = summary.content_summary.id.as_deref().and_then(aurora::Product::from_mod_id);
-                        futures.push(async move {
-                            if let Some(product) = aurora_product {
-                                let installed = &summary.content_summary.version_str;
-                                let action = self.check_aurora_update(product, installed, version, installed_fabric_api.as_deref()).await;
-                                tracker.add_count(1);
-                                return Ok(action);
-                            }
-                            match source {
-                                ContentSource::Manual => {
+                    struct UpdateResult {
+                        mod_summary: Arc<ContentSummary>,
+                        action: ContentUpdateAction,
+                    }
+
+                    { // Scope is needed so await doesn't complain about the non-send RwLockReadGuard
+                        let sources = this.mod_metadata_manager.read_content_sources();
+                        for summary in content.iter() {
+                            let source = sources.get(&summary.content_summary.hash);
+                            let semaphore = &semaphore;
+                            let meta = &meta;
+                            let tracker = &tracker;
+                            let this_ref = &this;
+                            let aurora_product = summary.content_summary.id.as_deref().and_then(aurora::Product::from_mod_id);
+                            futures.push(async move {
+                                if let Some(product) = aurora_product {
+                                    let installed = &summary.content_summary.version_str;
+                                    let action = this_ref.check_aurora_update(product, installed, version, installed_fabric_api.as_deref()).await;
                                     tracker.add_count(1);
-                                    Ok(ContentUpdateAction::ManualInstall)
-                                },
-                                ContentSource::ModrinthUnknown | ContentSource::ModrinthProject { .. } => {
-                                    let permit = semaphore.acquire().await.unwrap();
+                                    return Ok(action);
+                                }
+                                match source {
+                                    ContentSource::Manual => {
+                                        tracker.add_count(1);
+                                        Ok(ContentUpdateAction::ManualInstall)
+                                    },
+                                    ContentSource::ModrinthUnknown | ContentSource::ModrinthProject { .. } => {
+                                        let permit = semaphore.acquire().await.unwrap();
 
-                                    let sha1: Arc<str> = hex::encode(summary.content_summary.hash).into();
-                                    let result = async {
-                                        for &version_types in update_channel.modrinth_version_types_with_fallback().iter() {
-                                            let fetch_result = match &summary.content_summary.extra {
-                                                ContentType::ModrinthModpack { .. } => {
-                                                    meta.fetch(ModrinthV3VersionUpdateMetadataItem {
-                                                        sha1: sha1.clone(),
-                                                        params: VersionV3UpdateParameters {
-                                                            loaders: ["mrpack".into()].into(),
-                                                            loader_fields: VersionV3LoaderFields {
-                                                                mrpack_loaders: [instance_modrinth_loader].into(),
-                                                                game_versions: [version].into(),
+                                        let sha1: Arc<str> = hex::encode(summary.content_summary.hash).into();
+                                        let result = async {
+                                            for &version_types in update_channel.modrinth_version_types_with_fallback().iter() {
+                                                let fetch_result = match &summary.content_summary.extra {
+                                                    ContentType::ModrinthModpack { .. } => {
+                                                        meta.fetch(ModrinthV3VersionUpdateMetadataItem {
+                                                            sha1: sha1.clone(),
+                                                            params: VersionV3UpdateParameters {
+                                                                loaders: ["mrpack".into()].into(),
+                                                                loader_fields: VersionV3LoaderFields {
+                                                                    mrpack_loaders: [instance_modrinth_loader].into(),
+                                                                    game_versions: [version].into(),
+                                                                },
+                                                                version_types,
                                                             },
-                                                            version_types,
-                                                        },
-                                                    }).await
-                                                },
-                                                extra => {
-                                                    let loaders = extra.modrinth_loaders(instance_modrinth_loader);
-                                                    meta.fetch(ModrinthVersionUpdateMetadataItem {
-                                                        sha1: sha1.clone(),
-                                                        params: VersionUpdateParameters {
-                                                            loaders,
-                                                            game_versions: [version].into(),
-                                                            version_types,
-                                                        }
-                                                    }).await
-                                                },
-                                            };
+                                                        }).await
+                                                    },
+                                                    extra => {
+                                                        let loaders = extra.modrinth_loaders(instance_modrinth_loader);
+                                                        meta.fetch(ModrinthVersionUpdateMetadataItem {
+                                                            sha1: sha1.clone(),
+                                                            params: VersionUpdateParameters {
+                                                                loaders,
+                                                                game_versions: [version].into(),
+                                                                version_types,
+                                                            }
+                                                        }).await
+                                                    },
+                                                };
 
-                                            if !matches!(fetch_result, Err(MetaLoadError::NonOK(404))) {
-                                                return fetch_result;
+                                                if !matches!(fetch_result, Err(MetaLoadError::NonOK(404))) {
+                                                    return fetch_result;
+                                                }
                                             }
-                                        }
 
-                                        Err(MetaLoadError::NonOK(404))
-                                    }.await;
+                                            Err(MetaLoadError::NonOK(404))
+                                        }.await;
 
-                                    drop(permit);
+                                        drop(permit);
 
-                                    tracker.add_count(1);
+                                        tracker.add_count(1);
 
-                                    if let Err(MetaLoadError::NonOK(404)) = result {
-                                        return Ok(ContentUpdateAction::ErrorNotFound);
-                                    }
-
-                                    let result = result?;
-
-                                    if let ContentSource::ModrinthProject { ref project_id } = source {
-                                        if &result.0.project_id != project_id {
-                                            log::error!("Refusing to update {:?}, mismatched project ids: expected {}, got {}",
-                                                summary.content_summary.hash, project_id, &result.0.project_id);
+                                        if let Err(MetaLoadError::NonOK(404)) = result {
                                             return Ok(ContentUpdateAction::ErrorNotFound);
                                         }
-                                    }
 
-                                    let install_file = result
-                                        .0
-                                        .files
-                                        .iter()
-                                        .find(|file| file.primary)
-                                        .unwrap_or(result.0.files.first().unwrap());
+                                        let result = result?;
 
-                                    let mut latest_hash = [0u8; 20];
-                                    let Ok(_) = hex::decode_to_slice(&*install_file.hashes.sha1, &mut latest_hash) else {
-                                        return Ok(ContentUpdateAction::ErrorInvalidHash);
-                                    };
-
-                                    if latest_hash == summary.content_summary.hash {
-                                        Ok(ContentUpdateAction::AlreadyUpToDate)
-                                    } else {
-                                        Ok(ContentUpdateAction::Modrinth {
-                                            file: install_file.clone(),
-                                            project_id: result.0.project_id.clone(),
-                                        })
-                                    }
-                                },
-                                ContentSource::CurseforgeProject { project_id } => {
-                                    let permit = semaphore.acquire().await.unwrap();
-
-                                    let mod_loader_type = summary.content_summary.extra.curseforge_loader().map(|loader| loader as u32);
-
-                                    let result = async {
-                                        for &release_types in update_channel.curseforge_release_types_with_fallback().iter() {
-                                            let fetch_result = meta.fetch(CurseforgeGetModFilesMetadataItem(
-                                                &CurseforgeGetModFilesRequest {
-                                                    mod_id: project_id,
-                                                    game_version: Some(version),
-                                                    mod_loader_type,
-                                                    release_types: Some(release_types),
-                                                    page_size: Some(1)
-                                                }
-                                            )).await;
-
-                                            if match &fetch_result {
-                                                Err(MetaLoadError::NonOK(404)) => false,
-                                                Ok(files) => !files.data.is_empty(),
-                                                Err(_) => true,
-                                            } {
-                                                return fetch_result;
+                                        if let ContentSource::ModrinthProject { ref project_id } = source {
+                                            if &result.0.project_id != project_id {
+                                                log::error!("Refusing to update {:?}, mismatched project ids: expected {}, got {}",
+                                                    summary.content_summary.hash, project_id, &result.0.project_id);
+                                                return Ok(ContentUpdateAction::ErrorNotFound);
                                             }
                                         }
 
-                                        Err(MetaLoadError::NonOK(404))
-                                    }.await;
+                                        let install_file = result
+                                            .0
+                                            .files
+                                            .iter()
+                                            .find(|file| file.primary)
+                                            .unwrap_or(result.0.files.first().unwrap());
 
-                                    drop(permit);
+                                        let mut latest_hash = [0u8; 20];
+                                        let Ok(_) = hex::decode_to_slice(&*install_file.hashes.sha1, &mut latest_hash) else {
+                                            return Ok(ContentUpdateAction::ErrorInvalidHash);
+                                        };
 
-                                    tracker.add_count(1);
+                                        if latest_hash == summary.content_summary.hash {
+                                            Ok(ContentUpdateAction::AlreadyUpToDate)
+                                        } else {
+                                            Ok(ContentUpdateAction::Modrinth {
+                                                file: install_file.clone(),
+                                                project_id: result.0.project_id.clone(),
+                                            })
+                                        }
+                                    },
+                                    ContentSource::CurseforgeProject { project_id } => {
+                                        let permit = semaphore.acquire().await.unwrap();
 
-                                    if let Err(MetaLoadError::NonOK(404)) = result {
-                                        return Ok(ContentUpdateAction::ErrorNotFound);
-                                    }
+                                        let mod_loader_type = summary.content_summary.extra.curseforge_loader().map(|loader| loader as u32);
 
-                                    let result = result?;
+                                        let result = async {
+                                            for &release_types in update_channel.curseforge_release_types_with_fallback().iter() {
+                                                let fetch_result = meta.fetch(CurseforgeGetModFilesMetadataItem(
+                                                    &CurseforgeGetModFilesRequest {
+                                                        mod_id: project_id,
+                                                        game_version: Some(version),
+                                                        mod_loader_type,
+                                                        release_types: Some(release_types),
+                                                        page_size: Some(1)
+                                                    }
+                                                )).await;
 
-                                    let Some(file) = result.data.first() else {
-                                        return Ok(ContentUpdateAction::ErrorNotFound);
-                                    };
+                                                if match &fetch_result {
+                                                    Err(MetaLoadError::NonOK(404)) => false,
+                                                    Ok(files) => !files.data.is_empty(),
+                                                    Err(_) => true,
+                                                } {
+                                                    return fetch_result;
+                                                }
+                                            }
 
-                                    if file.mod_id != project_id {
-                                        log::error!("Refusing to update {:?}, mismatched project ids: expected {}, got {}",
-                                            summary.content_summary.hash, project_id, file.mod_id);
-                                        return Ok(ContentUpdateAction::ErrorNotFound);
-                                    }
+                                            Err(MetaLoadError::NonOK(404))
+                                        }.await;
 
-                                    let sha1 = file.hashes.iter()
-                                        .find(|hash| hash.algo == 1).map(|hash| &hash.value);
-                                    let Some(sha1) = sha1 else {
-                                        return Ok(ContentUpdateAction::ErrorInvalidHash);
-                                    };
+                                        drop(permit);
 
-                                    let mut latest_hash = [0u8; 20];
-                                    let Ok(_) = hex::decode_to_slice(&**sha1, &mut latest_hash) else {
-                                        return Ok(ContentUpdateAction::ErrorInvalidHash);
-                                    };
+                                        tracker.add_count(1);
 
-                                    if latest_hash == summary.content_summary.hash {
-                                        Ok(ContentUpdateAction::AlreadyUpToDate)
-                                    } else {
-                                        Ok(ContentUpdateAction::Curseforge {
-                                            file: file.clone(),
-                                            project_id,
-                                        })
+                                        if let Err(MetaLoadError::NonOK(404)) = result {
+                                            return Ok(ContentUpdateAction::ErrorNotFound);
+                                        }
+
+                                        let result = result?;
+
+                                        let Some(file) = result.data.first() else {
+                                            return Ok(ContentUpdateAction::ErrorNotFound);
+                                        };
+
+                                        if file.mod_id != project_id {
+                                            log::error!("Refusing to update {:?}, mismatched project ids: expected {}, got {}",
+                                                summary.content_summary.hash, project_id, file.mod_id);
+                                            return Ok(ContentUpdateAction::ErrorNotFound);
+                                        }
+
+                                        let sha1 = file.hashes.iter()
+                                            .find(|hash| hash.algo == 1).map(|hash| &hash.value);
+                                        let Some(sha1) = sha1 else {
+                                            return Ok(ContentUpdateAction::ErrorInvalidHash);
+                                        };
+
+                                        let mut latest_hash = [0u8; 20];
+                                        let Ok(_) = hex::decode_to_slice(&**sha1, &mut latest_hash) else {
+                                            return Ok(ContentUpdateAction::ErrorInvalidHash);
+                                        };
+
+                                        if latest_hash == summary.content_summary.hash {
+                                            Ok(ContentUpdateAction::AlreadyUpToDate)
+                                        } else {
+                                            Ok(ContentUpdateAction::Curseforge {
+                                                file: file.clone(),
+                                                project_id,
+                                            })
+                                        }
                                     }
                                 }
-                            }
-                        }.map_ok(|action| UpdateResult {
-                            mod_summary: summary.content_summary.clone(),
-                            action,
-                        }));
+                            }.map_ok(|action| UpdateResult {
+                                mod_summary: summary.content_summary.clone(),
+                                action,
+                            }));
+                        }
                     }
-                }
 
-                let results: Result<Vec<UpdateResult>, MetaLoadError> = futures::future::try_join_all(futures).await;
+                    let results: Result<Vec<UpdateResult>, MetaLoadError> = futures::future::try_join_all(futures).await;
 
-                match results {
-                    Ok(updates) => {
-                        let mut meta_updates = self.mod_metadata_manager.updates.write();
+                    match results {
+                        Ok(updates) => {
+                            let mut meta_updates = this.mod_metadata_manager.updates.write();
 
-                        for update in updates {
-                            meta_updates.insert(ContentUpdateKey {
-                                hash: update.mod_summary.hash,
-                                loader,
-                                version,
-                            }, update.action);
-                        }
-
-                        drop(meta_updates);
-
-                        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                            for content_folder in ContentFolder::iter() {
-                                instance.mark_content_dirty(self, content_folder, FolderChanges::all_dirty(), true);
+                            for update in updates {
+                                meta_updates.insert(ContentUpdateKey {
+                                    hash: update.mod_summary.hash,
+                                    loader,
+                                    version,
+                                }, update.action);
                             }
-                        }
-                    },
-                    Err(error) => {
-                        tracker.set_finished(ProgressTrackerFinishType::Error);
-                        modal_action.set_finished_with_error(format!("Error checking for updates: {}", error).into());
-                        return;
-                    },
-                }
 
-                tracker.set_finished(ProgressTrackerFinishType::Normal);
-                modal_action.set_finished();
+                            drop(meta_updates);
+
+                            if let Some(instance) = this.instance_state.write().instances.get_mut(id) {
+                                for content_folder in ContentFolder::iter() {
+                                    instance.mark_content_dirty(&this, content_folder, FolderChanges::all_dirty(), true);
+                                }
+                            }
+                        },
+                        Err(error) => {
+                            tracker.set_finished(ProgressTrackerFinishType::Error);
+                            modal_action.set_finished_with_error(format!("Error checking for updates: {}", error).into());
+                            return;
+                        },
+                    }
+
+                    tracker.set_finished(ProgressTrackerFinishType::Normal);
+                    modal_action.set_finished();
+                });
             },
             MessageToBackend::UpdateContent { instance: id, content_id: mod_id, modal_action } => {
                 if self.has_aurora_update(id, mod_id) {
@@ -1447,8 +1451,13 @@ impl BackendState {
                                             continue;
                                         }
                                     }
-                                    // EOF reached on a live log; poll gently for new writes.
-                                    tokio::time::sleep(Duration::from_millis(500)).await;
+                                    // EOF reached on a live log; back off polling when quiet.
+                                    let poll_delay = if eof_polls >= 6 {
+                                        Duration::from_secs(2)
+                                    } else {
+                                        Duration::from_millis(500)
+                                    };
+                                    tokio::time::sleep(poll_delay).await;
                                 },
                                 Ok(read) => {
                                     bytes_read = bytes_read.saturating_add(read as u64);

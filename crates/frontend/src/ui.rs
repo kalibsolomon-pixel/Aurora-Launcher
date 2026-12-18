@@ -949,7 +949,7 @@ fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The ribbon stands alone in both window headers.
+/// The white Aurora mark stands alone in both window headers.
 pub(crate) fn aurora_mark(_cx: &App) -> AnyElement {
     gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
         .size(crate::aurora_ui::tokens::ICON_SIDEBAR)

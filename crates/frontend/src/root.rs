@@ -86,7 +86,9 @@ impl Render for LauncherRoot {
             return v_flex().size_full().text_color(gpui::white()).bg(gpui::red()).child(t::system::backend_shutdown()).into_any_element();
         }
 
-        Theme::global_mut(cx).sheet.margin_top = Pixels::ZERO;
+        if cx.theme().sheet.margin_top != Pixels::ZERO {
+            Theme::global_mut(cx).sheet.margin_top = Pixels::ZERO;
+        }
 
         let sheet_layer = Root::render_sheet_layer(window, cx);
         let dialog_layer = Root::render_dialog_layer(window, cx);
