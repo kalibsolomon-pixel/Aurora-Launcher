@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "aurora"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "bytes",
  "futures",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "auth"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "chrono",
  "httparse",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "backend"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "aurora",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "atomic-time",
  "atomic_enum",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "command"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "directories",
  "junction",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "atomic-time",
@@ -4946,7 +4946,7 @@ dependencies = [
 
 [[package]]
 name = "nbt"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -5788,7 +5788,7 @@ dependencies = [
 
 [[package]]
 name = "pandora_launcher"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "backend",
  "backtrace",
@@ -7206,7 +7206,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "chrono",
  "enum-map",
@@ -8024,7 +8024,7 @@ dependencies = [
 
 [[package]]
 name = "symbols"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "gpui",
 ]
@@ -8157,7 +8157,7 @@ dependencies = [
 
 [[package]]
 name = "t"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "indexmap 2.14.0",
  "serde",

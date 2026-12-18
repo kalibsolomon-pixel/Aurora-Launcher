@@ -393,6 +393,26 @@ mod tests {
     }
 
     #[test]
+    fn selects_the_exact_minecraft_patch_for_both_products() {
+        for product in Product::ALL {
+            let source = Source::official(product);
+            let version = "1.2.3";
+            let tag = format!("v{version}");
+            let assets = ["26.4", "26.4.1"]
+                .map(|minecraft| asset(&tag, &format!("{}-{version}-mc{minecraft}.jar", product.mod_id())));
+            let records = serde_json::to_string(&[release(&tag, assets.into())]).unwrap();
+            let records = records.replace(REPO, &source.repository_url);
+            let releases = parse_releases(&source, records.as_bytes()).unwrap();
+            assert_eq!(releases.len(), 1);
+            for minecraft in ["26.4", "26.4.1"] {
+                let selected = releases[0].asset_for(minecraft).unwrap();
+                assert_eq!(selected.file_name, format!("{}-{version}-mc{minecraft}.jar", product.mod_id()));
+            }
+            assert!(releases[0].asset_for("26.4.2").is_none());
+        }
+    }
+
+    #[test]
     fn selects_stable_published_releases_newest_first() {
         let mut draft = release("release-manifest", vec![asset("release-manifest", "aurora-releases.json")]);
         draft["draft"] = true.into();
