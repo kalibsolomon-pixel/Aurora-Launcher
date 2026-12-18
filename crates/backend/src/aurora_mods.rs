@@ -1,7 +1,6 @@
-//! Aurora Launcher's managed mods: bundling the Aurora Client and Ephemera into Fabric instances.
+//! Aurora profile creation and managed updates for Aurora Client and Ephemera.
 //!
-//! Releases are found and verified by the `aurora` crate. Only verified JARs reach Pandora's content installer, which
-//! copies them into the content library and the instance like any other mod.
+//! The `aurora` crate verifies GitHub releases. The content installer resolves and verifies Modrinth files.
 
 use std::{
     collections::HashSet,
@@ -48,8 +47,9 @@ use crate::{
     storage::{is_reparse_or_symlink, plain_directory},
 };
 
-/// Fabric API's Modrinth project.
+/// Modrinth projects included in every new Aurora profile.
 const FABRIC_API_PROJECT: &str = "P7dR8mSH";
+const ACCOUNT_SWITCHER_PROJECT: &str = "cudtvDnd";
 const CACHE_PRUNE_KEEP_UNREFERENCED: usize = 4;
 const CACHE_PRUNE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -162,10 +162,8 @@ impl BackendState {
             other => return Err(unavailable_message(Product::Client, &minecraft, other)),
         };
 
-        let mut files = vec![
-            fabric_api_install(),
-            managed_install(&client)?,
-        ];
+        let mut files = aurora_profile_modrinth_files();
+        files.push(managed_install(&client)?);
 
         let mut keep_hashes = vec![client.jar.sha256];
         if let Some(ephemera_result) = ephemera_result {
@@ -183,7 +181,7 @@ impl BackendState {
         if modal_action.has_requested_cancel() {
             return Ok(());
         }
-        // Fabric API can wait behind a match. Prepare every required file before creating the folder.
+        // Prepare every required file before creating the folder.
         let content = ContentInstall {
             target: InstallTarget::NewInstance {
                 name: Some(name.as_str().into()),
@@ -1369,17 +1367,34 @@ fn remove_transaction_file(path: &Path) {
     }
 }
 
+fn aurora_profile_modrinth_files() -> Vec<ContentInstallFile> {
+    vec![
+        fabric_api_install(),
+        modrinth_install(
+            ACCOUNT_SWITCHER_PROJECT,
+            ContentInstallPath::Safe(SafePath::new("mods/in-game-account-switcher.jar").unwrap()),
+            ContentInstallReason::Standalone,
+        ),
+    ]
+}
+
 fn fabric_api_install() -> ContentInstallFile {
+    modrinth_install(FABRIC_API_PROJECT, ContentInstallPath::Automatic, ContentInstallReason::Dependency)
+}
+
+fn modrinth_install(project_id: &str, path: ContentInstallPath, reason: ContentInstallReason) -> ContentInstallFile {
+    let project_id: Arc<str> = project_id.into();
     ContentInstallFile {
         replace_old: None,
-        path: ContentInstallPath::Automatic,
+        path,
         download: ContentDownload::Modrinth {
-            project_id: FABRIC_API_PROJECT.into(),
+            project_id: project_id.clone(),
             version_id: None,
+            // Aurora Client and In-Game Account Switcher share the explicit Fabric API install.
             install_dependencies: false,
         },
-        content_source: ContentSource::ModrinthProject { project_id: FABRIC_API_PROJECT.into() },
-        reason: ContentInstallReason::Dependency,
+        content_source: ContentSource::ModrinthProject { project_id },
+        reason,
     }
 }
 
@@ -1419,6 +1434,25 @@ mod tests {
     use aurora::jar::Dependency;
 
     use super::*;
+
+    #[test]
+    fn aurora_profile_includes_account_switcher_and_one_fabric_api() {
+        let files = aurora_profile_modrinth_files();
+        for id in ["P7dR8mSH", "cudtvDnd"] {
+            let source = ContentSource::ModrinthProject { project_id: id.into() };
+            let mut installs = files.iter().filter(|file| file.content_source == source);
+            let file = installs.next().expect("missing Aurora profile mod");
+            assert!(installs.next().is_none());
+            assert!(matches!(
+                &file.download,
+                ContentDownload::Modrinth {
+                    project_id,
+                    version_id: None,
+                    install_dependencies: false,
+                } if project_id.as_ref() == id
+            ));
+        }
+    }
 
     fn jar_with_fabric_json(json: &str) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

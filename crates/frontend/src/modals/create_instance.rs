@@ -16,7 +16,7 @@ struct CreateInstanceModalState {
     minecraft_version_dropdown: Entity<SelectState<VersionList>>,
     name_input_state: Entity<InputState>,
     selected_loader: Loader,
-    /// The Aurora preset: Fabric with Aurora Client, Fabric API and optionally Ephemera.
+    /// The Aurora preset includes Aurora Client, Fabric API, In-Game Account Switcher and optionally Ephemera.
     aurora_selected: bool,
     include_ephemera: bool,
     loaded_versions: bool,

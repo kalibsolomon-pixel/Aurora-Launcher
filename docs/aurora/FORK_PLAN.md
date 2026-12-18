@@ -78,8 +78,8 @@ New `crates/aurora`, ported from 2.x `core/src/updates/client.rs`,
   their GitHub repositories. Accept only the exact release JAR with GitHub's
   SHA-256, verify before use, then check `fabric.mod.json` compatibility
   (Minecraft, Java, Fabric Loader, Fabric API).
-- "Aurora" instance preset: Fabric plus Aurora Client, Fabric API and Ephemera
-  (Ephemera optional per instance, on by default).
+- The "Aurora" instance preset includes Fabric, Aurora Client, Fabric API and
+  In-Game Account Switcher. Ephemera is optional per instance and on by default.
 - Explicit, transactional updates with rollback. Raise Fabric Loader when a
   verified Client update needs it. Aurora-managed mod files stay distinguishable
   from user mods; never touch user mods or config.
@@ -93,8 +93,9 @@ Done on `next`:
   predicate matcher from 2.x, and newest-compatible selection. Malformed releases
   are skipped and logged instead of failing discovery.
 - The create-instance dialog offers Aurora first and by default. The Client is
-  verified before the instance exists; Ephemera is best-effort. Fabric API comes
-  from Modrinth, and Fabric Loader follows Pandora's latest-stable default.
+  verified before the instance exists. Ephemera is best-effort. Fabric API and
+  In-Game Account Switcher come from Modrinth for the selected Minecraft version,
+  and Fabric Loader follows Pandora's latest-stable default.
 - "Check for updates" recognizes installed `aurora` and `ephemera` mods by mod id
   (stray copies included) and offers verified GitHub releases. Applying one
   re-verifies the JAR, raises a pinned Fabric Loader the update needs, and

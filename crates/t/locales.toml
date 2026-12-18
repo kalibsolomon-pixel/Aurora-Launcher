@@ -5150,7 +5150,7 @@ en = "Aurora"
 [aurora.include_ephemera]
 en = "Include Ephemera performance engine"
 [aurora.description]
-en = "Fabric with the newest Aurora Client and Fabric API for this Minecraft version"
+en = "Fabric with Aurora Client, Fabric API and In-Game Account Switcher"
 [aurora.creating]
 en = "Creating Aurora instance"
 [aurora.create_error]
