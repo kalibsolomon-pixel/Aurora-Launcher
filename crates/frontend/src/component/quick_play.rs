@@ -37,22 +37,42 @@ pub struct LaunchTarget {
 
 /// Home and Overview share the same break point. Let the page scroll instead of compressing
 /// the chart or giving a short list of recent games its own nested scroll area.
-pub fn dashboard(playtime: &InstancePlaytime, scope: Option<SharedString>, quick_play: Div, cx: &App) -> Div {
+pub fn dashboard(playtime: &InstancePlaytime, scope: Option<SharedString>, quick_play: Div, window: &mut Window, cx: &mut App) -> Div {
     h_flex()
         .w_full()
         .flex_none()
         .flex_wrap()
         .items_stretch()
         .gap(SPACE_3)
-        .child(playtime_card(playtime, scope, cx).flex_grow(1.0).flex_basis(PLAYTIME_WIDTH).min_w_0())
-        .child(quick_play.flex_grow(1.6).flex_basis(QUICK_PLAY_WIDTH).min_w_0())
+        .child(playtime_card(playtime, scope, window, cx).flex_grow(1.0).flex_basis(PLAYTIME_WIDTH).min_w_0())
+        .child(quick_play.flex_grow(1.0).flex_basis(PLAYTIME_WIDTH).min_w_0())
 }
 
 /// The Playtime card: total, sessions and last played (or the running session), and a range-switchable chart
 /// (7 days, 30 days, or all-time / past 12 months). `scope` names what the numbers cover, such as "All instances".
-pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, cx: &App) -> Div {
+fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, window: &mut Window, cx: &mut App) -> Div {
     let muted = cx.theme().muted_foreground;
+    if playtime.total_secs == 0 && playtime.session_count == 0 && playtime.current_session_secs == 0 {
+        return components::card(cx)
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .child(components::card_title(t::aurora::playtime(), cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(SPACE_3)
+                    .child(gpui_component::Icon::new(PandoraIcon::Clock).size(ICON_INLINE).text_color(cx.theme().link))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t::aurora::not_played_yet()))
+                            .child(div().text_sm().text_color(muted).child(t::aurora::playtime_empty())),
+                    ),
+            );
+    }
     let range = InterfaceConfig::get(cx).playtime_range;
+    let opacity = crate::aurora_ui::motion::reveal(&range, window, cx);
     let sessions: SharedString = match playtime.session_count {
         1 => t::aurora::one_session().into(),
         count => t::aurora::sessions(&count.to_string()).into(),
@@ -181,7 +201,7 @@ pub fn playtime_card(playtime: &InstancePlaytime, scope: Option<SharedString>, c
                 .child(range_tabs.mr(SPACE_1)),
         )
         // A range without play says so over the empty chart.
-        .child(div().relative().flex().flex_col().flex_1().child(chart).when(range_secs == 0, |this| {
+        .child(div().relative().flex().flex_col().flex_1().opacity(opacity).child(chart).when(range_secs == 0, |this| {
             this.child(
                 div()
                     .absolute()
@@ -249,7 +269,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .justify_end()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
         if secs == 0 {
-            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
+            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.35)));
         }
         let bar = if is_today { color } else { color.opacity(0.56) };
         let share = (secs as f32 / busiest as f32).max(0.05);
@@ -281,7 +301,7 @@ fn playtime_chart_7d(days: &[u64; 7], cx: &App) -> Div {
             .text_xs()
             .text_center()
             .whitespace_nowrap()
-            .text_color(if !has_play { muted.opacity(0.45) } else if is_today { foreground } else { muted })
+            .text_color(if !has_play { muted } else if is_today { foreground } else { muted })
             .when(has_play && is_today, |this| this.font_weight(FontWeight::SEMIBOLD))
             .child(name)
     });
@@ -333,7 +353,7 @@ fn playtime_chart_30d(days: &[u64; 30], cx: &App) -> Div {
             .justify_end()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
         if secs == 0 {
-            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
+            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.35)));
         }
         let bar = if is_today { color } else { color.opacity(0.56) };
         let share = (secs as f32 / busiest as f32).max(0.05);
@@ -415,7 +435,7 @@ fn playtime_chart_12m(months: &[u64; 12], cx: &App) -> Div {
             .justify_end()
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
         if secs == 0 {
-            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.15)));
+            return column.child(div().w_full().h(px(2.0)).bg(foreground.opacity(0.35)));
         }
         let bar = if is_current { color } else { color.opacity(0.56) };
         let share = (secs as f32 / busiest as f32).max(0.05);
@@ -518,44 +538,46 @@ pub fn list_tabs(
 
 /// An unfiltered library needs different guidance from a search with no matches.
 fn empty_library(servers: bool, cx: &App) -> Div {
-    use crate::aurora_ui::block_art::{Block, block_art};
 
     let (art, title, hint) = if servers {
         (
-            gpui_component::Icon::new(PandoraIcon::Server).size(ICON_ROW).into_any_element(),
+            gpui_component::Icon::new(PandoraIcon::Server).size(ICON_INLINE).into_any_element(),
             t::aurora::no_servers(),
             t::aurora::no_servers_hint(),
         )
     } else {
         (
-            block_art(Block::Grass, cx).into_any_element(),
+            gpui_component::Icon::new(PandoraIcon::Globe).size(ICON_INLINE).into_any_element(),
             t::aurora::no_worlds(),
             t::aurora::no_worlds_hint(),
         )
     };
-    v_flex()
+    h_flex()
         .flex_grow(1.0)
-        .items_center()
-        .justify_center()
-        .text_center()
-        .py(SPACE_6)
-        .gap(SPACE_2)
-        .child(components::icon_frame(art, ICON_LIST, cx))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(hint))
+        .min_h(QUICK_PLAY_EMPTY_HEIGHT)
+        .gap(SPACE_3)
+        .child(div().text_color(cx.theme().link).child(art))
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(hint)),
+        )
 }
 
 /// The caller owns scrolling so short previews can flow with the surrounding page.
-pub fn row_list(rows: Option<Vec<AnyElement>>, servers: bool, cx: &App) -> AnyElement {
+pub fn row_list(rows: Option<Vec<AnyElement>>, servers: bool, opacity: f32, cx: &App) -> AnyElement {
     match rows {
         None => h_flex()
+            .opacity(opacity)
+            .min_h(QUICK_PLAY_EMPTY_HEIGHT)
             .flex_grow(1.0)
             .justify_center()
             .p(SPACE_4)
             .child(Spinner::new().color(cx.theme().muted_foreground))
             .into_any_element(),
-        Some(rows) if rows.is_empty() => empty_library(servers, cx).into_any_element(),
-        Some(rows) => v_flex().gap(SPACE_2).children(rows).into_any_element(),
+        Some(rows) if rows.is_empty() => empty_library(servers, cx).opacity(opacity).into_any_element(),
+        Some(rows) => v_flex().opacity(opacity).gap(SPACE_2).children(rows).into_any_element(),
     }
 }
 

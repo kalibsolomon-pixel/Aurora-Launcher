@@ -41,6 +41,7 @@ pub mod ui;
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../assets"]
 #[include = "icons/**/*.svg"]
+#[include = "images/aurora.svg"]
 #[include = "images/**/*.png"]
 #[include = "images/**/*.jpg"]
 #[include = "fonts/**/*.ttf"]

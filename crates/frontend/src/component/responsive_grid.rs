@@ -116,7 +116,7 @@ impl Element for ResponsiveGrid {
                         };
 
                         let rows = (children_count + horizontal_count - 1) / horizontal_count;
-                        let height = (min_element_height + gap_height) * rows;
+                        let height = min_element_height * rows + gap_height * rows.saturating_sub(1);
 
                         size(width, height)
                     },
@@ -165,7 +165,7 @@ impl Element for ResponsiveGrid {
                 for (index, child) in self.children.iter_mut().enumerate() {
                     let available_space = Size::new(
                         gpui::AvailableSpace::Definite(width),
-                        self.min_element_size.height
+                        AvailableSpace::Definite(element_size.height),
                     );
                     child.layout_as_root(available_space, window, cx);
                     let h_index = index % horizontal_count;

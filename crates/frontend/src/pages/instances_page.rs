@@ -1,7 +1,7 @@
 use bridge::{handle::BackendHandle, message::MessageToBackend, modal_action::ModalAction};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, IndexPath, WindowExt,
+    ActiveTheme, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -100,18 +100,18 @@ impl InstancesPage {
         cx.notify();
     }
 
-    fn is_modpack_path(path: &std::path::Path) -> bool {
+    pub(super) fn is_modpack_path(path: &std::path::Path) -> bool {
         path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
             extension.eq_ignore_ascii_case("mrpack") || extension.eq_ignore_ascii_case("zip")
         })
     }
 
-    fn handle_dropped_files(&self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App) {
+    pub(super) fn handle_dropped_files(backend: &BackendHandle, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App) {
         let mut accepted = 0usize;
         for path in paths {
             if Self::is_modpack_path(path) {
                 let modal_action = ModalAction::default();
-                self.backend_handle.send(MessageToBackend::CreateInstanceFromFile {
+                backend.send(MessageToBackend::CreateInstanceFromFile {
                     file: path.clone(),
                     modal_action: modal_action.clone(),
                 });
@@ -157,6 +157,9 @@ impl InstancesPage {
             .min_w_0()
             .child(Input::new(&self.search_input).prefix(PandoraIcon::Search).cleanable(true));
         let create_instance = Button::new("create_instance")
+            .small()
+            .h(crate::aurora_ui::tokens::CONTROL_MD + crate::aurora_ui::tokens::SPACE_1)
+            .rounded(crate::aurora_ui::tokens::FIELD_RADIUS)
             .primary()
             .icon(PandoraIcon::Plus)
             .label(t::instance::create())
@@ -164,12 +167,6 @@ impl InstancesPage {
                 crate::modals::create_instance::open_create_instance(this.metadata.clone(), this.instances.clone(),
                     this.backend_handle.clone(), window, cx);
             }));
-        let update_center = Button::new("open_update_center")
-            .icon(PandoraIcon::RefreshCcw)
-            .label(t::aurora::update_center_title())
-            .on_click(|_, window, cx| {
-                crate::root::switch_page(crate::ui::PageType::UpdateCenter, &[], window, cx);
-            });
         let select_view = div()
             .child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
 
@@ -187,14 +184,13 @@ impl InstancesPage {
                     .flex_wrap()
                     .gap(SPACE_2)
                     .child(select_view)
-                    .child(update_center)
                     .child(create_instance),
             )
     }
 }
 
 impl Render for InstancesPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (all_tags, has_pinned, has_matches) = self.instance_table.read_with(cx, |table, _| {
             let list = table.delegate();
             (list.all_tags().to_vec(), list.has_pinned(), list.has_matches())
@@ -239,7 +235,9 @@ impl Render for InstancesPage {
 
         let filtered =
             self.tag_filter != InstanceTagFilter::All || !self.search_input.read(cx).value().trim().is_empty();
-        let body = match InterfaceConfig::get(cx).instances_view_mode {
+        let mode = InterfaceConfig::get(cx).instances_view_mode;
+        let opacity = crate::aurora_ui::motion::reveal(&(mode, self.tag_filter.clone()), window, cx);
+        let body = match mode {
             _ if !has_matches && filtered => {
                 let reset =
                     Button::new("reset-instance-filters")
@@ -268,10 +266,10 @@ impl Render for InstancesPage {
                 let cards = self.instance_table.update(cx, |table, cx| {
                     table.delegate().render_cards(cx)
                 });
-                div().size_full().p(SPACE_3).child(cards).into_any_element()
+                div().size_full().opacity(opacity).p(SPACE_3).child(cards).into_any_element()
             },
             InstancesViewMode::List => {
-                div().flex_1().min_h_0().child(DataTable::new(&self.instance_table).bordered(false)).into_any_element()
+                div().flex_1().min_h_0().opacity(opacity).child(DataTable::new(&self.instance_table).bordered(false)).into_any_element()
             },
         };
 
@@ -286,7 +284,7 @@ impl Render for InstancesPage {
                 }
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.handle_dropped_files(paths.paths(), window, cx);
+                Self::handle_dropped_files(&this.backend_handle, paths.paths(), window, cx);
             }))
             .child(self.toolbar(cx))
             .when_some(filter_strip, |this, strip| this.child(strip))

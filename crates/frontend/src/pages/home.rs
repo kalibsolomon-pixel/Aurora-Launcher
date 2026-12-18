@@ -11,8 +11,8 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _,
-    button::{Button, ButtonVariants},
+    ActiveTheme as _, Sizable,
+    button::Button,
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
@@ -136,7 +136,7 @@ impl Page for HomePage {
 }
 
 impl Render for HomePage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.instances_dirty || self.instance_snapshot.is_none() {
             let entities: Vec<Entity<InstanceEntry>> = self
                 .data
@@ -168,11 +168,12 @@ impl Render for HomePage {
             .size_full()
             .p(SPACE_3)
             .gap(SPACE_3)
-            .child(self.hero(home, &instances, cx))
+            .child(self.hero(home, &instances, window, cx))
             .child(quick_play::dashboard(
                 &playtime,
                 Some(t::aurora::all_instances().into()),
-                self.quick_play(&instances, cx),
+                self.quick_play(&instances, window, cx),
+                window,
                 cx,
             ))
             .child(self.instances_card(&instances, cx))
@@ -183,7 +184,7 @@ impl Render for HomePage {
 
 /// One static face from the Client's Frozen Inlet panorama. The image owns its
 /// corner mask because a GPUI parent only clips children to a rectangle.
-fn panorama() -> impl IntoElement {
+pub(crate) fn panorama() -> impl IntoElement {
     img(ImageSource::Resource(Resource::Embedded("images/frozen-inlet.jpg".into())))
         .absolute()
         .inset_0()
@@ -222,7 +223,7 @@ impl HomePage {
     }
 
     /// The hero: the Home instance's art, name and chips, its Play button, and a switcher for the Home instance.
-    fn hero(&self, home: &InstanceEntry, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
+    fn hero(&self, home: &InstanceEntry, instances: &[InstanceEntry], window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = home.name.clone();
         let tooltip = name.clone();
         let open = div()
@@ -241,10 +242,11 @@ impl HomePage {
         let choices: Vec<(SharedString, bool)> =
             instances.iter().map(|entry| (entry.name.clone(), entry.id == home.id)).collect();
         let switcher = Button::new("home-switch-instance")
-            .primary()
-            .icon(PandoraIcon::ChevronDown)
-            .w(CONTROL_LG)
-            .h(CONTROL_LG)
+            .small()
+            .label(t::aurora::switch_instance())
+            .dropdown_caret(true)
+            .rounded(FIELD_RADIUS)
+            .h(CONTROL_MD + SPACE_1)
             .tooltip(t::aurora::switch_instance())
             // Anchored at its right edge, so the menu opens inward from the window edge.
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
@@ -259,6 +261,7 @@ impl HomePage {
             });
 
         let heading = h_flex()
+            .opacity(crate::aurora_ui::motion::reveal(&home.id, window, cx))
             .flex_grow(1.0)
             .flex_basis(INSTANCE_TILE_WIDTH)
             .min_w_0()
@@ -269,15 +272,11 @@ impl HomePage {
                     .flex_1()
                     .min_w_0()
                     .gap(SPACE_1)
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                        if home.playtime.last_played_unix_ms.is_some() {
-                            t::aurora::home_continue_playing()
-                        } else {
-                            t::aurora::not_played_yet()
-                        },
-                    ))
+                    .when(home.playtime.last_played_unix_ms.is_some(), |title| {
+                        title.child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::aurora::home_continue_playing()))
+                    })
                     .child(open)
-                    .child(div().pt(SPACE_1).child(instance_chips(home, cx))),
+                    .child(div().pt(SPACE_2).child(instance_chips(home, cx))),
             );
         let canvas = cx.theme().background;
         div()
@@ -285,12 +284,14 @@ impl HomePage {
             .bg(canvas)
             .rounded(CARD_RADIUS)
             .p(SPACE_6)
-            .min_h(rems(10.0))
+            .min_h(rems(17.0))
+            .border_1()
+            .border_color(cx.theme().border)
             .child(panorama())
             .child(div().absolute().inset_0().rounded(CARD_RADIUS).bg(linear_gradient(
                 90.0,
-                linear_color_stop(canvas.opacity(0.94), 0.24),
-                linear_color_stop(canvas.opacity(0.12), 0.85),
+                linear_color_stop(canvas.opacity(0.66), 0.18),
+                linear_color_stop(canvas.opacity(0.0), 0.62),
             )))
             .flex()
             .flex_none()
@@ -298,13 +299,15 @@ impl HomePage {
             .items_center()
             .gap(SPACE_4)
             .child(heading)
-            .child(h_flex().gap(SPACE_2).child(status_actions(home, &self.data, cx)).child(switcher))
+            .child(h_flex().gap(SPACE_2).child(div().rounded(FIELD_RADIUS).bg(cx.theme().tab_bar).child(switcher))
+                .child(status_actions(home, &self.data, cx)))
     }
 
     /// The most recently played instances as tiles: art, name, version and time played. A tile opens its instance.
     fn instances_card(&self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.secondary);
+        let (muted, hover, surface) = (theme.muted_foreground, theme.secondary_hover, theme.secondary);
+        let ink = theme.link;
         let heading = if instances
             .iter()
             .take(INSTANCE_TILES)
@@ -314,7 +317,7 @@ impl HomePage {
         } else {
             t::aurora::sidebar_your_instances()
         };
-        let tiles: Vec<AnyElement> = instances
+        let mut tiles: Vec<AnyElement> = instances
             .iter()
             .take(INSTANCE_TILES)
             .map(|entry| {
@@ -322,27 +325,37 @@ impl HomePage {
                 let played = if entry.playtime.total_secs > 0 {
                     t::aurora::instance_played(&quick_play::format_hours_minutes(entry.playtime.total_secs)).to_string()
                 } else {
-                    t::aurora::not_played_yet().to_string()
+                    String::new()
                 };
-                let detail = format!(
-                    "{} \u{b7} {} \u{b7} {played}",
+                let mut detail = format!(
+                    "{} \u{b7} {}",
                     entry.configuration.minecraft_version,
                     entry.configuration.loader.pretty_name()
                 );
+                if !played.is_empty() {
+                    detail.push_str(&format!(" \u{b7} {played}"));
+                }
                 let tooltip = format!("{name}\n{detail}");
                 components::well(cx)
+                    .bg(surface)
+                    .rounded(CARD_RADIUS)
+                    .border_1()
+                    .border_color(cx.theme().border)
                     .id(SharedString::from(format!("home-instance-{name}")))
+                    .role(Role::Button)
+                    .aria_label(format!("{}: {}", t::aurora::view_details(), name))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |style| style.border_color(ink))
                     .flex()
-                    .flex_grow(1.0)
-                    .flex_basis(INSTANCE_TILE_WIDTH)
-                    .min_w(relative(if instances.len() == 4 { 0.4 } else { 0.3 }))
+                    .min_w_0()
                     .items_center()
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .gap(SPACE_3)
-                    .p(SPACE_2)
+                    .p(SPACE_3)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
-                    .child(crate::ui::instance_icon(entry, ICON_ROW, cx))
+                    .child(crate::ui::instance_icon(entry, ICON_SIDEBAR, cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -350,8 +363,9 @@ impl HomePage {
                             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.clone()))
                             .child(div().truncate().text_sm().text_color(muted).child(detail)),
                     )
+
                     // The tile opens its instance.
-                    .child(div().flex_none().text_color(muted).child(PandoraIcon::ChevronRight))
+                    .child(div().flex_none().text_color(cx.theme().foreground).child(PandoraIcon::ChevronRight))
                     .on_click(move |_, window, cx| {
                         root::switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
                     })
@@ -359,6 +373,38 @@ impl HomePage {
             })
             .collect();
 
+        if tiles.len() < INSTANCE_TILES {
+            let data = self.data.clone();
+            tiles.push(
+                h_flex()
+                    .id("home-add-instance")
+                    .role(Role::Button)
+                    .aria_label(t::instance::create())
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |style| style.bg(hover))
+                    .rounded(CARD_RADIUS)
+                    .border_1()
+                    .justify_center()
+                    .gap(SPACE_2)
+                    .p(SPACE_2)
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(cx.theme().link)
+                    .hover(move |style| style.bg(hover))
+                    .border_dashed()
+                    .border_color(cx.theme().link.opacity(0.70))
+                    .child(PandoraIcon::Plus)
+                    .child(t::instance::create())
+                    .on_click(move |_, window, cx| {
+                        crate::modals::create_instance::open_create_instance(
+                            data.metadata.clone(), data.instances.clone(), data.backend_handle.clone(), window, cx,
+                        );
+                    })
+                    .into_any_element(),
+            );
+        }
+        let columns = if tiles.len() == 4 { 2 } else { tiles.len().min(3) as u16 };
         let all = div()
             .id("home-all-instances")
             .text_sm()
@@ -367,18 +413,8 @@ impl HomePage {
             .hover(|style| style.underline())
             .child(t::aurora::show_all_instances())
             .on_click(|_, window, cx| root::switch_page(PageType::Instances, &[], window, cx));
-        let updates = div()
-            .id("home-update-center")
-            .text_sm()
-            .text_color(components::link_color(cx))
-            .cursor_pointer()
-            .hover(|style| style.underline())
-            .child(t::aurora::update_center_title())
-            .on_click(|_, window, cx| root::switch_page(PageType::UpdateCenter, &[], window, cx));
-
-        components::card(cx)
-            .flex()
-            .flex_col()
+        v_flex()
+            .pt(SPACE_2)
             .flex_none()
             .gap(SPACE_3)
             .child(
@@ -399,15 +435,9 @@ impl HomePage {
                                     .child(t::aurora::instance_count(&instances.len().to_string())),
                             ),
                     )
-                    .child(
-                        h_flex()
-                            .gap(SPACE_2)
-                            .child(updates)
-                            .child(div().text_sm().text_color(muted).child("\u{b7}"))
-                            .child(all),
-                    ),
+                    .when(instances.len() > INSTANCE_TILES, |heading| heading.child(all)),
             )
-            .child(h_flex().flex_wrap().gap(SPACE_2).children(tiles))
+            .child(div().grid().grid_cols(columns).gap(SPACE_3).children(tiles))
     }
 
     fn invalidate_quick_play(&mut self, cx: &mut Context<Self>) {
@@ -416,8 +446,9 @@ impl HomePage {
     }
 
     /// Recent worlds or servers from every instance, each launching the instance it belongs to.
-    fn quick_play(&mut self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> Div {
+    fn quick_play(&mut self, instances: &[InstanceEntry], window: &mut Window, cx: &mut Context<Self>) -> Div {
         let showing_servers = self.showing_servers;
+        let opacity = crate::aurora_ui::motion::reveal(&showing_servers, window, cx);
         let entity = cx.entity();
         let tabs = quick_play::list_tabs(
             showing_servers,
@@ -481,7 +512,7 @@ impl HomePage {
                     .child(div().flex_1())
                     .child(tabs),
             )
-            .child(quick_play::row_list(rows, showing_servers, cx))
+            .child(quick_play::row_list(rows, showing_servers, opacity, cx))
     }
 
     // Starting a load clears the observed flag. Re-arm it whenever new rows arrive, so
@@ -577,7 +608,7 @@ impl HomePage {
             .text_center()
             .gap(SPACE_3)
             .p(SPACE_6)
-            .child(img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into()))).size(ICON_FEATURE))
+            .child(crate::ui::aurora_mark().size(ICON_FEATURE))
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t::aurora::welcome()))
             .child(div().text_color(cx.theme().muted_foreground).child(t::aurora::welcome_desc()))
             .child(h_flex().flex_wrap().justify_center().pt(SPACE_3).gap(SPACE_2).child(create).child(import));

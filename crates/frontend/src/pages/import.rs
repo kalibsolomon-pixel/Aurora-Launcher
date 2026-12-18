@@ -6,6 +6,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, scroll::ScrollableElement, spinner::Spinner, v_flex
 };
 use rustc_hash::FxHashSet;
+use super::instances_page::InstancesPage;
 use crate::aurora_ui::{components, tokens::{ICON_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4}};
 use crate::{component::path_label::PathLabel, entity::{DataEntities, instance::InstanceEntries}, icon::PandoraIcon, pages::page::Page};
 
@@ -97,11 +98,10 @@ impl ImportPage {
 }
 
 /// Where instances can come from, most likely first.
-const SOURCES: [OtherLauncher; 6] = [
+const SOURCES: [OtherLauncher; 5] = [
     OtherLauncher::Aurora2,
     OtherLauncher::Prism,
     OtherLauncher::Modrinth,
-    OtherLauncher::CurseForge,
     OtherLauncher::MultiMC,
     OtherLauncher::ATLauncher,
 ];
@@ -133,32 +133,31 @@ fn source_tile(
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     components::selectable(selected, cx)
+        .when(!selected, |tile| tile.bg(theme.secondary).border_color(theme.border))
         .id(id)
+        .role(Role::Button)
+        .aria_label(title.clone())
+        .focusable()
+        .tab_stop(true)
         .relative()
         .flex()
         .items_center()
         .gap(SPACE_3)
-        .p(SPACE_3)
+        .px(SPACE_3)
+        .py(SPACE_2)
         .cursor_pointer()
         .child(
-            components::well(cx)
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(ICON_ROW)
-                .p(SPACE_1)
-                .map(|this| {
+            components::icon_frame(
+                div().size_full().p(SPACE_1).map(|frame| {
                     if symbol == AURORA_MARK {
-                        this.child(
-                            gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        )
+                        frame.child(crate::ui::aurora_mark().size_full())
                     } else {
-                        this.child(symbols::icon(Some(symbol), if selected { theme.link } else { theme.foreground }))
+                        frame.child(symbols::icon(Some(symbol), theme.link))
                     }
                 }),
+                crate::aurora_ui::tokens::ICON_SIDEBAR,
+                cx,
+            ),
         )
         .child(
             v_flex()
@@ -167,7 +166,7 @@ fn source_tile(
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().truncate().text_sm().text_color(muted).child(detail)),
         )
-        .child(div().flex_none().text_color(muted).child(PandoraIcon::ChevronRight))
+        .child(div().flex_none().text_color(theme.foreground).child(PandoraIcon::ChevronRight))
 }
 
 impl ImportPage {
@@ -212,9 +211,10 @@ impl Page for ImportPage {
 }
 
 impl Render for ImportPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.import_from;
-        let mut sources: Vec<AnyElement> = SOURCES
+        let opacity = crate::aurora_ui::motion::reveal(&selected.map(OtherLauncher::name), window, cx);
+        let sources: Vec<AnyElement> = SOURCES
             .iter()
             .map(|&launcher| {
                 let (symbol, title, detail) = source_details(launcher);
@@ -241,34 +241,74 @@ impl Render for ImportPage {
                 .into_any_element()
             })
             .collect();
-        sources.push(
-            source_tile(
-                "import-modpack",
-                "folder_zip",
-                t::aurora::import_modpack().into(),
-                t::aurora::import_modpack_detail().into(),
-                false,
-                cx,
-            )
-            .col_span(2)
-            .on_click(cx.listener(|page, _, window, cx| page.pick_modpack_file(window, cx)))
-            .into_any_element(),
-        );
-
         let muted = cx.theme().muted_foreground;
-        let sources_card = components::card(cx)
-            .flex()
-            .flex_col()
+        let sources_card = v_flex()
             .gap(SPACE_3)
             .child(
                 v_flex()
                     .gap(SPACE_1)
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::aurora::import_heading()))
+                    .child(components::card_title(t::aurora::import_heading(), cx))
                     .child(div().text_sm().text_color(muted).child(t::aurora::import_help())),
             )
-            .child(div().grid().grid_cols(2).gap(SPACE_2).children(sources));
+            .child(v_flex().gap(SPACE_2).children(sources));
 
-        let mut content = v_flex().w_full().p(SPACE_4).gap(SPACE_4).child(sources_card);
+        let mut content = v_flex().w_full().p(SPACE_3).gap(SPACE_3).child(sources_card);
+        if selected.is_none() {
+            let ink = cx.theme().link;
+            let drop_zone = components::card(cx)
+                .id("import-drop")
+                .role(Role::Button)
+                .aria_label(t::aurora::browse_files())
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |style| style.bg(ink.opacity(0.14)))
+                .border_dashed()
+                .border_2()
+                .border_color(ink.opacity(0.7))
+                .bg(ink.opacity(0.06))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .py(SPACE_4)
+                .gap(SPACE_2)
+                .cursor_pointer()
+                .hover(move |style| style.border_color(ink))
+                .drag_over(|style, paths: &ExternalPaths, _, cx| {
+                    if paths.paths().iter().any(|path| InstancesPage::is_modpack_path(path)) {
+                        style.bg(cx.theme().sidebar_accent).border_color(cx.theme().link)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    InstancesPage::handle_dropped_files(&this.backend_handle, paths.paths(), window, cx);
+                }))
+                .on_click(cx.listener(|page, _, window, cx| page.pick_modpack_file(window, cx)))
+                .child(div().size(ICON_ROW).child(symbols::icon(Some("folder_zip"), cx.theme().link)))
+                .child(components::card_title(t::aurora::import_modpack(), cx))
+                .child(div().text_sm().child(t::aurora::mrpack_drop_unsupported()))
+                .child(
+                    h_flex()
+                        .gap(SPACE_2)
+                        .px(SPACE_3)
+                        .py(SPACE_1)
+                        .rounded(crate::aurora_ui::tokens::FIELD_RADIUS)
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(ink)
+                        .text_color(ink)
+                        .text_sm()
+                        .child(t::aurora::browse_files()),
+                );
+            content = content.child(drop_zone);
+        } else {
+            content = content.child(
+                Button::new("import-modpack")
+                    .label(t::aurora::import_modpack())
+                    .on_click(cx.listener(|page, _, window, cx| page.pick_modpack_file(window, cx))),
+            );
+        }
 
         if let Some(import_from) = self.import_from {
             let label = t::import::from::label(import_from.name());
@@ -427,7 +467,7 @@ impl Render for ImportPage {
                 );
             }
 
-            content = content.child(import_box);
+            content = content.child(import_box.opacity(opacity));
         }
 
         content

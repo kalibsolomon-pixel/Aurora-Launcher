@@ -866,7 +866,7 @@ impl Page for ModrinthSearchPage {
 }
 
 impl Render for ModrinthSearchPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_load_more = self.total_hits > self.hits.len();
         let scroll_handle = self.scroll_handle.clone();
 
@@ -935,7 +935,12 @@ impl Render for ModrinthSearchPage {
             .min_w_0()
             .gap(SPACE_3)
             .child(top_bar)
-            .child(components::well(cx).size_full().child(list));
+            .child(
+                components::well(cx)
+                    .size_full()
+                    .opacity(crate::aurora_ui::motion::reveal(&current_type, window, cx))
+                    .child(list),
+            );
 
         let disabled_color = cx.theme().button_foreground.opacity(0.5);
         let selection_button = |id: &'static str, selected: bool| -> Button {

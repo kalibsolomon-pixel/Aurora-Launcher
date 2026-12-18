@@ -36,7 +36,7 @@ pub const SETTINGS_FIELD: Rems = rems(13.0);
 /// Search fields in page toolbars.
 pub const SEARCH_WIDTH: Rems = rems(13.75);
 /// A stacked setting control with a full-width slider.
-pub const SLIDER_FIELD_WIDTH: Rems = rems(16.25);
+pub const SLIDER_FIELD_WIDTH: Rems = rems(22.0);
 /// A skin library tile and its texture preview.
 pub const SKIN_TILE: Rems = rems(9.0);
 pub const SKIN_TEXTURE: Rems = rems(8.0);
@@ -60,7 +60,8 @@ pub const CONTENT_MAX: Rems = rems(84.0);
 pub const COMPACT_WINDOW: Rems = rems(46.0);
 /// Preferred widths before adjacent cards flow onto separate lines.
 pub const PLAYTIME_WIDTH: Rems = rems(22.5);
-pub const QUICK_PLAY_WIDTH: Rems = rems(24.0);
+/// A title and two lines of help keep the Worlds and Servers empty states level.
+pub const QUICK_PLAY_EMPTY_HEIGHT: Rems = rems(4.25);
 /// Two full lists with their actions, plus the widest sidebar and the page insets.
 pub const WORLD_LISTS_WINDOW: Rems = rems(72.0);
 /// Keep a usable pane below the instance header and tabs in short windows.
@@ -98,9 +99,17 @@ mod tests {
     }
 
     #[test]
-    fn aurora_logo_mark_is_embedded_png() {
-        let asset = crate::Assets::get("images/aurora-mark.png")
-            .expect("images/aurora-mark.png must be embedded in frontend assets");
-        assert!(asset.data.starts_with(b"\x89PNG\r\n\x1a\n"), "aurora-mark.png must be a valid PNG");
+    fn embedded_aurora_mark_has_antialiased_edges() {
+        let asset = crate::Assets::get(crate::ui::AURORA_MARK_PATH).expect("missing Aurora mark");
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(crate::Assets));
+        let mark = renderer.parse_svg(&asset.data).unwrap();
+        for side in [36, 45, 54, 72] {
+            let size = gpui::size(side.into(), side.into());
+            let image = renderer.render_parsed(&mark, gpui::SvgSize::Size(size)).unwrap();
+            assert_eq!(image.size(0), size);
+            let pixels = image.as_bytes(0).unwrap().chunks_exact(4);
+            assert!(pixels.clone().any(|p| p[3] == 255));
+            assert!(pixels.filter(|p| (1..255).contains(&p[3])).count() >= side as usize);
+        }
     }
 }

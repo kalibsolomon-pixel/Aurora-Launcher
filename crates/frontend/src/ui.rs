@@ -128,7 +128,10 @@ impl LauncherPage {
         };
 
         let config = InterfaceConfig::get(cx);
-        let page_path = PagePath::new(ui.data.clone(), config.main_page.clone(), config.page_path.clone());
+        let main_page = config.main_page.clone();
+        let breadcrumb = config.page_path.clone();
+        let opacity = crate::aurora_ui::motion::reveal(&main_page, window, cx);
+        let page_path = PagePath::new(ui.data.clone(), main_page, breadcrumb);
         let title_bar = MainTitleBar {
             page_path,
             controls,
@@ -141,6 +144,7 @@ impl LauncherPage {
             h_flex()
                 .w_full()
                 .justify_center()
+                .opacity(opacity)
                 .px(crate::aurora_ui::tokens::SPACE_3)
                 .child(div().w_full().h_full().max_w(crate::aurora_ui::tokens::CONTENT_MAX).child(content))
         };
@@ -160,26 +164,31 @@ impl LauncherPage {
     }
 }
 
+/// Keep the sidebar independent of library ordering and skip never-played entries.
+fn recent_instances(data: &DataEntities, cx: &App) -> heapless::Vec<InstanceEntry, 3> {
+    let mut recent = heapless::Vec::<&InstanceEntry, 3>::new();
+    for entity in data.instances.read(cx).entries.values() {
+        let entry = entity.read(cx);
+        if entry.name == schema::quickplay::INSTANCE_NAME || entry.playtime.last_played_unix_ms.is_none() {
+            continue;
+        }
+        let index = recent.partition_point(|other| other.playtime.last_played_unix_ms >= entry.playtime.last_played_unix_ms);
+        if index < recent.capacity() {
+            if recent.is_full() {
+                recent.pop();
+            }
+            let _ = recent.insert(index, entry);
+        }
+    }
+    recent.into_iter().cloned().collect()
+}
+
 impl LauncherUI {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let instance_names = data.instances.read(cx).entries.iter().map(|(id, entry)| {
             (*id, entry.read(cx).name.clone())
         }).collect();
-        let recent_instances = data
-            .instances
-            .read(cx)
-            .entries
-            .values()
-            .filter_map(|entry| {
-                let entry = entry.read(cx).clone();
-                if entry.name == schema::quickplay::INSTANCE_NAME {
-                    None
-                } else {
-                    Some(entry)
-                }
-            })
-            .take(3)
-            .collect();
+        let initial_recent = recent_instances(data, cx);
 
         let _instance_added_subscription =
             cx.subscribe::<_, InstanceAddedEvent>(&data.instances, |this, _, event, cx| {
@@ -187,10 +196,9 @@ impl LauncherUI {
                     return;
                 }
                 this.instance_names.insert(event.instance.id, event.instance.name.clone());
-                if this.recent_instances.is_full() {
-                    this.recent_instances.pop();
+                if event.instance.playtime.last_played_unix_ms.is_some() {
+                    this.recent_instances = recent_instances(&this.data, cx);
                 }
-                let _ = this.recent_instances.insert(0, event.instance.clone());
                 cx.notify();
             });
         let _instance_modified_subscription =
@@ -200,9 +208,8 @@ impl LauncherUI {
                     InterfaceConfig::move_instance_metadata(name, new_name, cx);
                     *name = new_name.clone();
                 }
-                if let Some(existing) = this.recent_instances.iter_mut().find(|instance| instance.id == event.instance.id) {
-                    *existing = event.instance.clone();
-                    cx.notify();
+                if event.instance.playtime.last_played_unix_ms.is_some() {
+                    this.recent_instances = recent_instances(&this.data, cx);
                 }
                 if let LauncherPage::InstancePage(page) = &this.page
                     && page.read(cx).instance.read(cx).id == event.instance.id
@@ -217,7 +224,9 @@ impl LauncherUI {
                 if let Some(name) = this.instance_names.remove(&event.id) {
                     InterfaceConfig::remove_instance_metadata(&name, cx);
                 }
-                this.recent_instances.retain(|entry| entry.id != event.id);
+                if this.recent_instances.iter().any(|entry| entry.id == event.id) {
+                    this.recent_instances = recent_instances(&this.data, cx);
+                }
 
                 if let LauncherPage::InstancePage(page) = &this.page
                     && page.read(cx).instance.read(cx).id == event.id
@@ -231,11 +240,7 @@ impl LauncherUI {
                 if event.instance.name == schema::quickplay::INSTANCE_NAME {
                     return;
                 }
-                this.recent_instances.retain(|entry| entry.id != event.instance.id);
-                if this.recent_instances.is_full() {
-                    this.recent_instances.pop();
-                }
-                let _ = this.recent_instances.insert(0, event.instance.clone());
+                this.recent_instances = recent_instances(&this.data, cx);
                 cx.notify();
             });
 
@@ -243,7 +248,7 @@ impl LauncherUI {
 
         let mut default_sidebar_width = config.sidebar_width;
         if default_sidebar_width <= 0.0 {
-            default_sidebar_width = (MIN_SIDEBAR_WIDTH + MAX_SIDEBAR_WIDTH)/2.0;
+            default_sidebar_width = MIN_SIDEBAR_WIDTH;
         } else if default_sidebar_width < MIN_SIDEBAR_WIDTH {
             let min_distance = (default_sidebar_width - MIN_SIDEBAR_WIDTH).abs();
             let icon_distance = (default_sidebar_width - ICONIZED_SIDEBAR_WIDTH).abs();
@@ -302,7 +307,7 @@ impl LauncherUI {
             page,
             update: None,
             sidebar_state,
-            recent_instances,
+            recent_instances: initial_recent,
             instance_names,
             page_history_backwards: VecDeque::with_capacity(32),
             page_history_forwards: Vec::new(),
@@ -558,9 +563,9 @@ impl Render for LauncherUI {
                         .items_center()
                         .gap(SPACE_2)
                         .px(SPACE_3)
-                        .h(CONTROL_LG)
+                        .h(CONTROL_MD + SPACE_2)
                         .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
+                        .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
                         .when(show_sidebar_icons, |this| this.child(nav_icon(nav_symbol(&page), selected, cx)))
                         .child(*title)
                         .on_click(cx.listener(move |launcher, _, window, cx| {
@@ -575,35 +580,22 @@ impl Render for LauncherUI {
                 .pb(SPACE_2)
                 .gap(SPACE_2)
                 .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
+                .child(div().flex_1().text_color(muted).font_weight(FontWeight::SEMIBOLD).child(t::instance::recent()))
                 .child(div()
                     .id("instances-section")
-                    .flex_1()
                     .cursor_pointer()
-                    .child(t::aurora::sidebar_your_instances())
+                    .text_color(cx.theme().link)
+                    .hover(|style| style.underline())
+                    .child(t::aurora::show_all_instances())
                     .on_click(cx.listener(|launcher, _, window, cx| {
                         launcher.switch_page(PageType::Instances, &[], window, cx);
-                    })))
-                .child(div()
-                    .id("instances-create")
-                    .cursor_pointer()
-                    .child(PandoraIcon::Plus)
-                    .tooltip(|window, cx| Tooltip::new(t::instance::create()).build(window, cx))
-                    .on_click({
-                        let data = self.data.clone();
-                        move |_, window, cx| {
-                            crate::modals::create_instance::open_create_instance(data.metadata.clone(),
-                                data.instances.clone(), data.backend_handle.clone(), window, cx);
-                        }
-                    }));
+                    })));
 
-            let instances: Vec<InstanceEntry> = self.data.instances.read(cx).entries.values()
-                .map(|entry| entry.read(cx).clone())
-                .filter(|entry| entry.name != schema::quickplay::INSTANCE_NAME)
-                .collect();
+            // Keep complete shortcuts above the fixed footer on shorter windows.
+            let height = window.viewport_size().height / window.rem_size();
+            let shortcut_count = if height < 42.0 { 1 } else if height < 46.0 { 2 } else { 3 };
             let mut instance_list = v_flex().gap(SPACE_1);
-            for instance in instances {
+            for instance in self.recent_instances.iter().take(shortcut_count) {
                 let name = instance.name.clone();
                 let selected = page_type == PageType::InstancePage { name: name.clone() };
                 let details = format!("{} · {}", instance.configuration.minecraft_version,
@@ -614,12 +606,12 @@ impl Render for LauncherUI {
                     .items_center()
                     .gap(SPACE_3)
                     .px(SPACE_2)
-                    .py(SPACE_2)
-                    .child(instance_icon(&instance, ICON_SIDEBAR, cx))
+                    .py(SPACE_1)
+                    .child(instance_icon(instance, ICON_SIDEBAR, cx))
                     .child(v_flex()
                         .min_w_0()
                         .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
-                        .child(div().text_xs().text_color(muted).truncate().child(details)))
+                        .child(div().text_sm().text_color(muted).truncate().child(details)))
                     .on_click(cx.listener(move |launcher, _, window, cx| {
                         // The instance last opened is the one Home plays.
                         InterfaceConfig::get_mut(cx).home_instance = Some(name.clone());
@@ -632,8 +624,8 @@ impl Render for LauncherUI {
                 .min_h_0()
                 .px(SPACE_3)
                 .child(pages)
-                .child(instances_header)
-                .child(instance_list)
+                .when(!self.recent_instances.is_empty(), |nav| nav.child(instances_header).child(instance_list))
+                .pb(SPACE_3)
                 .overflow_y_scrollbar()
                 .into_any_element()
         } else {
@@ -706,6 +698,7 @@ impl Render for LauncherUI {
 
 
         let accounts = self.data.accounts.read(cx);
+        let signed_in = accounts.selected_account.is_some();
         let (account_head, account_name) = if let Some(account) = &accounts.selected_account {
             let account_name = account.username(InterfaceConfig::get(cx).hide_usernames);
             let hide_skins = InterfaceConfig::get(cx).hide_skins;
@@ -718,11 +711,11 @@ impl Render for LauncherUI {
             } else {
                 gpui::img(ImageSource::Resource(Resource::Embedded("images/default_head.png".into())))
             };
-            (head, account_name)
+            (head.size_full().into_any_element(), account_name)
         } else {
             (
-                gpui::img(ImageSource::Resource(Resource::Embedded("images/default_head.png".into()))),
-                t::account::none().into(),
+                Icon::new(PandoraIcon::CircleUser).size(crate::aurora_ui::tokens::ICON_INLINE).text_color(cx.theme().link).into_any_element(),
+                t::aurora::readiness_sign_in().into(),
             )
         };
 
@@ -734,20 +727,21 @@ impl Render for LauncherUI {
             .py(crate::aurora_ui::tokens::SPACE_2)
             .gap(crate::aurora_ui::tokens::SPACE_2)
             .when(iconized_sidebar, |this| this.justify_center())
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
             .line_height(rems(1.0))
             .rounded(cx.theme().radius)
             .hover(|this| {
                 this.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
-            .child(crate::aurora_ui::components::icon_frame(account_head.size_full(), crate::aurora_ui::tokens::ICON_SIDEBAR, cx))
+            .child(crate::aurora_ui::components::icon_frame(account_head, crate::aurora_ui::tokens::ICON_SIDEBAR, cx))
             .when(!iconized_sidebar, |this| {
                 this.child(div().min_w_0().flex_1().truncate().child(account_name)).child(
                     div()
                         .flex_none()
                         .text_color(cx.theme().muted_foreground)
-                        .child(PandoraIcon::ChevronsUpDown),
+                        .child(if signed_in { PandoraIcon::ChevronsUpDown } else { PandoraIcon::ChevronRight }),
                 )
             })
             .on_click({
@@ -760,6 +754,10 @@ impl Render for LauncherUI {
 
         let settings_button = div()
             .id("settings-button")
+            .role(Role::Button)
+            .aria_label(t::settings::title())
+            .focusable()
+            .tab_stop(true)
             .flex()
             .flex_none()
             .items_center()
@@ -771,7 +769,7 @@ impl Render for LauncherUI {
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
             .child(footer_symbol("settings", cx))
-            .tooltip(move |window, cx| Tooltip::new(t::settings::title()).build(window, cx))
+            .when(iconized_sidebar, |button| button.tooltip(|window, cx| Tooltip::new(t::settings::title()).build(window, cx)))
             .on_click({
                 let data = self.data.clone();
                 move |_, window, cx| {
@@ -790,10 +788,8 @@ impl Render for LauncherUI {
                 this.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
-            .child(footer_symbol("feedback", cx))
-            .tooltip(move |window, cx| {
-                Tooltip::new(t::system::report_bug()).build(window, cx)
-            })
+            .child(div().text_color(cx.theme().muted_foreground).child(PandoraIcon::Bug))
+            .when(iconized_sidebar, |button| button.tooltip(|window, cx| Tooltip::new(t::system::report_bug()).build(window, cx)))
             .on_click({
                 let launcher_dir = self.data.launcher_dir.clone();
                 move |_, window, cx| {
@@ -864,19 +860,16 @@ impl Render for LauncherUI {
             .text_lg()
             .text_color(cx.theme().foreground)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(aurora_mark(cx))
+            .child(aurora_mark().size(crate::aurora_ui::tokens::ICON_SIDEBAR))
             .when(!iconized_sidebar, |this| this.child(t::common::app_name()));
         let footer_buttons = h_flex()
             .gap(crate::aurora_ui::tokens::SPACE_1)
             .when(iconized_sidebar, |this| this.flex_col())
-            .child(settings_button)
-            .child(bug_report_button)
             .when(!discord_invite.is_empty(), |this| this.child(discord_button));
-        // Settings and bug report sit beside the brand (outside its window-drag area), leaving the footer to the
-        // account; an iconized sidebar keeps them stacked in the footer.
+        // Compact sidebars keep the utility controls stacked above the account.
         let (header, footer) = if iconized_sidebar {
             let footer =
-                v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(account_button);
+                v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(settings_button).child(bug_report_button).child(account_button);
             (header.into_any_element(), footer)
         } else {
             let header = h_flex()
@@ -890,6 +883,22 @@ impl Render for LauncherUI {
                 .px(crate::aurora_ui::tokens::SPACE_3)
                 .pb(crate::aurora_ui::tokens::SPACE_3)
                 .gap(crate::aurora_ui::tokens::SPACE_2)
+                .child(crate::aurora_ui::components::groove())
+                .child(settings_button
+                    .w_full()
+                    .justify_start()
+                    .px(crate::aurora_ui::tokens::SPACE_2)
+                    .gap(crate::aurora_ui::tokens::SPACE_2)
+                    .text_sm()
+                    .child(t::settings::title()))
+                .child(bug_report_button
+                    .w_full()
+                    .justify_start()
+                    .px(crate::aurora_ui::tokens::SPACE_2)
+                    .gap(crate::aurora_ui::tokens::SPACE_2)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t::system::report_bug()))
                 .child(crate::aurora_ui::components::groove())
                 .child(account_button);
             (header, footer)
@@ -949,13 +958,11 @@ fn footer_symbol(symbol: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The white Aurora mark stands alone in both window headers.
-pub(crate) fn aurora_mark(_cx: &App) -> AnyElement {
-    gpui::img(ImageSource::Resource(Resource::Embedded("images/aurora-mark.png".into())))
-        .size(crate::aurora_ui::tokens::ICON_SIDEBAR)
-        .flex_none()
-        .object_fit(ObjectFit::Contain)
-        .into_any_element()
+pub(crate) const AURORA_MARK_PATH: &str = "images/aurora.svg";
+
+/// GPUI supersamples the vector mark and caches its mask at each display size.
+pub(crate) fn aurora_mark() -> gpui::Svg {
+    gpui::svg().path(AURORA_MARK_PATH).text_color(gpui::white()).flex_none()
 }
 
 /// An instance's icon (its own image or its fallback icon) at the requested size.

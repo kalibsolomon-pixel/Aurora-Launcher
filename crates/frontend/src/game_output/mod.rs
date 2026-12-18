@@ -1200,7 +1200,7 @@ impl GameOutputRoot {
 }
 
 impl Render for GameOutputRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let search = Input::new(&self.search_state).prefix(Icon::new(PandoraIcon::Search).small());
         let following_tail = self.scroll_handler.state.borrow().scrolling == GameOutputScrolling::Bottom;
 
@@ -1299,6 +1299,7 @@ impl Render for GameOutputRoot {
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
+                    .opacity(crate::aurora_ui::motion::reveal(&self.severity_filter, window, cx))
                     .child(GameOutputList {
                         interactivity: Interactivity::new(),
                         game_output: self.game_output.clone(),

@@ -186,7 +186,7 @@ impl InstanceQuickplaySubpage {
         )
     }
 
-    fn overview(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn overview(&self, window: &mut Window, opacity: f32, cx: &mut Context<Self>) -> AnyElement {
         let playtime = self.instance.read(cx).playtime;
         let showing_servers = self.showing_servers;
         let tabs = self.list_tabs(cx);
@@ -217,11 +217,11 @@ impl InstanceQuickplaySubpage {
                     .child(tabs)
                     .child(show_all),
             )
-            .child(quick_play::row_list(rows, showing_servers, cx));
+            .child(quick_play::row_list(rows, showing_servers, opacity, cx));
 
         v_flex()
             .size_full()
-            .child(quick_play::dashboard(&playtime, None, quick_play_card, cx))
+            .child(quick_play::dashboard(&playtime, None, quick_play_card, window, cx))
             .overflow_y_scrollbar()
             .into_any_element()
     }
@@ -243,7 +243,7 @@ impl InstanceQuickplaySubpage {
         let body = if count == Some(0) && filtered {
             self.no_matches(servers, query.is_empty(), cx).into_any_element()
         } else {
-            quick_play::row_list(rows, servers, cx)
+            quick_play::row_list(rows, servers, 1.0, cx)
         };
 
         let heading = if compact {
@@ -342,9 +342,11 @@ impl Render for InstanceQuickplaySubpage {
             }
         }
 
+        let opacity = crate::aurora_ui::motion::reveal(&self.showing_servers, window, cx);
         match self.layout {
-            QuickplayLayout::Overview => self.overview(cx),
+            QuickplayLayout::Overview => self.overview(window, opacity, cx),
             QuickplayLayout::Worlds => h_flex()
+                .opacity(opacity)
                 .size_full()
                 .items_stretch()
                 .gap(SPACE_3)

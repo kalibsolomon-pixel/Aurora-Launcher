@@ -5229,6 +5229,22 @@ en = "Show all"
 en = "All instances"
 [aurora.recent]
 en = "Recent"
+[aurora.instance_actions]
+en = "Instance actions"
+[aurora.selected_on_home]
+en = "Selected on Home"
+[aurora.browse_files]
+en = "Browse files"
+[aurora.view_details]
+en = "View details"
+[aurora.copy_color]
+en = "Copy color"
+[aurora.color_copied]
+en = "Color copied to clipboard."
+[aurora.accent_preview]
+en = "Accent preview"
+[aurora.back_to_launcher]
+en = "Back to launcher"
 [aurora.switch_instance]
 en = "Switch instance"
 [aurora.open_instance]
@@ -6001,7 +6017,7 @@ en = "Profiles from its app folder"
 [aurora.import_modpack]
 en = "Modpack file"
 [aurora.import_modpack_detail]
-en = "A Modrinth .mrpack becomes a new instance"
+en = "Create an instance from a .mrpack or .zip"
 [aurora.world_played]
 en = "Played ${when: &str}"
 [modrinth.filters.loader]

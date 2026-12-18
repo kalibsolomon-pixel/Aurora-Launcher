@@ -1,12 +1,12 @@
 //! Shared surfaces and controls for the split Aurora window.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rems,
+    AnimationExt, AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rems,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, hsla, prelude::FluentBuilder,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
-use super::{theme::accent_text, tokens::*};
+use super::{motion, theme::accent_text, tokens::*};
 
 pub fn link_color(cx: &App) -> Hsla {
     cx.theme().link
@@ -24,7 +24,7 @@ pub fn card(cx: &App) -> Div {
 }
 
 pub fn card_title(label: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_color(link_color(cx)).font_weight(FontWeight::SEMIBOLD).child(label.into())
+    div().text_lg().text_color(cx.theme().foreground).font_weight(FontWeight::SEMIBOLD).child(label.into())
 }
 
 pub fn well(cx: &App) -> Div {
@@ -76,7 +76,7 @@ pub fn chip(label: impl Into<SharedString>, accent: bool, cx: &App) -> AnyElemen
             .flex_none()
             .px(SPACE_2)
             .py(SPACE_HALF)
-            .text_xs()
+            .text_sm()
             .rounded(FIELD_RADIUS)
             .bg(color.opacity(0.18))
             .text_color(accent_text(color, cx.theme().secondary_hover.blend(color.opacity(0.18))))
@@ -84,11 +84,14 @@ pub fn chip(label: impl Into<SharedString>, accent: bool, cx: &App) -> AnyElemen
             .into_any_element()
     } else {
         well(cx)
+            .border_1()
+            .border_color(cx.theme().input)
+            .bg(cx.theme().secondary)
             .flex()
             .flex_none()
             .px(SPACE_2)
             .py(SPACE_HALF)
-            .text_xs()
+            .text_sm()
             .child(label)
             .into_any_element()
     }
@@ -118,10 +121,15 @@ pub fn selectable(selected: bool, cx: &App) -> Div {
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .when_else(
-            selected,
-            |row| {
-                row.bg(theme.primary.opacity(0.12)).border_color(ink.opacity(0.32)).text_color(ink).child(
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(CARD_RADIUS)
+                .bg(theme.primary.opacity(0.12))
+                .border_1()
+                .border_color(ink.opacity(0.32))
+                .child(
                     div()
                         .absolute()
                         .left(SPACE_HALF)
@@ -131,7 +139,11 @@ pub fn selectable(selected: bool, cx: &App) -> Div {
                         .rounded_full()
                         .bg(ink),
                 )
-            },
+                .with_spring("row-highlight", motion::highlight(selected), |face, amount| face.opacity(amount)),
+        )
+        .when_else(
+            selected,
+            |row| row.text_color(ink),
             |row| row.hover(move |style| style.bg(hover).text_color(text)),
         )
 }
@@ -146,7 +158,7 @@ pub enum ActionKind {
     Neutral,
 }
 
-/// Capsules distinguish actions from fields and navigation.
+/// Shared action face and interaction states for launcher controls.
 pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Rems, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let (face, text, hover, pressed) = match kind {
@@ -165,7 +177,7 @@ pub fn action_button(id: impl Into<ElementId>, kind: ActionKind, height: Rems, c
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded(FIELD_RADIUS)
         .bg(face)
         .when(kind == ActionKind::Neutral, |this| this.border_1().border_color(theme.input))
         .gap(SPACE_2)
@@ -196,9 +208,18 @@ pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: b
         .px(SPACE_3)
         .text_sm()
         .whitespace_nowrap()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .bg(theme.tab_bar.blend(theme.primary.opacity(0.24)))
+                .with_spring("tab-highlight", motion::highlight(selected), |face, amount| face.opacity(amount)),
+        )
         .when_else(
             selected,
-            |tab| tab.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::MEDIUM),
+            |tab| tab.text_color(theme.link).font_weight(FontWeight::MEDIUM),
             |tab| tab.text_color(theme.muted_foreground).hover(move |style| style.text_color(hover)),
         )
         .cursor_pointer()
@@ -208,6 +229,8 @@ pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: b
 /// Preserve the square pixel grid of pack and instance artwork.
 pub fn icon_frame(art: impl IntoElement, size: Rems, cx: &App) -> AnyElement {
     well(cx)
+        .border_1()
+        .border_color(cx.theme().border)
         .flex()
         .flex_none()
         .items_center()
@@ -248,8 +271,20 @@ pub fn page_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, select
                 .flex()
                 .items_center()
                 .h_full()
+                .relative()
                 .border_b(SELECTION_MARK)
-                .border_color(if selected { ink } else { gpui::transparent_black() })
-                .child(label.into()),
+                .border_color(gpui::transparent_black())
+                .child(label.into())
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(-SELECTION_MARK)
+                        .h(SELECTION_MARK)
+                        .bg(ink)
+                        .with_spring("tab-marker", motion::highlight(selected), |line, amount| {
+                            let inset = gpui::px(3.0 * (1.0 - amount));
+                            line.left(inset).right(inset).opacity(amount)
+                        }),
+                ),
         )
 }

@@ -46,7 +46,12 @@ available space above or below the field.
 Switches use one spring for thumb position, track and thumb colors. Dropdowns
 ease into place over 120 ms. Vertical wheel steps ease out over 125 ms and
 reverse immediately. Pixel gestures, fractional wheel input and scrollbar
-drags stay direct. Honor GPUI's reduced motion setting for all three effects.
+drags stay direct.
+
+Page and tab changes reveal the incoming content over 135 ms. Keep text and
+controls stationary. Selection highlights ease toward the latest choice without
+bouncing, and tab markers expand by just 3 px at each end. Data refreshes
+should never replay a transition. Honor GPUI's reduced motion setting throughout.
 
 ## Spacing tokens
 
@@ -102,6 +107,8 @@ behavior.
 ## Branding
 
 The white Aurora mark in `assets/images/aurora.svg` is shared with Aurora Client.
+Use the shared SVG element in the launcher so GPUI smooths the edges at each
+display scale. The sidebar, Settings, Home and Import all use this element.
 The launcher uses the same graphite app icon as Aurora Client.
 Run `python package/create_icons.py` with Pillow and resvg-py 0.5.0 to rebuild
 the embedded PNG, platform SVGs, Windows ICO, Linux PNGs and macOS ICNS.

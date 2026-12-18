@@ -183,10 +183,10 @@ impl Render for RotatingModel {
 
 impl Render for PlayerModelWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (yaw, pitch, animation) = {
-            let model_state = self.player_model_state.read(cx);
-            (model_state.yaw, model_state.pitch, model_state.animation)
-        };
+        let model = self.player_model_state.read(cx);
+        let (yaw, pitch, animation) = (model.yaw, model.pitch, model.animation);
+        let appearance = (model.skin.clone(), model.cape.clone(), model.variant);
+        let opacity = crate::aurora_ui::motion::reveal(&appearance, window, cx);
         let anim_pct = (animation * 100.0).round() as i32;
 
         self.update_animations(window, cx);
@@ -200,6 +200,7 @@ impl Render for PlayerModelWidget {
                 .min_h_0()
                 .items_center()
                 .id("player_model_widget")
+                .opacity(opacity)
                 .child(PlayerModel::new(&self.player_model_state))
                 .cursor_grab()
                 .on_mouse_up(MouseButton::Left, cx.listener(|widget, _: &MouseUpEvent, _, _| {

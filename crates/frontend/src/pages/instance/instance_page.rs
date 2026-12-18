@@ -299,7 +299,13 @@ impl Render for InstancePage {
             .gap(SPACE_3)
             .child(self.header(cx))
             .child(tab_strip)
-            .child(div().flex_1().min_h_0().child(self.subpage.clone().into_any_element()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .opacity(crate::aurora_ui::motion::reveal(&selected, window, cx))
+                    .child(self.subpage.clone().into_any_element()),
+            );
         v_flex().size_full().child(page).overflow_y_scrollbar()
     }
 }

@@ -46,6 +46,6 @@ impl RenderOnce for PagePath {
                 ]
             }))
             // The page's own name leads: larger and heavier than the path to it.
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(self.main_page.title(&self.data, cx)))
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(self.main_page.title(&self.data, cx)))
     }
 }

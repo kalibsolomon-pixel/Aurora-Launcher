@@ -136,6 +136,8 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
     theme.progress_bar = color;
     theme.slider_bar = ink;
     theme.slider_thumb = ink;
+    theme.switch = theme.secondary.blend(theme.foreground.opacity(0.42));
+    theme.switch_thumb = theme.foreground;
     theme.drag_border = color;
     theme.drop_target = color.opacity(0.12);
     theme.chart_2 = color;

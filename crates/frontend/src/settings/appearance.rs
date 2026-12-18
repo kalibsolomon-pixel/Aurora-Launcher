@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Sizable, ThemeRegistry,
+    ActiveTheme, ThemeRegistry,
     button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -158,8 +158,10 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
 
     let current = current_theme_color(cx);
     let selected_frame = cx.theme().foreground;
-    h_flex()
+    let swatches = h_flex()
+        .w(crate::aurora_ui::tokens::SLIDER_FIELD_WIDTH)
         .max_w_full()
+        .justify_between()
         .flex_wrap()
         .gap(SPACE_1)
         .children(THEME_COLOR_PRESETS.iter().map(|(name, hex)| {
@@ -176,16 +178,57 @@ fn theme_color_swatches(cx: &mut Context<SettingsRoot>) -> AnyElement {
                 .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(*name).build(window, cx))
                 .on_click(move |_, _, cx| set_theme_color(SharedString::new_static(hex), cx))
                 .child(div().size(CONTROL_SM).rounded_full().bg(color))
-        }))
-        .into_any_element()
+        }));
+    swatches.into_any_element()
+}
+
+pub(super) fn preset_name(cx: &App) -> &'static str {
+    let current = current_theme_color(cx);
+    crate::aurora_ui::theme::THEME_COLOR_PRESETS.iter()
+        .find(|(_, hex)| current.eq_ignore_ascii_case(hex))
+        .map(|(name, _)| *name)
+        .unwrap_or_else(|| t::aurora::custom_color())
+}
+
+/// Sample the chosen accent on the same image used by the Home banner.
+pub(super) fn accent_preview(cx: &App) -> Div {
+    use crate::aurora_ui::{tokens::{CARD_RADIUS, ICON_LIST, SPACE_2, SPACE_3}};
+
+    let theme = cx.theme();
+    let shade = theme.background.opacity(0.56);
+    v_flex()
+        .relative()
+        .w_full()
+        .min_h(rems(10.0))
+        .self_stretch()
+        .rounded(CARD_RADIUS)
+        .border_1()
+        .border_color(theme.border)
+        .items_center()
+        .justify_center()
+        .gap(SPACE_2)
+        .child(crate::pages::home::panorama())
+        .child(div().absolute().inset_0().rounded(CARD_RADIUS).bg(shade))
+        .child(crate::ui::aurora_mark().size(ICON_LIST))
+        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::aurora::accent_preview()))
+        .child(
+            h_flex()
+                .gap(SPACE_2)
+                .child(div().size(SPACE_3).rounded_full().bg(theme.primary).border_1().border_color(theme.foreground))
+                .text_color(theme.foreground)
+                .font_weight(FontWeight::MEDIUM)
+                .child(current_theme_color(cx)),
+        )
 }
 
 /// Full HSV accent picker paired with a `#RRGGBB` input field and live color preview swatch.
 fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
     use crate::aurora_ui::{
         theme::parse_theme_color,
-        tokens::{FIELD_SM, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
+        components,
+        tokens::{CONTROL_MD, SLIDER_FIELD_WIDTH, SPACE_1, SPACE_2},
     };
+    use gpui_component::{WindowExt, notification::{Notification, NotificationType}};
 
     let current = current_theme_color(cx);
     let (cur_h, cur_s, cur_v) = hex_to_hsv(&current)
@@ -262,7 +305,7 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let v_val = v_slider.read(cx).value().start().round() as i32;
     // Each track shows the colors it picks between, so the sliders read as a color picker.
     let (hf, sf, vf) = (h_val as f32, s_val as f32, v_val as f32);
-    let (spectrum_s, spectrum_v) = (sf.max(50.0), vf.max(50.0));
+    let (spectrum_s, spectrum_v) = (100.0, vf.max(50.0));
     let hue_track: Vec<(Hsla, Hsla)> = (0..6)
         .map(|k| {
             let from = k as f32 * 60.0;
@@ -275,17 +318,16 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
     let sliders = v_flex()
         .w_full()
         .min_w_0()
-        .gap(SPACE_2)
+        .gap(crate::aurora_ui::tokens::SPACE_3)
         .child(
             v_flex()
                 .gap(SPACE_1)
                 .child(
                     h_flex()
                         .justify_between()
-                        .text_xs()
-                        .text_color(muted)
+                        .text_sm()
                         .child(t::aurora::hsv_hue())
-                        .child(format!("{h_val}°")),
+                        .child(div().text_sm().text_color(muted).child(format!("{h_val}°"))),
                 )
                 .child(Slider::new(&h_slider).track_gradient(hue_track).text_color(gpui::white())),
         )
@@ -295,10 +337,9 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                 .child(
                     h_flex()
                         .justify_between()
-                        .text_xs()
-                        .text_color(muted)
+                        .text_sm()
                         .child(t::aurora::hsv_saturation())
-                        .child(format!("{s_val}%")),
+                        .child(div().text_sm().text_color(muted).child(format!("{s_val}%"))),
                 )
                 .child(Slider::new(&s_slider).track_gradient(saturation_track).text_color(gpui::white())),
         )
@@ -308,10 +349,9 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
                 .child(
                     h_flex()
                         .justify_between()
-                        .text_xs()
-                        .text_color(muted)
+                        .text_sm()
                         .child(t::aurora::hsv_brightness())
-                        .child(format!("{v_val}%")),
+                        .child(div().text_sm().text_color(muted).child(format!("{v_val}%"))),
                 )
                 .child(Slider::new(&v_slider).track_gradient(brightness_track).text_color(gpui::white())),
         );
@@ -321,7 +361,23 @@ fn custom_color_input(window: &mut Window, cx: &mut Context<SettingsRoot>) -> An
         .w(SLIDER_FIELD_WIDTH)
         .max_w_full()
         .gap(SPACE_2)
-        .child(h_flex().justify_end().child(Input::new(&hex_state).small().w(FIELD_SM).suffix(swatch)))
+        .child(
+            h_flex()
+                .gap(SPACE_2)
+                .child(div().flex_1().min_w_0().child(Input::new(&hex_state).w_full().suffix(swatch)))
+                .child(
+                    components::action_button("copy-accent", components::ActionKind::Neutral, CONTROL_MD, cx)
+                        .text_sm()
+                        .child(PandoraIcon::Copy)
+                        .child(t::aurora::copy_color())
+                        .on_click(|_, window, cx| {
+                            let hex = current_theme_color(cx).to_string();
+                            cx.write_to_clipboard(ClipboardItem::new_string(hex));
+                            let note: Notification = (NotificationType::Success, SharedString::from(t::aurora::color_copied())).into();
+                            window.push_notification(note.autohide(true), cx);
+                        }),
+                ),
+        )
         .child(sliders)
         .into_any_element()
 }

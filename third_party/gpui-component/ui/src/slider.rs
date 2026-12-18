@@ -222,10 +222,8 @@ impl RenderOnce for Slider {
                     this.absolute()
                         .when(axis.is_horizontal(), |this| {
                             if is_gradient {
-                                // Gradient tracks are borderless 12px containers (border lives on the inner fill),
-                                // so a 20px vertical rectangle at top(-4px) extends 4px equally past top and bottom
-                                // (5px/5px at 125%, 6px/6px at 150%, 8px/8px at 200%).
-                                this.top(px(-4.)).left(position).ml(-px(4.)).w(px(8.)).h(px(20.))
+                                // Center the circular handle on the 12 px track.
+                                this.top(px(-3.)).left(position).ml(-px(9.)).size(px(18.))
                             } else {
                                 // Keep a wide hit target around the narrow marker.
                                 this.top(px(-7.)).left(position).ml(-px(8.)).w(px(16.)).h(px(20.))
@@ -239,7 +237,7 @@ impl RenderOnce for Slider {
                         .justify_center()
                         .flex_shrink_0()
                         .when(is_gradient, |this| {
-                            this.rounded(px(2.)).bg(gpui::hsla(0., 0., 0., 0.55)).p(px(1.))
+                            this.rounded_full().bg(gpui::hsla(0., 0., 0., 0.55)).p(px(1.))
                         })
                         .on_hover({
                             let interaction = ring.interaction.clone();
@@ -284,6 +282,9 @@ impl RenderOnce for Slider {
                                     }
                                 })
                                 .rounded(px(2.))
+                                .when(is_gradient, |thumb| {
+                                    thumb.rounded_full().border_1().border_color(gpui::hsla(0., 0., 0., 0.72))
+                                })
                                 .bg(thumb_bg),
                         )
                 })
@@ -325,14 +326,19 @@ impl RenderOnce for Slider {
                             })
                             .corner_radii(radius)
                             .when_some(self.track.clone(), |this, segments| {
+                                let count = segments.len();
                                 this.child(
                                     h_flex()
+                                        .rounded_full()
                                         .absolute()
                                         .size_full()
                                         .border_1()
                                         .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.16))
-                                        .children(segments.into_iter().map(|(from, to)| {
-                                            div().flex_1().h_full().bg(linear_gradient(
+                                        .children(segments.into_iter().enumerate().map(|(index, (from, to))| {
+                                            div().flex_1().h_full()
+                                                .when(index == 0, |segment| segment.rounded_l_full())
+                                                .when(index + 1 == count, |segment| segment.rounded_r_full())
+                                                .bg(linear_gradient(
                                                 90.,
                                                 linear_color_stop(from, 0.),
                                                 linear_color_stop(to, 1.),

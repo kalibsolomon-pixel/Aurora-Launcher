@@ -15,7 +15,7 @@ use gpui_component::{
 use indexmap::IndexMap;
 
 use crate::{
-    aurora_ui::{components, tokens::{CONTROL_SM, ICON_HERO, SPACE_1, SPACE_2, SPACE_3}},
+    aurora_ui::{components, tokens::{CONTROL_LG, FIELD_RADIUS, ICON_HERO, SPACE_1, SPACE_2, SPACE_3}},
     component::{clipped_element::AnimatedClippedElement, reorderable::{Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview}, responsive_grid::ResponsiveGrid}, entity::{
         DataEntities, instance::{InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceRemovedEvent}
     }, icon::PandoraIcon, interface_config::InterfaceConfig, root, ui
@@ -202,11 +202,12 @@ impl InstanceList {
     }
 
     pub fn render_cards(&self, cx: &mut Context<TableState<Self>>) -> AnyElement {
+        let featured = crate::pages::home::home_instance(&self.data, cx);
         let mut pinned = Vec::new();
         let mut by_group = IndexMap::<Option<Arc<str>>, Vec<Div>>::default();
         for &idx in &self.filtered_indices {
             let item = &self.items[idx];
-            let rendered = self.render_card(item, cx);
+            let rendered = self.render_card(item, featured == Some(item.id), cx);
             if InterfaceConfig::get(cx).is_instance_pinned(&item.name) {
                 pinned.push(rendered);
             } else {
@@ -357,7 +358,7 @@ impl InstanceList {
             .into_any_element()
     }
 
-    fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>) -> Div {
+    fn render_card(&self, item: &InstanceEntry, featured: bool, cx: &mut Context<TableState<Self>>) -> Div {
         let index = item.id.index;
         // Version first, as in the sidebar and on Home.
         let loader_and_version = format!(
@@ -374,10 +375,15 @@ impl InstanceList {
                 t::aurora::instance_played(&crate::component::quick_play::format_hours_minutes(item.playtime.total_secs)),
             )
             .into(),
-            _ => t::aurora::not_played_yet().into(),
+            _ => SharedString::default(),
         };
 
-        let play_button = render_play_button(item, index, self.data.clone());
+        let play_button = render_play_button(item, index, self.data.clone())
+            .when(matches!(item.status, InstanceStatus::NotRunning), |button| {
+                button
+                    .when(!featured, |button| button.outline())
+                    .accessibility_label(format!("{}: {}", t::aurora::play(), item.name))
+            });
 
         let is_pinned = InterfaceConfig::get(cx).is_instance_pinned(&item.name);
         let tags: Vec<String> = InterfaceConfig::get(cx).tags_for_instance(&item.name).to_vec();
@@ -385,56 +391,86 @@ impl InstanceList {
         let name = item.name.clone();
         let pin_button = Button::new(("pin-instance", index))
             .ghost()
-            .small()
+            .compact()
             .selected(is_pinned)
             .icon(PandoraIcon::favourite(is_pinned, cx))
+            .accessibility_label(format!("{}: {}", pin_label(is_pinned), name))
             .tooltip(pin_label(is_pinned))
             .on_click(cx.listener(move |table, _, _, cx| toggle_pin(table, &name, cx)));
         let menu = self.instance_menu(item, cx);
 
-        // An Aurora card: the menu sits on the card's padding edge, and every gap comes from the tokens.
+        let name = item.name.clone();
+        let ink = cx.theme().link;
+        let details = v_flex()
+            .id(("view", index))
+            .role(Role::Button)
+            .aria_label(format!("{}: {}", t::aurora::view_details(), name))
+            .focusable()
+            .tab_stop(true)
+            .rounded(FIELD_RADIUS)
+            .focus_visible(move |style| style.bg(ink.opacity(0.14)))
+            .flex_1()
+            .min_w_0()
+            .gap(SPACE_3)
+            .cursor_pointer()
+            .hover(move |row| row.text_color(ink))
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap(SPACE_3)
+                    .child(icon)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(SPACE_1)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(item.name.clone()))
+                            .child(div().text_sm().text_color(muted).truncate().child(loader_and_version))
+                            .when(!played_line.is_empty(), |details| {
+                                details.child(div().text_sm().text_color(muted).truncate().child(played_line))
+                            })
+                            .when(!tags.is_empty(), |details| {
+                                details.child(
+                                    h_flex().flex_wrap().gap(SPACE_1)
+                                        .children(tags.iter().map(|tag| components::chip(tag.clone(), false, cx))),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(SPACE_1)
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap(SPACE_1)
+                            .text_sm()
+                            .text_color(ink)
+                            .child(t::aurora::view_details())
+                            .child(PandoraIcon::ChevronRight),
+                    )
+                    .when(featured, |row| row.child(components::chip(t::aurora::selected_on_home(), true, cx))),
+            )
+            .on_click(move |_, window, cx| {
+                root::switch_page(ui::PageType::InstancePage { name: name.clone() }, &[ui::PageType::Instances], window, cx);
+            });
+
         components::card(cx)
             .flex()
             .flex_col()
-            .flex_1()
             .gap(SPACE_3)
-            .w_full()
-            .min_w_64()
-            .child(h_flex().absolute().right(SPACE_3).top(SPACE_3).gap(SPACE_1).child(pin_button).child(menu))
-            .child(h_flex()
-                .w_full()
-                .items_start()
-                .gap(SPACE_3)
-                .child(icon)
-                .child(v_flex()
-                    .truncate()
-                    .w_full()
-                    .gap(SPACE_1)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(item.name.clone()))
-                    .child(div().text_sm().text_color(muted).child(loader_and_version))
-                    .child(div().text_sm().text_color(muted).truncate().child(played_line))
-                    .when(!tags.is_empty(), |this| {
-                        this.child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap(SPACE_1)
-                                .children(tags.iter().map(|tag| components::chip(tag.clone(), false, cx))),
-                        )
-                    })
-                    .pr(CONTROL_SM * 2.0 + SPACE_2)
-                )
-            ).child(h_flex()
-                .pl(ICON_HERO + SPACE_3)
-                .gap(SPACE_2)
-                .child(play_button)
-                .child(Button::new(("view", index)).label(t::instance::view()).on_click({
-                    let name = item.name.clone();
-                    move |_, window, cx| {
-                        root::switch_page(ui::PageType::InstancePage { name: name.clone() },
-                            &[ui::PageType::Instances], window, cx);
-                    }
-                })))
-
+            .size_full()
+            .min_w(rems(17.0))
+            .when(featured, |card| card.border_color(ink.opacity(0.65)).bg(cx.theme().secondary.blend(ink.opacity(0.05))))
+            .child(details)
+            .child(
+                h_flex()
+                    .gap(SPACE_2)
+                    .child(play_button.h(CONTROL_LG).rounded(FIELD_RADIUS).px(SPACE_3).flex_1())
+                    .child(pin_button)
+                    .child(menu),
+            )
     }
 
     fn instance_menu(&self, item: &InstanceEntry, cx: &Context<TableState<Self>>) -> impl IntoElement {
@@ -443,8 +479,9 @@ impl InstanceList {
         let data = self.data.clone();
         Button::new(("instance-menu", item.id.index))
             .ghost()
-            .small()
             .compact()
+            .accessibility_label(format!("{}: {}", t::aurora::instance_actions(), item.name))
+            .tooltip(t::aurora::instance_actions())
             .icon(PandoraIcon::EllipsisVertical)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let pinned = InterfaceConfig::get(cx).is_instance_pinned(&instance.name);

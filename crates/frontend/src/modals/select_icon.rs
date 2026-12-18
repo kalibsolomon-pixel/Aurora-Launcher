@@ -98,7 +98,7 @@ impl IconPicker {
 }
 
 impl Render for IconPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, foreground, hover) = (theme.muted_foreground, theme.foreground, theme.secondary_hover);
         let query = self.search.read(cx).value().to_string();
@@ -159,6 +159,7 @@ impl Render for IconPicker {
                 div()
                     .id("symbol-grid")
                     .h(rems(22.0))
+                    .opacity(crate::aurora_ui::motion::reveal(&self.category, window, cx))
                     .child(div().grid().grid_cols(GRID_COLUMNS).gap(SPACE_1).children(cells))
                     .overflow_y_scrollbar(),
             )
