@@ -99,10 +99,17 @@ and sliders for hue, saturation and brightness. The controls can wrap below
 their labels. Advanced options include dark base themes, fonts and window
 behavior.
 
+## Branding
+
+The white Aurora mark in `assets/images/aurora.svg` is shared with Aurora Client.
+The launcher uses the same graphite app icon as Aurora Client.
+Run `python package/create_icons.py` with Pillow and resvg-py 0.5.0 to rebuild
+the embedded PNG, platform SVGs, Windows ICO, Linux PNGs and macOS ICNS.
+
 ## Screens
 
 - **Shell** — Center the content in a column up to 84 rem wide.
-- **Sidebar** — Keep the ribbon and utility buttons above navigation and
+- **Sidebar** — Keep the white Aurora mark and utility buttons above navigation and
   the account at the bottom. Pages use unframed Material Symbols. Instances
   show their own artwork. Opening an instance also selects it for Home.
 - **Sidebar labels:** the Modrinth browser is **Discover** while it is the only

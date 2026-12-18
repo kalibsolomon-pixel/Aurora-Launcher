@@ -1,13 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512" role="img" aria-label="Aurora continuous teal and violet ribbon logo">
-<defs>
-<linearGradient id="upper" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#138aab"/><stop offset=".32" stop-color="#27e3d2"/><stop offset=".65" stop-color="#65dce8"/><stop offset="1" stop-color="#a3c1ff"/></linearGradient>
-<linearGradient id="lower" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#2d4ed1"/><stop offset=".48" stop-color="#5d5ce8"/><stop offset="1" stop-color="#b17bfa"/></linearGradient>
-<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#d8ffff" stop-opacity=".8"/><stop offset="1" stop-color="#a1d9ff" stop-opacity="0"/></linearGradient>
-<mask id="silhouette" maskUnits="userSpaceOnUse" x="0" y="0" width="640" height="512"><path d="M32 452 C132 235 216 123 311 115 C406 109 452 226 497 231 C539 236 573 167 604 72 C582 288 516 438 420 399 C358 374 330 303 269 302 C198 300 127 377 32 452Z" fill="#fff"/><path d="M1.76 378.17 L110.92 463.68 L-135.73 778.58 L-244.89 693.07Z" fill="#000"/><circle cx="56.34" cy="420.92" r="9.00" fill="#fff"/><path d="M517.54 133.04 L651.61 166.63 L748.46 -221.47 L614.39 -255.06Z" fill="#000"/><circle cx="584.58" cy="149.84" r="9.00" fill="#fff"/></mask></defs>
-<g mask="url(#silhouette)">
-<path d="M32 452 C132 235 216 123 311 115 C406 109 452 226 497 231 C539 236 573 167 604 72 C582 288 516 438 420 399 C358 374 330 303 269 302 C198 300 127 377 32 452Z" fill="url(#lower)"/>
-<path d="M32 452 C136 349 211 286 269 302 C330 303 358 374 420 399 C516 438 582 288 604 72 C560 334 508 397 442 364 C380 332 355 262 291 255 C214 247 137 345 32 452Z" fill="#172c8e" opacity=".18"/>
-<path d="M32 452 C132 235 216 123 311 115 C406 109 452 226 497 231 C539 236 573 167 604 72 C574 266 524 342 449 311 C383 283 361 199 294 200 C207 202 125 326 32 452Z" fill="url(#upper)"/>
-<path d="M32 452 C132 235 216 123 311 115 C406 109 452 226 497 231 C539 236 573 167 604 72 C553 211 517 269 475 262 C417 251 384 165 311 157 C214 145 129 303 32 452Z" fill="url(#edge)" opacity=".28"/>
-</g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="1024" height="1024">
+  <title>Aurora Launcher</title>
+  <linearGradient id="tile" x2="0" y2="1">
+    <stop stop-color="#272b38"/>
+    <stop offset="1" stop-color="#080910"/>
+  </linearGradient>
+  <rect x="4" y="4" width="92" height="92" rx="22" fill="url(#tile)"/>
+  <path transform="translate(12.38 13.66) scale(.76)" fill="#fff" d="M7 85Q4 85 5.43 82.33L41 16Q50 0 59 16L89 67C83.056476 68.041892 77.229075 67.179547 69.988579 62.38928C63.572082 58.144165 61.81585 54.631699 56 43Q50 31 44 43L32.5 66C46 57 54 60 65 69C77 79 85 79 94.29 76Q86 85 74 85C57 85 51 66 25 85Z"/>
 </svg>
