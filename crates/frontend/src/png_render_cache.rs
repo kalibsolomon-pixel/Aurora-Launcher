@@ -196,7 +196,7 @@ pub struct BoundedImageCache {
 
 impl BoundedImageCache {
     pub fn new(max_entries: usize, cx: &mut App) -> Entity<Self> {
-        let max_entries = max_entries.max(16);
+        let max_entries = max_entries.max(1);
         let entity = cx.new(|_cx| Self {
             entries: FxHashMap::default(),
             max_entries,
