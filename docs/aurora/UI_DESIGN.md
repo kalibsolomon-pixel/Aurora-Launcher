@@ -122,8 +122,10 @@ the embedded PNG, platform SVGs, Windows ICO, Linux PNGs and macOS ICNS.
 - **Sidebar labels:** the Modrinth browser is **Discover** while it is the only
   content source (CurseForge stays hidden until Aurora has its own key).
 - **Home** replaces Pandora's Quickplay page and is the first sidebar entry. It
-  uses the Client's Frozen Inlet panorama (face 2) on the welcome screen
-  and behind the launch controls. The banner shows the Home instance's art (`ICON_FEATURE`), name and chips, its
+  cycles through eight Aurora Client panoramas on the welcome screen and behind
+  the launch controls. Start at a random scene and advance on each visit or
+  every 30 seconds while active. With reduced motion, change only on visits.
+  The banner shows the Home instance's art (`ICON_FEATURE`), name and chips, its
   Play button and a switcher beside it; below, a Playtime card for all
   instances and a Quick play card of recent worlds (by last played) or servers
   (each address once) from every instance, each row naming and launching its

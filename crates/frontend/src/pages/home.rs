@@ -1,6 +1,8 @@
-//! Home: the launcher's dashboard, with the Client's Frozen Inlet panorama. A hero card plays the Home instance and
+//! Home: the launcher's dashboard, with the Client's panoramas. A hero card plays the Home instance and
 //! switches it; below, playtime across every instance and Quick play for recent worlds and servers from all of
 //! them. It replaces Pandora's Quickplay page; an instance's own page keeps its tabs.
+
+mod backdrop;
 
 use std::sync::Arc;
 
@@ -158,10 +160,10 @@ impl Render for HomePage {
         let instances = instances.clone();
         let playtime = *playtime;
         let Some(home_id) = home_instance(&self.data, cx) else {
-            return self.welcome(cx).into_any_element();
+            return self.welcome(window, cx).into_any_element();
         };
         let Some(home) = instances.iter().find(|entry| entry.id == home_id) else {
-            return self.welcome(cx).into_any_element();
+            return self.welcome(window, cx).into_any_element();
         };
 
         v_flex()
@@ -182,8 +184,7 @@ impl Render for HomePage {
     }
 }
 
-/// One static face from the Client's Frozen Inlet panorama. The image owns its
-/// corner mask because a GPUI parent only clips children to a rectangle.
+/// Keep the accent preview still while the user compares colors.
 pub(crate) fn panorama() -> impl IntoElement {
     img(ImageSource::Resource(Resource::Embedded("images/frozen-inlet.jpg".into())))
         .absolute()
@@ -287,10 +288,10 @@ impl HomePage {
             .min_h(rems(17.0))
             .border_1()
             .border_color(cx.theme().border)
-            .child(panorama())
+            .child(backdrop::background(window, cx))
             .child(div().absolute().inset_0().rounded(CARD_RADIUS).bg(linear_gradient(
                 90.0,
-                linear_color_stop(canvas.opacity(0.66), 0.18),
+                linear_color_stop(canvas.opacity(0.78), 0.22),
                 linear_color_stop(canvas.opacity(0.0), 0.62),
             )))
             .flex()
@@ -577,7 +578,7 @@ impl HomePage {
     }
 
     /// Shown before the first instance exists: create one with Aurora Client, or import.
-    fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn welcome(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = self.data.clone();
         let create = action_button("home-create", ActionKind::Primary, CONTROL_LG, cx)
             .child(PandoraIcon::Plus)
@@ -616,7 +617,7 @@ impl HomePage {
             v_flex()
                 .relative()
                 .size_full()
-                .child(panorama())
+                .child(backdrop::background(window, cx))
                 .child(v_flex().size_full().p(SPACE_4).items_center().child(welcome).overflow_y_scrollbar()),
         )
     }
