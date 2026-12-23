@@ -4,8 +4,8 @@ name: Discord update notes
 # in plain language. The `What's new` section of release notes, PR descriptions and commit messages
 # (see AGENTS.md) is posted as written. When it is missing and the optional ANTHROPIC_API_KEY secret
 # is set, Claude summarizes the notes, PRs and commits instead.
-# Releases published by workflows using GITHUB_TOKEN do not raise `release` events, so the
-# workflows that publish releases are also watched through `workflow_run`.
+# CD publishes with GITHUB_TOKEN, which does not raise a `release` event. Check the pushed
+# tag when CD finishes, since a published draft retains its original author.
 on:
   release:
     types: [published]
@@ -53,7 +53,7 @@ jobs:
           fi
           "$py" - <<'PY'
           import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
-          from datetime import datetime, timedelta
+          from datetime import datetime
 
           repo = os.environ["GITHUB_REPOSITORY"]
           event_name = os.environ["GITHUB_EVENT_NAME"]
@@ -269,6 +269,27 @@ jobs:
                       break
               return sorted(prs, key=lambda p: p["merged_at"])
 
+          def release_for_tag(tag):
+              return github(f"/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}")
+
+          def announce_cd_release(run):
+              if run["conclusion"] != "success" or run["event"] != "push":
+                  print("Skipping CD run without a successful tag push.")
+                  return
+              # CD runs only on v* tags. Never infer the release from its author or other recent releases.
+              tag = run.get("head_branch")
+              if not tag or not tag.startswith("v"):
+                  sys.exit("Successful CD run did not identify a release tag.")
+              release = release_for_tag(tag)
+              if release["tag_name"] != tag or release["draft"] or not release["published_at"]:
+                  sys.exit(f"CD finished but {tag} is not published.")
+              # Rebuilding a previously published tag must not send another announcement.
+              published = parse_time(release["published_at"])
+              if not parse_time(run["run_started_at"]) <= published <= parse_time(run["updated_at"]):
+                  print(f"Release {tag} was published outside this CD run; skipped.")
+                  return
+              announce_release(release)
+
           def announce_release(release):
               tag = release["tag_name"]
               name = (release.get("name") or "").strip() or tag
@@ -354,24 +375,11 @@ jobs:
               if not tag and not number:
                   sys.exit("Give a release tag or a pull request number.")
               if tag:
-                  announce_release(github(f"/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"))
+                  announce_release(release_for_tag(tag))
               if number:
                   announce_pr(github(f"/repos/{repo}/pulls/{int(number)}"))
           elif event_name == "workflow_run":
-              # Releases a publishing workflow made with GITHUB_TOKEN are authored by github-actions[bot];
-              # releases published by people already arrive through the `release` event above.
-              run = event["workflow_run"]
-              start = parse_time(run["run_started_at"]) - timedelta(minutes=1)
-              end = parse_time(run["updated_at"]) + timedelta(minutes=2)
-              releases = sorted((r for r in github(f"/repos/{repo}/releases?per_page=30")
-                                 if not r["draft"] and r["published_at"]
-                                 and r["author"]["login"] == "github-actions[bot]"
-                                 and start <= parse_time(r["published_at"]) <= end),
-                                key=lambda r: r["published_at"])
-              if not releases:
-                  print("No newly published releases to announce.")
-              for release in releases:
-                  announce_release(release)
+              announce_cd_release(event["workflow_run"])
           else:
               sys.exit(f"Unsupported event {event_name}")
           PY
