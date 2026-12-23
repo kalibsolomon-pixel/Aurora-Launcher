@@ -1171,10 +1171,19 @@ impl InstanceSettingsSubpage {
             );
         }
         let defaults = cx.global::<crate::entity::JavaLaunchDefaults>();
+        let manual_gc = defaults.manual_gc || (self.jvm_flags_enabled && self.custom_gc_options);
+        let has_ephemera = self
+            .aurora_status
+            .as_ref()
+            .and_then(|status| status.ephemera_installed.as_ref())
+            .is_some_and(|ephemera| ephemera.enabled);
         let help = match self.performance_mode {
             PerformanceMode::Efficient => t::aurora::performance_efficient_help(),
+            PerformanceMode::Balanced if has_ephemera && !manual_gc && !self.jvm_binary_enabled => {
+                t::aurora::performance_balanced_ephemera_help()
+            },
             PerformanceMode::Balanced => t::aurora::performance_balanced_help(),
-            PerformanceMode::Performance if defaults.manual_gc || (self.jvm_flags_enabled && self.custom_gc_options) => {
+            PerformanceMode::Performance if manual_gc => {
                 t::aurora::performance_manual_gc()
             }
             PerformanceMode::Performance => t::aurora::performance_performance_help(),

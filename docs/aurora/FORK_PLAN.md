@@ -197,8 +197,10 @@ Done so far:
   flags already specify an initial or minimum heap size. An explicit
   collector takes precedence. On Windows the launcher also opts the game
   out of power throttling. The Java version is asked of the
-  binary actually launched, so custom Java is covered. Efficient and Balanced
-  change nothing at launch; every mode sets what the memory suggestion aims
+  binary actually launched, so custom Java is covered. Balanced picks the same
+  collector, without pinning the heap, when Ephemera is enabled and Aurora
+  supplies Java. Ephemera on/off comparisons use it on both sides. Otherwise
+  Efficient and Balanced change nothing at launch; every mode sets what the memory suggestion aims
   for (1.5, 2 and 4 GiB), applied only with "Use suggestion". 2.x's Custom
   mode becomes Balanced on import, its JVM arguments carried as flags.
 - Game window: width and height (100 to 7680, both needed) feed Mojang's

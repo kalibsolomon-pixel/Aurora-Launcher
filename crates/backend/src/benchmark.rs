@@ -69,6 +69,8 @@ pub(crate) fn to_config(variant: BenchmarkVariant) -> BenchmarkConfig {
 pub(crate) struct BenchmarkLaunch {
     pub config: BenchmarkConfig,
     pub require_worker_support: bool,
+    /// Ephemera on against off. Both runs then get the same Java settings, so the result shows only the mod.
+    pub compares_ephemera: bool,
 }
 
 fn check_worker_request(
@@ -351,6 +353,7 @@ impl BenchmarkTarget for InstanceBenchmark {
                 let settings = BenchmarkLaunch {
                     config: *config,
                     require_worker_support: self.require_worker_support,
+                    compares_ephemera: self.compare_ephemera,
                 };
                 self.backend
                     .start_instance(self.id, self.quick_play.clone(), false, None, launch.clone(), Some(settings))

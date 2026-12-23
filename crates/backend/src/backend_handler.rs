@@ -2708,7 +2708,8 @@ impl BackendState {
                 configuration.reduce_java_workers = reduced;
             }
         }
-        let require_worker_support = benchmark.is_some_and(|run| run.require_worker_support);
+        let require_worker_support = benchmark.as_ref().is_some_and(|run| run.require_worker_support);
+        let compares_ephemera = benchmark.is_some_and(|run| run.compares_ephemera);
         #[cfg(windows)]
         let direct_launch = !configuration.wrapper_command.as_ref().is_some_and(|wrapper| wrapper.enabled);
 
@@ -2772,6 +2773,7 @@ impl BackendState {
                         &launch_tracker,
                         &modal_action,
                         require_worker_support,
+                        compares_ephemera,
                     )
                     .await
             };

@@ -2,6 +2,7 @@ use std::{
     borrow::Cow, cmp::Ordering, collections::{BTreeSet, HashMap, HashSet}, ffi::{OsStr, OsString}, fs::File, io::Write, path::{Path, PathBuf}, process::Stdio, sync::{Arc, OnceLock}
 };
 
+use aurora::performance::GcTuning;
 use bridge::{
     message::QuickPlayLaunch,
     modal_action::{ModalAction, ProgressTracker, ProgressTrackerFinishType},
@@ -101,6 +102,7 @@ pub struct PreparedLaunch {
     classpath: Vec<PathBuf>,
     log_configuration: Option<OsString>,
     performance_java_major: Option<u32>,
+    gc_tuning: Option<GcTuning>,
     rule_context: LaunchRuleContext,
 }
 
@@ -131,6 +133,7 @@ impl Launcher {
         launch_tracker: &ProgressTracker,
         modal_action: &ModalAction,
         require_worker_support: bool,
+        compares_ephemera: bool,
     ) -> Result<PreparedLaunch, LaunchError> {
         log::info!("Preparing launch for {:?}", dot_minecraft_path);
 
@@ -177,6 +180,20 @@ impl Launcher {
             });
         }
 
+        let tuned_configuration = instance_info.clone();
+        let mods_dir = dot_minecraft_path.join("mods");
+        let gc_tuning = tokio::task::spawn_blocking(move || {
+            gc_tuning(&tuned_configuration, || {
+                compares_ephemera
+                    || aurora::conflicts::is_product_active(
+                        &aurora::conflicts::scan_mods_dir(&mods_dir),
+                        aurora::Product::Ephemera,
+                    )
+            })
+        })
+        .await
+        .unwrap_or_default();
+
         let mojang_java_binary_future = async {
             let java_path = if let Some(java_path) = preloaded_java_path {
                 launch_tracker.add_count(1);
@@ -194,7 +211,7 @@ impl Launcher {
             };
             // Probe as soon as Java is ready, while assets and libraries are still loading.
             let check_workers = instance_info.reduce_java_workers || require_worker_support;
-            let major = if instance_info.performance_mode == PerformanceMode::Performance || check_workers {
+            let major = if gc_tuning.is_some() || check_workers {
                 let launch_wrapper = self.launch_wrapper.clone();
                 let binary = java_path.clone();
                 tokio::task::spawn_blocking(move || java_major_version(&launch_wrapper, &binary))
@@ -324,6 +341,7 @@ impl Launcher {
             classpath,
             log_configuration,
             performance_java_major,
+            gc_tuning,
             rule_context: launch_rule_context,
         })
     }
@@ -351,6 +369,7 @@ impl Launcher {
             classpath: prepared.classpath,
             log_configuration: prepared.log_configuration,
             performance_java_major: prepared.performance_java_major,
+            gc_tuning: prepared.gc_tuning,
             rule_context: prepared.rule_context,
             login_info,
         };
@@ -386,6 +405,7 @@ impl Launcher {
                 quick_play,
                 launch_tracker,
                 modal_action,
+                false,
                 false,
             )
             .await?;
@@ -2528,21 +2548,36 @@ fn worker_policy(
     Ok(supported && launch.reduce_java_workers)
 }
 
+/// Performance mode always tunes the collector. Balanced does so for Ephemera, whose players notice Java's default
+/// pauses, but only on the Java that Aurora supplies: a custom one may not include the collector and would not start.
+fn gc_tuning(configuration: &InstanceConfiguration, has_ephemera: impl FnOnce() -> bool) -> Option<GcTuning> {
+    let custom_java = configuration.jvm_binary.as_ref().is_some_and(|binary| binary.enabled);
+    match configuration.performance_mode {
+        PerformanceMode::Performance => Some(GcTuning::Full),
+        PerformanceMode::Balanced if configuration.loader == Loader::Fabric && !custom_java && has_ephemera() => {
+            Some(GcTuning::Collector)
+        },
+        _ => None,
+    }
+}
+
 /// Parse custom flags once so the memory policy and the child JVM see the same values.
 fn instance_jvm_arguments(
     configuration: &InstanceConfiguration,
     java_major: Option<u32>,
     host: Option<aurora::performance::HostMemory>,
+    tuning: Option<GcTuning>,
     inherited_heap: aurora::performance::InheritedHeap,
 ) -> Vec<String> {
     let user_flags = user_jvm_flags(configuration);
     let memory = configuration.memory.filter(|m| m.enabled).map(|m| (m.min, m.max));
     let performance = host
         .zip(java_major)
-        .filter(|_| configuration.performance_mode == PerformanceMode::Performance);
+        .zip(tuning)
+        .map(|((host, java_major), tuning)| (host, java_major, tuning));
     let mut args = aurora::performance::memory_arguments(memory, performance, &user_flags, inherited_heap);
     if performance.is_some() {
-        log::info!("Performance mode (Java {java_major:?}): {args:?}");
+        log::info!("Java tuning for {:?} mode (Java {java_major:?}): {args:?}", configuration.performance_mode);
     }
     if configuration.reduce_java_workers
         && let Ok(available) = std::thread::available_parallelism()
@@ -2557,11 +2592,13 @@ fn instance_jvm_arguments(
 #[cfg(test)]
 mod performance_tests {
     use schema::{
-        instance::{InstanceConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+        instance::{
+            InstanceConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration,
+        },
         loader::Loader,
     };
 
-    use super::{PerformanceMode, worker_policy};
+    use super::{GcTuning, PerformanceMode, gc_tuning, worker_policy};
 
     // Isolate launch fixtures from the developer's actual Java environment.
     fn instance_jvm_arguments(
@@ -2569,7 +2606,33 @@ mod performance_tests {
         java_major: Option<u32>,
         host: Option<aurora::performance::HostMemory>,
     ) -> Vec<String> {
-        super::instance_jvm_arguments(configuration, java_major, host, Default::default())
+        let tuning = gc_tuning(configuration, || false);
+        super::instance_jvm_arguments(configuration, java_major, host, tuning, Default::default())
+    }
+
+    #[test]
+    fn balanced_mode_tunes_the_collector_only_for_ephemera_on_supplied_java() {
+        let mut config = configuration(Some(4096), "");
+        assert_eq!(gc_tuning(&config, || false), Some(GcTuning::Full));
+        config.performance_mode = PerformanceMode::Balanced;
+        assert_eq!(gc_tuning(&config, || false), None);
+        assert_eq!(gc_tuning(&config, || true), Some(GcTuning::Collector));
+        let args = |config: &InstanceConfiguration| {
+            super::instance_jvm_arguments(config, Some(25), HOST, gc_tuning(config, || true), Default::default())
+        };
+        assert_eq!(args(&config), ["-Xms512m", "-Xmx4096m", "-XX:+UseZGC"]);
+
+        config.jvm_flags.as_mut().unwrap().flags = "-XX:+UseG1GC".into();
+        assert_eq!(args(&config), ["-Xms512m", "-Xmx4096m", "-XX:+UseG1GC"]);
+
+        config.jvm_binary = Some(InstanceJvmBinaryConfiguration { enabled: true, path: None });
+        assert_eq!(gc_tuning(&config, || true), None);
+        config.jvm_binary = None;
+        config.loader = Loader::Vanilla;
+        assert_eq!(gc_tuning(&config, || true), None);
+        config.loader = Loader::Fabric;
+        config.performance_mode = PerformanceMode::Efficient;
+        assert_eq!(gc_tuning(&config, || true), None);
     }
 
     #[test]
@@ -3287,6 +3350,7 @@ pub struct LaunchContext {
     pub classpath: Vec<PathBuf>,
     pub log_configuration: Option<OsString>,
     pub performance_java_major: Option<u32>,
+    pub gc_tuning: Option<GcTuning>,
     pub rule_context: LaunchRuleContext,
     pub login_info: MinecraftLoginInfo,
 }
@@ -3431,11 +3495,17 @@ impl LaunchContext {
         // Available memory can change while downloads and launch preparation are in progress.
         let host = self
             .performance_java_major
-            .filter(|_| self.configuration.performance_mode == PerformanceMode::Performance)
+            .filter(|_| self.gc_tuning.is_some())
             .filter(|_| !aurora::performance::inherited_gc_options())
             .and_then(|_| aurora::performance::host_memory());
         let inherited_heap = aurora::performance::InheritedHeap::read();
-        for argument in instance_jvm_arguments(&self.configuration, self.performance_java_major, host, inherited_heap) {
+        for argument in instance_jvm_arguments(
+            &self.configuration,
+            self.performance_java_major,
+            host,
+            self.gc_tuning,
+            inherited_heap,
+        ) {
             command.arg(argument);
         }
 
