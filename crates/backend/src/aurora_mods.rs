@@ -33,6 +33,7 @@ use bridge::{
 use schema::{
     content::{ContentInstallReason, ContentSource},
     loader::Loader,
+    modrinth::{ModrinthLoader, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult},
 };
 use sha2::{Digest, Sha256};
 use ustr::Ustr;
@@ -40,14 +41,18 @@ use ustr::Ustr;
 use crate::{
     BackendState,
     instance::Instance,
-    metadata::items::{
-        FabricLoaderManifestMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
+    metadata::{
+        items::{
+            FabricLoaderManifestMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
+            ModrinthProjectVersionsMetadataItem,
+        },
+        manager::MetaLoadError,
     },
     mod_metadata::{ContentUpdateAction, ContentUpdateKey},
     storage::{is_reparse_or_symlink, plain_directory},
 };
 
-/// Modrinth projects included in every new Aurora profile.
+/// Modrinth projects for the Aurora preset.
 const FABRIC_API_PROJECT: &str = "P7dR8mSH";
 const ACCOUNT_SWITCHER_PROJECT: &str = "cudtvDnd";
 const CACHE_PRUNE_KEEP_UNREFERENCED: usize = 4;
@@ -153,7 +158,14 @@ impl BackendState {
                 (client.await, None)
             }
         };
-        let Some((client_result, ephemera_result)) = modal_action.cancellable_download(releases).await else {
+        let switcher = self.meta.fetch(ModrinthProjectVersionsMetadataItem(ModrinthProjectVersionsRequest {
+            project_id: ACCOUNT_SWITCHER_PROJECT.into(),
+            game_versions: Some(Arc::new([minecraft.into()])),
+            loaders: Some(Arc::new([ModrinthLoader::Fabric])),
+        }));
+        let Some(((client_result, ephemera_result), switcher)) =
+            modal_action.cancellable_download(futures::future::join(releases, switcher)).await
+        else {
             return Ok(());
         };
 
@@ -162,7 +174,7 @@ impl BackendState {
             other => return Err(unavailable_message(Product::Client, &minecraft, other)),
         };
 
-        let mut files = aurora_profile_modrinth_files();
+        let mut files = aurora_profile_modrinth_files(minecraft, switcher, |warning| self.send.send_warning(warning));
         files.push(managed_install(&client)?);
 
         let mut keep_hashes = vec![client.jar.sha256];
@@ -1367,29 +1379,58 @@ fn remove_transaction_file(path: &Path) {
     }
 }
 
-fn aurora_profile_modrinth_files() -> Vec<ContentInstallFile> {
-    vec![
-        fabric_api_install(),
-        modrinth_install(
-            ACCOUNT_SWITCHER_PROJECT,
-            ContentInstallPath::Safe(SafePath::new("mods/in-game-account-switcher.jar").unwrap()),
-            ContentInstallReason::Standalone,
-        ),
-    ]
+fn aurora_profile_modrinth_files(
+    minecraft: Ustr,
+    switcher: Result<Arc<ModrinthProjectVersionsResult>, MetaLoadError>,
+    warn: impl FnOnce(String),
+) -> Vec<ContentInstallFile> {
+    let mut files = vec![fabric_api_install()];
+    // Pin an exact match so the installer never falls back to another loader or Minecraft version.
+    let versions = match switcher {
+        Ok(versions) => versions,
+        Err(error) => {
+            warn(format!(
+                "Could not check In-Game Account Switcher for Minecraft {minecraft}. Skipping it. {error}"
+            ));
+            return files;
+        },
+    };
+    let Some(version) = versions.0.iter().find(|version| {
+        version.project_id.as_ref() == ACCOUNT_SWITCHER_PROJECT
+            && version.game_versions.as_ref().is_some_and(|games| games.contains(&minecraft))
+            && version.loaders.as_ref().is_some_and(|loaders| loaders.contains(&ModrinthLoader::Fabric))
+    }) else {
+        warn(format!(
+            "In-Game Account Switcher was skipped. No Fabric build supports Minecraft {minecraft}."
+        ));
+        return files;
+    };
+    files.push(modrinth_install(
+        ACCOUNT_SWITCHER_PROJECT,
+        Some(version.id.clone()),
+        ContentInstallPath::Safe(SafePath::new("mods/in-game-account-switcher.jar").unwrap()),
+        ContentInstallReason::Standalone,
+    ));
+    files
 }
 
 fn fabric_api_install() -> ContentInstallFile {
-    modrinth_install(FABRIC_API_PROJECT, ContentInstallPath::Automatic, ContentInstallReason::Dependency)
+    modrinth_install(FABRIC_API_PROJECT, None, ContentInstallPath::Automatic, ContentInstallReason::Dependency)
 }
 
-fn modrinth_install(project_id: &str, path: ContentInstallPath, reason: ContentInstallReason) -> ContentInstallFile {
+fn modrinth_install(
+    project_id: &str,
+    version_id: Option<Arc<str>>,
+    path: ContentInstallPath,
+    reason: ContentInstallReason,
+) -> ContentInstallFile {
     let project_id: Arc<str> = project_id.into();
     ContentInstallFile {
         replace_old: None,
         path,
         download: ContentDownload::Modrinth {
             project_id: project_id.clone(),
-            version_id: None,
+            version_id,
             // Aurora Client and In-Game Account Switcher share the explicit Fabric API install.
             install_dependencies: false,
         },
@@ -1435,10 +1476,40 @@ mod tests {
 
     use super::*;
 
+    fn switcher_versions(json: &str) -> Arc<ModrinthProjectVersionsResult> {
+        Arc::new(serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn aurora_profile_skips_unavailable_switcher_and_keeps_fabric_api() {
+        for versions in [
+            Ok(switcher_versions("[]")),
+            Ok(switcher_versions(
+                r#"[
+                    {"id":"old","project_id":"cudtvDnd","game_versions":["26.3"],"loaders":["fabric"],"files":[]},
+                    {"id":"other","project_id":"cudtvDnd","game_versions":["26.4.1"],"loaders":["neoforge"],"files":[]}
+                ]"#,
+            )),
+            Err(MetaLoadError::NonOK(404)),
+        ] {
+            let mut warning = String::new();
+            let files = aurora_profile_modrinth_files("26.4.1".into(), versions, |message| warning = message);
+            assert!(warning.contains("In-Game Account Switcher") && warning.contains("26.4.1"));
+            assert_eq!(files.len(), 1);
+            assert!(matches!(
+                &files[0].download,
+                ContentDownload::Modrinth { project_id, .. } if project_id.as_ref() == "P7dR8mSH"
+            ));
+        }
+    }
+
     #[test]
     fn aurora_profile_includes_account_switcher_and_one_fabric_api() {
-        let files = aurora_profile_modrinth_files();
-        for id in ["P7dR8mSH", "cudtvDnd"] {
+        let versions = switcher_versions(
+            r#"[{"id":"match","project_id":"cudtvDnd","game_versions":["26.3"],"loaders":["fabric"],"files":[]}]"#,
+        );
+        let files = aurora_profile_modrinth_files("26.3".into(), Ok(versions), |message| panic!("{message}"));
+        for (id, expected_version) in [("P7dR8mSH", None), ("cudtvDnd", Some("match"))] {
             let source = ContentSource::ModrinthProject { project_id: id.into() };
             let mut installs = files.iter().filter(|file| file.content_source == source);
             let file = installs.next().expect("missing Aurora profile mod");
@@ -1447,9 +1518,9 @@ mod tests {
                 &file.download,
                 ContentDownload::Modrinth {
                     project_id,
-                    version_id: None,
+                    version_id,
                     install_dependencies: false,
-                } if project_id.as_ref() == id
+                } if project_id.as_ref() == id && version_id.as_deref() == expected_version
             ));
         }
     }
