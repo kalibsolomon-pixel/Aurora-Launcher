@@ -113,8 +113,10 @@ both settings on the same target. Each run leaves your saved worker preference u
 The memory suggestion accounts for custom heap limits in the instance, the launcher’s
 Java defaults and explicit maximum sizes in `_JAVA_OPTIONS`. If that environment variable
 sets a maximum or initial heap below Aurora’s saved minimum, Aurora skips the generated
-minimum for that launch. Performance mode skips automatic collector tuning when an options file, a
-custom collector, or inherited Java memory flags could conflict. Saved memory settings stay in place.
+minimum for that launch. Performance mode picks a low-latency garbage collector, and Balanced does
+the same when Ephemera is enabled and Aurora supplies Java. Aurora skips automatic collector tuning
+when an options file, a custom collector, or inherited Java memory flags could conflict. Saved memory
+settings stay in place.
 
 ## Reproducing local benchmarks
 

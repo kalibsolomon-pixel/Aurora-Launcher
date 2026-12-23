@@ -136,6 +136,13 @@ pub fn scan_mods_dir(mods_dir: &Path) -> Vec<InstalledModEntry> {
     mods
 }
 
+/// Whether an enabled JAR provides `product` to the game.
+pub fn is_product_active(installed: &[InstalledModEntry], product: Product) -> bool {
+    installed
+        .iter()
+        .any(|entry| entry.enabled && entry.info.id == product.mod_id() && !is_server_only(&entry.info))
+}
+
 struct ActiveMod<'a> {
     entry: &'a InstalledModEntry,
     nested: Vec<&'a NestedModInfo>,
@@ -357,6 +364,15 @@ mod tests {
                 nested: vec![],
             },
         }
+    }
+
+    #[test]
+    fn only_an_enabled_product_is_active() {
+        let mods = |enabled, id| vec![entry("a.jar", enabled, id, "1.0.0", None)];
+        assert!(is_product_active(&mods(true, "ephemera"), Product::Ephemera));
+        assert!(!is_product_active(&mods(false, "ephemera"), Product::Ephemera));
+        assert!(!is_product_active(&mods(true, "aurora"), Product::Ephemera));
+        assert!(!is_product_active(&[], Product::Ephemera));
     }
 
     fn client_info(breaks: &[(&str, &str)]) -> ModInfo {

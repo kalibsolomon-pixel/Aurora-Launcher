@@ -3,7 +3,7 @@
 //!
 //! Ephemera's JFR attribution showed heavy chunk and world generation allocating about 450 to 570 MB/s, with G1
 //! evacuation pauses of 4 to 20.7 ms that stop every thread, the render thread included. Two levers smooth frame
-//! times, and Performance mode pulls both:
+//! times. Performance mode pulls both, and Balanced mode pulls the second when Ephemera is installed:
 //!
 //! 1. Equal heap and pre-touch (`-Xms` = `-Xmx`, `-XX:+AlwaysPreTouch`), when the machine has at least 2 GiB available
 //!    above the heap and the heap is at most 16 GiB.
@@ -42,6 +42,15 @@ pub enum GcCollector {
     GenerationalZgcExplicit,
     /// The tuned G1 on Java 17+.
     G1LowLatency,
+}
+
+/// How much of the preset a launch uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcTuning {
+    /// Only the collector: Balanced mode with Ephemera. The heap still grows as Java needs it.
+    Collector,
+    /// The collector and, when memory allows, a pinned and pre-touched heap: Performance mode.
+    Full,
 }
 
 /// The low-latency collector preset for one launch.
@@ -180,14 +189,14 @@ pub fn overrides_heap_maximum(input: &str) -> bool {
 /// -Xms set a minimum that conflicts with a manual -XX:InitialHeapSize.
 pub fn memory_arguments(
     configured: Option<(u32, u32)>,
-    performance: Option<(HostMemory, u32)>,
+    performance: Option<(HostMemory, u32, GcTuning)>,
     flags: &[String],
     inherited: InheritedHeap,
 ) -> Vec<String> {
     let configured = configured.map(|(min, max)| (min, max.max(min).max(128)));
     let performance = performance.filter(|_| inherited == InheritedHeap::default());
-    let preset = performance.map_or_else(Vec::new, |(host, java)| {
-        launch_gc_arguments(host, configured.map(|(_, max)| max), java, flags)
+    let preset = performance.map_or_else(Vec::new, |(host, java, tuning)| {
+        launch_gc_arguments(host, configured.map(|(_, max)| max), java, tuning, flags)
     });
     let Some((min, max)) = configured else {
         return preset;
@@ -216,6 +225,7 @@ pub fn launch_gc_arguments(
     host: HostMemory,
     configured_mib: Option<u32>,
     java_major: u32,
+    tuning: GcTuning,
     flags: &[String],
 ) -> Vec<String> {
     let args = flags.iter().map(String::as_str);
@@ -232,7 +242,8 @@ pub fn launch_gc_arguments(
     let Some(mut preset) = select_gc_preset(Some(total), heap, java_major) else {
         return Vec::new();
     };
-    preset.pin_initial_heap_and_pretouch &= configured_mib.is_some()
+    preset.pin_initial_heap_and_pretouch &= tuning == GcTuning::Full
+        && configured_mib.is_some()
         && custom_max.is_none()
         && host.available_mib >= u64::from(heap) + u64::from(PRETOUCH_HEADROOM_MIB)
         && !has_initial_heap_flag(args.clone())
@@ -525,7 +536,12 @@ mod tests {
         };
         for external in ["@options", "-XX:VMOptionsFile=runtime", "-XX:Flags=other"] {
             assert_eq!(
-                memory_arguments(Some((512, 4096)), Some((host, 25)), &[external.into()], InheritedHeap::default()),
+                memory_arguments(
+                    Some((512, 4096)),
+                    Some((host, 25, GcTuning::Full)),
+                    &[external.into()],
+                    InheritedHeap::default()
+                ),
                 ["-Xms512m", "-Xmx4096m"]
             );
         }
@@ -579,7 +595,7 @@ mod tests {
         };
         let launch = |flags: &[&str]| {
             let flags: Vec<_> = flags.iter().map(|flag| flag.to_string()).collect();
-            memory_arguments(Some((512, 8192)), Some((host, 25)), &flags, InheritedHeap::default())
+            memory_arguments(Some((512, 8192)), Some((host, 25, GcTuning::Full)), &flags, InheritedHeap::default())
         };
         assert_eq!(launch(&["-XX:MaxRAMPercentage=12.5"]), ["-XX:+UseZGC"]);
         assert_eq!(launch(&["-XX:MaxRAMPercentage=25", "-XX:MaxRAMPercentage=6.25"])[0], "-XX:+UseG1GC");
@@ -591,7 +607,10 @@ mod tests {
         ] {
             assert!(launch(&[flag]).is_empty());
         }
-        assert_eq!(launch_gc_arguments(host, None, 25, &["-XX:MaxRAM=8g".into()])[0], "-XX:+UseG1GC");
+        assert_eq!(
+            launch_gc_arguments(host, None, 25, GcTuning::Full, &["-XX:MaxRAM=8g".into()])[0],
+            "-XX:+UseG1GC"
+        );
     }
 
     #[test]
@@ -662,14 +681,33 @@ mod tests {
             total_mib: 32768,
             available_mib,
         };
-        assert_eq!(launch_gc_arguments(host(6143), Some(4096), 25, &[]), ["-XX:+UseZGC"]);
-        assert_eq!(launch_gc_arguments(host(6144), Some(4096), 25, &[])[0], "-Xms4096m");
+        assert_eq!(launch_gc_arguments(host(6143), Some(4096), 25, GcTuning::Full, &[]), ["-XX:+UseZGC"]);
+        assert_eq!(launch_gc_arguments(host(6144), Some(4096), 25, GcTuning::Full, &[])[0], "-Xms4096m");
         for arg in ["-XX:-AlwaysPreTouch", "-XX:+AlwaysPreTouch", "-Xmx4294967296", "-Xmx4G"] {
-            assert_eq!(launch_gc_arguments(host(8192), Some(4096), 25, &[arg.into()]), ["-XX:+UseZGC"]);
+            assert_eq!(
+                launch_gc_arguments(host(8192), Some(4096), 25, GcTuning::Full, &[arg.into()]),
+                ["-XX:+UseZGC"]
+            );
         }
         for arg in ["-Xmx1024m", "-Xmxinvalid", "-XX:MaxHeapSize=18446744073709551615G"] {
-            assert!(launch_gc_arguments(host(8192), Some(4096), 25, &[arg.into()]).is_empty());
+            assert!(launch_gc_arguments(host(8192), Some(4096), 25, GcTuning::Full, &[arg.into()]).is_empty());
         }
+    }
+
+    #[test]
+    fn collector_only_tuning_never_pins_the_heap() {
+        let host = HostMemory {
+            total_mib: 32768,
+            available_mib: 16384,
+        };
+        let launch = |max, java, flags: &[String]| {
+            let performance = Some((host, java, GcTuning::Collector));
+            memory_arguments(Some((512, max)), performance, flags, InheritedHeap::default())
+        };
+        assert_eq!(launch(4096, 25, &[]), ["-Xms512m", "-Xmx4096m", "-XX:+UseZGC"]);
+        assert_eq!(launch(4096, 21, &[]), ["-Xms512m", "-Xmx4096m", "-XX:+UseZGC", "-XX:+ZGenerational"]);
+        assert_eq!(launch(2048, 25, &[])[..3], ["-Xms512m", "-Xmx2048m", "-XX:+UseG1GC"]);
+        assert_eq!(launch(4096, 25, &["-XX:+UseG1GC".into()]), ["-Xms512m", "-Xmx4096m"]);
     }
 
     #[test]

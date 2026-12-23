@@ -5549,6 +5549,8 @@ en = "Performance"
 en = "Suggests a smaller memory size. Suits light instances and machines with little memory."
 [aurora.performance_balanced_help]
 en = "The standard launch, with a moderate memory suggestion."
+[aurora.performance_balanced_ephemera_help]
+en = "The standard launch, with a moderate memory suggestion. For Ephemera, Aurora also picks a garbage collector that avoids small freezes, when memory allows and Aurora supplies Java."
 [aurora.performance_performance_help]
 en = "Try a low-latency garbage collector on Java 17 or newer when memory allows. On Windows, Aurora also asks the system to keep Minecraft out of power throttling."
 [aurora.performance_manual_gc]
