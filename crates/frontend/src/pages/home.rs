@@ -45,8 +45,6 @@ use crate::{
 
 /// Rows the Quick play card shows.
 const QUICK_PLAY_ROWS: usize = 6;
-/// Instances the Instances card shows, most recently played first.
-const INSTANCE_TILES: usize = 6;
 
 pub struct HomePage {
     data: DataEntities,
@@ -178,7 +176,6 @@ impl Render for HomePage {
                 window,
                 cx,
             ))
-            .child(self.instances_card(&instances, cx))
             .overflow_y_scrollbar()
             .into_any_element()
     }
@@ -302,143 +299,6 @@ impl HomePage {
             .child(heading)
             .child(h_flex().gap(SPACE_2).child(div().rounded(FIELD_RADIUS).bg(cx.theme().tab_bar).child(switcher))
                 .child(status_actions(home, &self.data, cx)))
-    }
-
-    /// The most recently played instances as tiles: art, name, version and time played. A tile opens its instance.
-    fn instances_card(&self, instances: &[InstanceEntry], cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, hover, surface) = (theme.muted_foreground, theme.secondary_hover, theme.secondary);
-        let ink = theme.link;
-        let heading = if instances
-            .iter()
-            .take(INSTANCE_TILES)
-            .all(|entry| entry.playtime.last_played_unix_ms.is_some())
-        {
-            t::aurora::instances_heading()
-        } else {
-            t::aurora::sidebar_your_instances()
-        };
-        let mut tiles: Vec<AnyElement> = instances
-            .iter()
-            .take(INSTANCE_TILES)
-            .map(|entry| {
-                let name = entry.name.clone();
-                let played = if entry.playtime.total_secs > 0 {
-                    t::aurora::instance_played(&quick_play::format_hours_minutes(entry.playtime.total_secs)).to_string()
-                } else {
-                    String::new()
-                };
-                let mut detail = format!(
-                    "{} \u{b7} {}",
-                    entry.configuration.minecraft_version,
-                    entry.configuration.loader.pretty_name()
-                );
-                if !played.is_empty() {
-                    detail.push_str(&format!(" \u{b7} {played}"));
-                }
-                let tooltip = format!("{name}\n{detail}");
-                components::well(cx)
-                    .bg(surface)
-                    .rounded(CARD_RADIUS)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .id(SharedString::from(format!("home-instance-{name}")))
-                    .role(Role::Button)
-                    .aria_label(format!("{}: {}", t::aurora::view_details(), name))
-                    .focusable()
-                    .tab_stop(true)
-                    .focus_visible(move |style| style.border_color(ink))
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                    .gap(SPACE_3)
-                    .p(SPACE_3)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(crate::ui::instance_icon(entry, ICON_SIDEBAR, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.clone()))
-                            .child(div().truncate().text_sm().text_color(muted).child(detail)),
-                    )
-
-                    // The tile opens its instance.
-                    .child(div().flex_none().text_color(cx.theme().foreground).child(PandoraIcon::ChevronRight))
-                    .on_click(move |_, window, cx| {
-                        root::switch_page(PageType::InstancePage { name: name.clone() }, &[PageType::Instances], window, cx);
-                    })
-                    .into_any_element()
-            })
-            .collect();
-
-        if tiles.len() < INSTANCE_TILES {
-            let data = self.data.clone();
-            tiles.push(
-                h_flex()
-                    .id("home-add-instance")
-                    .role(Role::Button)
-                    .aria_label(t::instance::create())
-                    .focusable()
-                    .tab_stop(true)
-                    .focus_visible(move |style| style.bg(hover))
-                    .rounded(CARD_RADIUS)
-                    .border_1()
-                    .justify_center()
-                    .gap(SPACE_2)
-                    .p(SPACE_2)
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(cx.theme().link)
-                    .hover(move |style| style.bg(hover))
-                    .border_dashed()
-                    .border_color(cx.theme().link.opacity(0.70))
-                    .child(PandoraIcon::Plus)
-                    .child(t::instance::create())
-                    .on_click(move |_, window, cx| {
-                        crate::modals::create_instance::open_create_instance(
-                            data.metadata.clone(), data.instances.clone(), data.backend_handle.clone(), window, cx,
-                        );
-                    })
-                    .into_any_element(),
-            );
-        }
-        let columns = if tiles.len() == 4 { 2 } else { tiles.len().min(3) as u16 };
-        let all = div()
-            .id("home-all-instances")
-            .text_sm()
-            .text_color(components::link_color(cx))
-            .cursor_pointer()
-            .hover(|style| style.underline())
-            .child(t::aurora::show_all_instances())
-            .on_click(|_, window, cx| root::switch_page(PageType::Instances, &[], window, cx));
-        v_flex()
-            .pt(SPACE_2)
-            .flex_none()
-            .gap(SPACE_3)
-            .child(
-                h_flex()
-                    .gap(SPACE_2)
-                    .flex_wrap()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap(SPACE_2)
-                            .items_baseline()
-                            .child(components::card_title(heading, cx))
-                            .child(div().text_sm().text_color(muted).child("\u{b7}"))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(t::aurora::instance_count(&instances.len().to_string())),
-                            ),
-                    )
-                    .when(instances.len() > INSTANCE_TILES, |heading| heading.child(all)),
-            )
-            .child(div().grid().grid_cols(columns).gap(SPACE_3).children(tiles))
     }
 
     fn invalidate_quick_play(&mut self, cx: &mut Context<Self>) {

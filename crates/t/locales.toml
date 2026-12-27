@@ -5159,8 +5159,6 @@ en = "Unable to create Aurora instance"
 en = "Update to the newest verified release"
 [aurora.managed]
 en = "Managed by Aurora Launcher. Use Check for updates to find new versions"
-[aurora.import_2x_found]
-en = "Aurora Launcher 2.x was found. Choose what to import; your 2.x data is left unchanged."
 [aurora.overview]
 en = "Overview"
 [aurora.play]
@@ -6008,8 +6006,6 @@ en = "Remove account"
 en = "Bring in your instances"
 [aurora.import_help]
 en = "Choose where they live now. Aurora copies them and never changes the other launcher's files."
-[aurora.import_detail_aurora2]
-en = "Instances, icons and playtime"
 [aurora.import_detail_prism]
 en = "Instances, worlds and mods"
 [aurora.import_detail_multimc]
@@ -6034,10 +6030,6 @@ en = "Game"
 en = "Manage"
 [aurora.delete_file]
 en = "Delete"
-[aurora.instances_heading]
-en = "Recently played"
-[aurora.instance_count]
-en = "${count: &str} in total"
 [aurora.show_all_instances]
 en = "Show all"
 [aurora.instance_played]
@@ -6102,8 +6094,6 @@ en = "Shader"
 en = "World"
 [aurora.count_server]
 en = "Server"
-[aurora.sidebar_your_instances]
-en = "Your instances"
 [aurora.world_backups_short]
 en = "Backups"
 [aurora.change_icon]

@@ -2,7 +2,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Icon, InteractiveElementExt, WindowExt, h_flex, notification::NotificationType, scroll::ScrollableElement, tooltip::Tooltip, v_flex
+    ActiveTheme as _, Icon, InteractiveElementExt, WindowExt, h_flex, scroll::ScrollableElement, tooltip::Tooltip, v_flex
 };
 use rustc_hash::FxHashMap;
 use schema::pandora_update::UpdatePrompt;
@@ -282,7 +282,6 @@ impl LauncherUI {
 
         let mut pending_page = None;
 
-        Self::offer_aurora2_import(&data.backend_handle, window, cx);
         // For capturing screenshots: open Settings on a page at startup.
         if let Some(page) = std::env::var("AURORA_OPEN_SETTINGS_PAGE").ok().and_then(|page| page.parse::<usize>().ok()) {
             let data = data.clone();
@@ -391,37 +390,6 @@ impl LauncherUI {
                 })))
             },
         }
-    }
-
-    /// Once, when Aurora Launcher 2.x data with instances is found, opens the Import page with it already detected.
-    fn offer_aurora2_import(backend_handle: &bridge::handle::BackendHandle, window: &mut Window, cx: &mut Context<Self>) {
-        if InterfaceConfig::get(cx).offered_aurora2_import {
-            return;
-        }
-        let Some(base_dirs) = directories::BaseDirs::new() else {
-            return;
-        };
-        let launcher = bridge::import::OtherLauncher::Aurora2;
-        let path = launcher.default_path(&base_dirs);
-        let (send, recv) = tokio::sync::oneshot::channel();
-        backend_handle.send(bridge::message::MessageToBackend::GetImportFromOtherLauncherJob { channel: send, launcher, path: path.clone() });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Some(job)) = recv.await else {
-                return;
-            };
-            if job.paths.is_empty() {
-                return;
-            }
-            _ = this.update_in(cx, |this, window, cx| {
-                InterfaceConfig::get_mut(cx).offered_aurora2_import = true;
-                this.switch_page(PageType::Import, &[], window, cx);
-                if let LauncherPage::Import(page) = &this.page {
-                    page.update(cx, |page, cx| page.open_import_job(launcher, path, cx));
-                }
-                window.push_notification((NotificationType::Info, SharedString::from(t::aurora::import_2x_found())), cx);
-            });
-        })
-        .detach();
     }
 
     pub fn switch_page(&mut self, page: PageType, page_path: &[PageType], window: &mut Window, cx: &mut Context<Self>) {

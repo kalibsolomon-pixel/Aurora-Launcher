@@ -41,15 +41,11 @@ impl ImportPage {
         }
     }
 
-    /// Selects `launcher` and detects its data at `path`, as clicking its button does.
-    pub fn open_import_job(&mut self, launcher: OtherLauncher, path: Arc<Path>, cx: &mut Context<Self>) {
+    fn open_import_job(&mut self, launcher: OtherLauncher, path: Arc<Path>, cx: &mut Context<Self>) {
         self.import_from = Some(launcher);
         self.import_from_path = Some(PathLabel::new(path.clone(), true));
         self.import_job = None;
-        self.get_import_job(launcher, path, cx);
-    }
 
-    pub fn get_import_job(&mut self, launcher: OtherLauncher, path: Arc<Path>, cx: &mut Context<Self>) {
         let (send, recv) = tokio::sync::oneshot::channel();
         self._get_import_job_task = cx.spawn(async move |page, cx| {
             let result: Option<ImportFromOtherLauncherJob> = recv.await.unwrap_or_default();
@@ -69,7 +65,7 @@ impl ImportPage {
                     }
 
                     for path in &import_job.paths {
-                        // Aurora Launcher 2.x folders are opaque ids, so its instances are matched by display name.
+                        // Prefer the display name when the source uses opaque folder names.
                         let file_name = match import_job.display_names.get(path) {
                             Some(name) => std::ffi::OsString::from(&**name),
                             None => {
@@ -94,30 +90,6 @@ impl ImportPage {
             launcher,
             path,
         });
-    }
-}
-
-/// Where instances can come from, most likely first.
-const SOURCES: [OtherLauncher; 5] = [
-    OtherLauncher::Aurora2,
-    OtherLauncher::Prism,
-    OtherLauncher::Modrinth,
-    OtherLauncher::MultiMC,
-    OtherLauncher::ATLauncher,
-];
-
-/// Stands in for a Material Symbol: Aurora's own sources show the Aurora mark.
-const AURORA_MARK: &str = "aurora";
-
-/// A source's Material Symbol, its name and what importing from it brings in.
-fn source_details(launcher: OtherLauncher) -> (&'static str, &'static str, SharedString) {
-    match launcher {
-        OtherLauncher::Aurora2 => (AURORA_MARK, "Aurora Launcher 2.x", t::aurora::import_detail_aurora2().into()),
-        OtherLauncher::Prism => ("diamond", "Prism Launcher", t::aurora::import_detail_prism().into()),
-        OtherLauncher::Modrinth => ("package_2", "Modrinth App", t::aurora::import_detail_app().into()),
-        OtherLauncher::CurseForge => ("local_fire_department", "CurseForge App", t::aurora::import_detail_app().into()),
-        OtherLauncher::MultiMC => ("stacks", "MultiMC", t::aurora::import_detail_multimc().into()),
-        OtherLauncher::ATLauncher => ("rocket_launch", "ATLauncher", t::aurora::import_detail_app().into()),
     }
 }
 
@@ -146,19 +118,11 @@ fn source_tile(
         .px(SPACE_3)
         .py(SPACE_2)
         .cursor_pointer()
-        .child(
-            components::icon_frame(
-                div().size_full().p(SPACE_1).map(|frame| {
-                    if symbol == AURORA_MARK {
-                        frame.child(crate::ui::aurora_mark().size_full())
-                    } else {
-                        frame.child(symbols::icon(Some(symbol), theme.link))
-                    }
-                }),
-                crate::aurora_ui::tokens::ICON_SIDEBAR,
-                cx,
-            ),
-        )
+        .child(components::icon_frame(
+            div().size_full().p(SPACE_1).child(symbols::icon(Some(symbol), theme.link)),
+            crate::aurora_ui::tokens::ICON_SIDEBAR,
+            cx,
+        ))
         .child(
             v_flex()
                 .flex_1()
@@ -214,22 +178,28 @@ impl Render for ImportPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.import_from;
         let opacity = crate::aurora_ui::motion::reveal(&selected.map(OtherLauncher::name), window, cx);
-        let sources: Vec<AnyElement> = SOURCES
-            .iter()
-            .map(|&launcher| {
-                let (symbol, title, detail) = source_details(launcher);
+        let sources = [
+            (OtherLauncher::Prism, "diamond", "Prism Launcher", t::aurora::import_detail_prism()),
+            (OtherLauncher::Modrinth, "package_2", "Modrinth App", t::aurora::import_detail_app()),
+            // CurseForge stays hidden until Aurora has an API key.
+            // (OtherLauncher::CurseForge, "local_fire_department", "CurseForge App", t::aurora::import_detail_app()),
+            (OtherLauncher::MultiMC, "stacks", "MultiMC", t::aurora::import_detail_multimc()),
+            (OtherLauncher::ATLauncher, "rocket_launch", "ATLauncher", t::aurora::import_detail_app()),
+        ];
+        let sources: Vec<AnyElement> = sources
+            .into_iter()
+            .map(|(launcher, symbol, title, detail)| {
                 source_tile(
                     SharedString::from(format!("import-{}", launcher.name())),
                     symbol,
                     title.into(),
-                    detail,
+                    detail.into(),
                     selected.is_some_and(|selected| selected.name() == launcher.name()),
                     cx,
                 )
                 .on_click(cx.listener(move |page, _, _, cx| {
-                    page.import_from = Some(launcher);
-
                     let Some(base_dirs) = directories::BaseDirs::new() else {
+                        page.import_from = Some(launcher);
                         page.import_from_path = None;
                         page.import_job = None;
                         page._get_import_job_task = Task::ready(());
@@ -335,9 +305,7 @@ impl Render for ImportPage {
                     }
                     let path: Arc<Path> = paths.remove(0).into();
                     _ = page.update(cx, |page, cx| {
-                        page.import_from_path = Some(PathLabel::new(path.clone(), true));
-                        page.import_job = None;
-                        page.get_import_job(import_from, path, cx);
+                        page.open_import_job(import_from, path, cx);
                     });
                 }).detach();
             });

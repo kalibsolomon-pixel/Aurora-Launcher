@@ -89,7 +89,7 @@ container's curve.
   restores the user's preferred sidebar width.
 - On Home and Overview, Playtime and Quick play stack when their preferred
   widths no longer fit together. The page scrolls so the chart keeps its
-  full height. Instance tiles wrap independently.
+  full height.
 - Instance actions and tabs can wrap. Below `WORLD_LISTS_WINDOW`, Worlds
   and Servers share one pane with the same switch as Quick play. Each
   list keeps its search text when switching. Server addresses are searchable
@@ -111,7 +111,7 @@ the **Base theme** list.
 
 The white Aurora mark in `assets/images/aurora.svg` is shared with Aurora Client.
 Use the shared SVG element in the launcher so GPUI smooths the edges at each
-display scale. The sidebar, Settings, Home and Import all use this element.
+display scale. The sidebar, Settings and Home use this element.
 The launcher uses the same graphite app icon as Aurora Client.
 Run `python package/create_icons.py` with Pillow and resvg-py 0.5.0 to rebuild
 the embedded PNG, platform SVGs, Windows ICO, Linux PNGs and macOS ICNS.
@@ -135,6 +135,8 @@ the embedded PNG, platform SVGs, Windows ICO, Linux PNGs and macOS ICNS.
   instance. The Home instance is the one last opened or switched to, otherwise
   the most recently played. With no instances, Home offers Create instance and
   Import.
+- **Import** offers Prism Launcher, Modrinth App, MultiMC, ATLauncher and
+  modpack files. The launcher no longer checks for Aurora 2.x data at startup.
 - **Instance page:** header card with icon, name, version chips (Minecraft,
   loader, and the installed Aurora Client and Ephemera in the theme color) and
   the Play button; then the page tab bar, full width and `CONTROL_LG` tall with
@@ -190,7 +192,7 @@ taller of the two, and the chart grows to fill its card.
 Instance icons: a custom PNG, any of Google's Material Symbols (over 4,000,
 searchable by name, tag and Minecraft words, filterable by category, stored as
 `symbol:<name>` and drawn in the theme color), one of the bundled icons, or
-the default block. Icons chosen in Aurora 2.x come across with the importer.
+the default block.
 Instances without their own icon or a chosen fallback icon show original
 16 by 16 pixel block art (grass, stone, sand, nether, planks, end, snow, moss),
 picked by a stable hash of the instance name and painted texel by texel so it
