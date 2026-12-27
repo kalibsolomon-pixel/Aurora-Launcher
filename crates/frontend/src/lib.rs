@@ -113,6 +113,9 @@ pub fn start(
         t::set_lang(&InterfaceConfig::get(cx).language);
 
         let theme_folder = launcher_dir.join("themes");
+        if let Err(err) = aurora_ui::theme::ensure_theme_guide(&theme_folder) {
+            log::warn!("Could not create the theme guide: {err}");
+        }
 
         _ = gpui_component::ThemeRegistry::watch_dir(theme_folder.clone(), cx, move |cx| {
             InterfaceConfig::apply_theme(cx, true);

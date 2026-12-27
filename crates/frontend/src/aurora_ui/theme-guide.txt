@@ -1,0 +1,53 @@
+Aurora Launcher custom themes
+=============================
+
+1. In Settings > Customization, turn on Show advanced options and click
+   Open theme folder. This also tells Aurora to watch for new themes.
+
+2. Create a plain text file called theme.json next to this README.txt.
+   If you already have one, use another name such as midnight.json.
+   Aurora reads .json files directly in this folder and skips subfolders.
+
+3. Copy the example below, including the outer braces, into the new file.
+   Save it as UTF-8. On Windows, check that the filename ends in .json
+   instead of .json.txt.
+
+4. Close Settings and reopen Settings > Customization.
+   Choose Midnight under Base theme. To switch back, choose Aurora.
+
+Example theme.json
+------------------
+{
+  "name": "Night skies",
+  "themes": [
+    {
+      "name": "Midnight",
+      "mode": "dark",
+      "colors": {
+        "background": "#101525",
+        "foreground": "#F1F5FF",
+        "sidebar.background": "#0B1020",
+        "sidebar.foreground": "#F1F5FF",
+        "secondary.background": "#202B43",
+        "secondary.hover.background": "#2D3C59",
+        "muted.foreground": "#B6C4DD",
+        "border": "#394966"
+      }
+    }
+  ]
+}
+
+Make it yours
+-------------
+The outer name labels the collection. Each entry in "themes" has its own
+name in the Base theme menu. Give each one a unique name and keep "mode"
+set to "dark". Aurora only lists dark themes.
+
+Change the #RRGGBB values to adjust the colors. "foreground" controls text,
+"secondary.background" colors cards, and "muted.foreground" colors hints.
+You can omit colors to use defaults. Choose the accent color, font and
+font size in Customization. Aurora applies those settings over the theme.
+
+If your theme is missing, check for duplicate names, missing quotes,
+comments or trailing commas. Save the file and reopen Settings to refresh
+the list. If needed, restart Aurora Launcher.

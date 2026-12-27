@@ -76,6 +76,9 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                                 Button::new("open-theme-folder").icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
                                     let theme_folder = theme_folder.clone();
                                     move |_, window, cx| {
+                                        if let Err(err) = crate::aurora_ui::theme::ensure_theme_guide(&theme_folder) {
+                                            log::warn!("Could not create the theme guide: {err}");
+                                        }
                                         // The watcher is skipped at startup when there are no custom themes.
                                         gpui_component::ThemeRegistry::ensure_watching(cx);
                                         crate::open_folder(&theme_folder, window, cx);

@@ -1,6 +1,6 @@
 //! Aurora's dark base theme and user-selected accent.
 
-use std::rc::Rc;
+use std::{fs, io::Write, path::Path, rc::Rc};
 
 use gpui::{Hsla, black, white};
 use gpui_component::{Theme, ThemeConfig, ThemeSet};
@@ -31,6 +31,16 @@ thread_local! {
 
 pub fn builtin_theme() -> Rc<ThemeConfig> {
     BUILTIN_THEME.with(Rc::clone)
+}
+
+/// Install the bundled example without replacing a user's existing guide.
+pub(crate) fn ensure_theme_guide(folder: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(folder)?;
+    match fs::File::create_new(folder.join("README.txt")) {
+        Ok(mut file) => file.write_all(include_bytes!("theme-guide.txt")),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Parses a `#RRGGBB` theme color. Anything else is rejected so a saved value can never become an odd color.
@@ -151,6 +161,34 @@ pub fn apply(theme: &mut Theme, color: Hsla) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_folder_guide_has_a_loadable_example_and_preserves_edits() {
+        let root = std::env::temp_dir().join(format!("aurora-themes-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let folder = root.join("themes");
+        let path = folder.join("README.txt");
+        ensure_theme_guide(&folder).unwrap();
+        let guide = fs::read_to_string(&path).unwrap();
+        fs::write(&path, "My notes").unwrap();
+        ensure_theme_guide(&folder).unwrap();
+        let edited = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(edited, "My notes");
+
+        let example = &guide[guide.find('{').unwrap()..=guide.rfind('}').unwrap()];
+        let mut registry = gpui_component::ThemeRegistry::default();
+        registry.load_themes_from_str(example).unwrap();
+        let config = &registry.themes()["Midnight"];
+        assert!(config.mode.is_dark());
+        let mut theme = Theme::default();
+        theme.apply_config(config);
+        apply(&mut theme, parse_theme_color(DEFAULT_THEME_COLOR).unwrap());
+        assert_eq!(theme.background, parse_theme_color("#101525").unwrap());
+        assert_eq!(theme.secondary, parse_theme_color("#202B43").unwrap());
+    }
 
     #[test]
     fn launcher_ships_one_dark_theme_with_client_geometry() {

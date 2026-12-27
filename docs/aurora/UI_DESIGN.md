@@ -102,7 +102,10 @@ container's curve.
 Customization shows circular presets, a hex input with a color preview
 and sliders for hue, saturation and brightness. The controls can wrap below
 their labels. Advanced options include dark base themes, fonts and window
-behavior.
+behavior. On startup and when you click **Open theme folder**, Aurora adds
+a README.txt with a working dark theme example if the guide is missing.
+Place JSON files directly in this folder and reopen Settings to refresh
+the **Base theme** list.
 
 ## Branding
 
