@@ -195,6 +195,9 @@ pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result
         bytes.extend_from_slice(&chunk);
     }
     let releases = parse_releases(source, &bytes)?;
+    if source.api_url == Source::official(source.product).api_url {
+        crate::news::cache_response(source.product.repository(), &bytes);
+    }
     {
         let mut cache = release_cache().lock().unwrap();
         if cache.len() >= 16 {
@@ -207,6 +210,45 @@ pub async fn fetch_releases(client: &reqwest::Client, source: &Source) -> Result
         });
     }
     Ok(releases)
+}
+
+/// Confirm the installed version even when it has aged out of the normal release list.
+pub async fn installed_asset(
+    client: &reqwest::Client,
+    product: Product,
+    version: &str,
+    minecraft: &str,
+) -> Result<Option<ReleaseAsset>, Error> {
+    if !is_canonical_release_version(version) {
+        return Ok(None);
+    }
+    let source = Source::official(product);
+    let records = fetch_releases(client, &source).await?;
+    if let Some(record) = records.iter().find(|record| record.version == version) {
+        return Ok(record.asset_for(minecraft).cloned());
+    }
+    let url = format!("https://api.github.com/repos/{}/releases/tags/v{version}", product.repository());
+    let mut response = client
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| invalid("Could not confirm the installed release"))?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| invalid("Could not read the installed release"))? {
+        if bytes.len() + chunk.len() > MAX_METADATA_BYTES {
+            return Err(invalid("Release metadata exceeds the size limit"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let record: GithubRelease = serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid release metadata"))?;
+    if record.draft || record.prerelease || record.tag_name != format!("v{version}") {
+        return Ok(None);
+    }
+    Ok(eligible_release(&source, record)
+        .map_err(invalid)?
+        .and_then(|release| release.asset_for(minecraft).cloned()))
 }
 
 /// Parses GitHub's release list into eligible releases, newest first. Ineligible releases are skipped.
@@ -301,7 +343,7 @@ fn eligible_release(source: &Source, record: GithubRelease) -> Result<Option<Rel
 }
 
 /// `MAJOR.MINOR.PATCH` with no leading zeros, pre-release or build metadata.
-fn is_canonical_release_version(version: &str) -> bool {
+pub fn is_canonical_release_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     parts.len() == 3
         && parts.iter().all(|part| {

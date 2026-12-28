@@ -108,9 +108,14 @@ pub fn start(
         ]);
 
         gpui_component::init(cx);
+        cx.observe_keystrokes(|_, _, _| bridge::quit::mark_activity()).detach();
         InterfaceConfig::init(cx, launcher_dir.join("interface.json").into());
 
         t::set_lang(&InterfaceConfig::get(cx).language);
+        backend_handle.send(bridge::message::MessageToBackend::ConfigureUpdates {
+            manual: InterfaceConfig::get(cx).manual_updates,
+            startup: true,
+        });
 
         let theme_folder = launcher_dir.join("themes");
         if let Err(err) = aurora_ui::theme::ensure_theme_guide(&theme_folder) {

@@ -15,6 +15,7 @@ pub mod download;
 pub mod gameplay;
 pub mod github;
 pub mod jar;
+pub mod news;
 pub mod performance;
 pub mod readiness;
 pub mod restore_points;

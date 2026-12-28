@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+aurora.workspace = true
 atomic-time.workspace = true
 atomic_enum.workspace = true
 schema.workspace = true

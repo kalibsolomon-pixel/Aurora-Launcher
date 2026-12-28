@@ -1,4 +1,4 @@
-use std::{ffi::{OsStr, OsString}, io::Cursor, path::{Path, PathBuf}, sync::Arc};
+use std::{ffi::OsStr, io::Cursor, path::{Path, PathBuf}, sync::Arc};
 
 use base64::Engine;
 use bridge::{handle::FrontendHandle, message::MessageToFrontend, modal_action::ModalAction};
@@ -11,19 +11,141 @@ use crate::directories::LauncherDirectories;
 
 const AURORA_REPOSITORY_URL: &str = "https://github.com/kalibsolomon-pixel/Aurora-Launcher";
 
-pub async fn check_for_updates(http_client: reqwest::Client, send: FrontendHandle) {
-    if option_env!("PANDORA_UPDATE_PUBKEY").is_none() {
-        return;
+/// Check the launcher first. The restarted copy handles instance updates, so a relaunch
+/// can never interrupt one of our own JAR transactions.
+pub async fn startup(state: Arc<crate::BackendState>, manual: bool) {
+    let root = &state.directories.root_launcher_dir;
+    if let Ok(exe) = executable_path() {
+        crate::handoff::reap(root, &exe);
     }
-    match check_for_updates_manual(http_client).await {
-        Ok(Some(update)) => send.send(MessageToFrontend::UpdateAvailable { update }),
-        Ok(None) => {},
-        Err(err) => {
-            log::warn!("Aurora Launcher update check failed: {err}");
-            #[cfg(not(debug_assertions))]
-            send.send_warning(err);
-        },
+    if std::env::var_os("AURORA_UPDATE_FAILED").is_some() {
+        state.send.send_warning("Aurora could not start the update. The previous launcher was restored.");
+    } else if std::env::var_os("AURORA_UPDATE_TOKEN").is_some() {
+        state.send.send_updated("Aurora Launcher updated. See What’s new for details.");
     }
+    if option_env!("PANDORA_UPDATE_PUBKEY").is_some() && std::env::var_os("AURORA_JUST_UPDATED").is_none() {
+        match check_for_updates_manual(state.http_client_provider.redirecting()).await {
+            Ok(Some(update)) if manual => state.send.send(MessageToFrontend::UpdateAvailable { update }),
+            Ok(Some(update)) => {
+                if let Err(error) = install_automatically(&state, update).await {
+                    state.send.send_warning(format!("Could not update Aurora Launcher. {error}"));
+                }
+            },
+            Ok(None) => {},
+            Err(error) => log::warn!("Aurora Launcher update check failed: {error}"),
+        }
+    }
+    if !manual {
+        state.update_instances_at_startup().await;
+    }
+}
+
+fn executable_path() -> Result<PathBuf, String> {
+    match determine_update_install_type() {
+        Some(UpdateInstallType::Executable) => std::env::current_exe().map_err(|err| err.to_string()),
+        Some(UpdateInstallType::AppImage(path)) => path.canonicalize().map_err(|err| err.to_string()),
+        _ => Err("This installation requires a manual launcher update.".into()),
+    }
+}
+
+fn recently_attempted(path: &Path, version: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|v| v == version)
+        && path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < std::time::Duration::from_secs(24 * 3600))
+}
+
+fn rejected(root: &Path, version: &str) -> bool {
+    std::fs::read_to_string(root.join("launcher-update-rejected")).is_ok_and(|v| v == version)
+}
+
+fn cached_bytes(cache: &Path, update: &UpdatePrompt) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(cache).ok()?;
+    if !meta.is_file() || meta.len() != update.exe.size as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(cache).ok()?;
+    (hex::encode(Sha1::digest(&bytes)) == *update.exe.sha1).then_some(bytes)
+}
+
+/// Before consuming a shortcut, revalidate a deferred download against the current official manifest.
+/// A slow or unavailable server must not prevent ordinary startup.
+pub async fn prepare_deferred(root: &Path) -> bool {
+    let cache = root.join("launcher-update.cache");
+    if !cache.is_file() || std::env::var_os("AURORA_JUST_UPDATED").is_some()
+        || option_env!("PANDORA_UPDATE_PUBKEY").is_none() {
+        return false;
+    }
+    match std::fs::read(root.join("interface.json")) {
+        Ok(data) => {
+            let Ok(config) = serde_json::from_slice::<serde_json::Value>(&data) else { return false };
+            if config.get("manual_updates").is_some_and(|value| value.as_bool() != Some(false)) {
+                return false;
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    let Ok(client) = reqwest::Client::builder().user_agent("Aurora Launcher").build() else { return false };
+    let Ok(Ok(Some(update))) = tokio::time::timeout(
+        std::time::Duration::from_secs(4), check_for_updates_manual(client)
+    ).await else { return false };
+    if rejected(root, &update.new_version) || recently_attempted(&root.join("launcher-update-attempt"), &update.new_version) {
+        return false;
+    }
+    let Some(bytes) = cached_bytes(&cache, &update) else { return false };
+    let dirs = LauncherDirectories::new(root.to_owned());
+    validate_and_install_update(bytes, update, &dirs, true).is_ok()
+}
+
+async fn install_automatically(state: &Arc<crate::BackendState>, update: UpdatePrompt) -> Result<(), Arc<str>> {
+    let root = &state.directories.root_launcher_dir;
+    let attempt = root.join("launcher-update-attempt");
+    let cache = root.join("launcher-update.cache");
+    let exe = executable_path()?;
+    if rejected(root, &update.new_version) || recently_attempted(&attempt, &update.new_version) || !state.wait_for_update_idle().await {
+        return Ok(());
+    }
+    let probe = match stage_executable(&exe, &[]) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let _ = std::fs::write(&attempt, update.new_version.as_bytes());
+            state.send.send(MessageToFrontend::AddNotification {
+                notification_type: bridge::message::BridgeNotificationType::InstallerRequired,
+                message: "Aurora can't write to its installation folder. Click to download the latest installer or Debian package.".into(),
+            });
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string().into()),
+    };
+    std::fs::remove_file(probe).map_err(|err| err.to_string())?;
+    let expected = update.clone();
+    let bytes = tokio::task::spawn_blocking(move || cached_bytes(&cache, &expected))
+        .await.map_err(|err| err.to_string())?;
+    let bytes = match bytes {
+        Some(data) => data,
+        None => download_update(&state.http_client_provider, &update, &ModalAction::default(), &state.gameplay).await?,
+    };
+    if !state.wait_for_update_idle().await {
+        let _ = std::fs::remove_file(attempt);
+        return Ok(());
+    }
+    let Some(vote) = state.quit_coordinator.try_fork() else { return Ok(()) };
+    let _vote = scopeguard::guard(vote, |vote| vote.set_can_quit(true));
+    let dirs = state.directories.clone();
+    tokio::task::spawn_blocking(move || validate_and_install_update(bytes, update, &dirs, true))
+        .await.map_err(|err| format!("Launcher update worker failed: {err}"))??;
+    state.send.send(MessageToFrontend::RestartForUpdate);
+    Ok(())
+}
+
+fn official_package(version: &str, url: &str, size: usize) -> bool {
+    let prefix = format!("{AURORA_REPOSITORY_URL}/releases/download/v{version}/");
+    (1..=512 * 1024 * 1024).contains(&size)
+        && aurora::github::is_canonical_release_version(version)
+        && url.strip_prefix(&prefix).is_some_and(|file| {
+            file.starts_with("Aurora")
+                && file.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
 }
 
 /// Explicit user-triggered update check returning either an available `UpdatePrompt`, `None` when up to date,
@@ -44,21 +166,28 @@ pub async fn check_for_updates_manual(http_client: reqwest::Client) -> Result<Op
     }
     let current_version = schema::forge::VersionFragment::string_to_parts(version);
     let url = format!("{AURORA_REPOSITORY_URL}/releases/latest/download/update_manifest_{}.json", std::env::consts::OS);
-    let response = http_client
+    let mut response = http_client
         .get(url)
+        .timeout(std::time::Duration::from_secs(12))
         .send()
         .await
         .map_err(|err| format!("Could not reach update server: {err}"))?;
     if response.status() != StatusCode::OK {
         return Err(format!("Update server returned HTTP {}.", response.status().as_u16()));
     }
-    let manifest_bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("Could not read update manifest: {err}"))?;
+    let mut manifest_bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| format!("Could not read update manifest: {err}"))? {
+        if manifest_bytes.len() + chunk.len() > 64 * 1024 {
+            return Err("Update manifest exceeds the size limit.".into());
+        }
+        manifest_bytes.extend_from_slice(&chunk);
+    }
     let manifest = serde_json::from_slice::<UpdateManifest>(&manifest_bytes)
         .map_err(|err| format!("Update manifest is malformed: {err}"))?;
 
+    if !aurora::github::is_canonical_release_version(&manifest.version) {
+        return Err("Update manifest has an invalid release version.".into());
+    }
     let update_version = schema::forge::VersionFragment::string_to_parts(&manifest.version);
     if current_version >= update_version {
         return Ok(None);
@@ -80,6 +209,9 @@ pub async fn check_for_updates_manual(http_client: reqwest::Client) -> Result<Op
         return Err(format!("No update package published for install type '{install_type_key}'."));
     };
 
+    if !official_package(&manifest.version, &executable.download, executable.size) {
+        return Err("Update package does not match the official release.".into());
+    }
     Ok(Some(UpdatePrompt {
         old_version: version.into(),
         new_version: manifest.version.clone(),
@@ -89,6 +221,7 @@ pub async fn check_for_updates_manual(http_client: reqwest::Client) -> Result<Op
 }
 
 fn determine_update_install_type() -> Option<UpdateInstallType> {
+    #[cfg(target_os = "linux")]
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         return Some(UpdateInstallType::AppImage(appimage.into()));
     }
@@ -160,7 +293,7 @@ async fn install_update_inner(
         return Ok(());
     }
     tokio::task::spawn_blocking(move || {
-        validate_and_install_update(bytes, update, &dirs)
+        validate_and_install_update(bytes, update, &dirs, false)
     }).await.map_err(|err| format!("Launcher update worker failed: {err}"))??;
     send.send_success("Aurora Launcher update successful. Restart to apply changes");
     Ok(())
@@ -221,8 +354,8 @@ fn validate_and_install_update(
     bytes: Vec<u8>,
     update: UpdatePrompt,
     dirs: &LauncherDirectories,
+    restart: bool,
 ) -> Result<(), String> {
-
     let pubkey = option_env!("PANDORA_UPDATE_PUBKEY")
         .ok_or("Unable to update without a configured launcher signing key.")?;
     let engine = base64::engine::general_purpose::STANDARD;
@@ -235,34 +368,22 @@ fn validate_and_install_update(
     pk.verify(&bytes, &signature, false)
         .map_err(|err| format!("Could not validate the launcher update signature: {err}"))?;
 
+    if restart {
+        let exe = executable_path()?;
+        let token = uuid::Uuid::new_v4();
+        std::fs::write(dirs.root_launcher_dir.join("staged-launcher"), token.to_string())
+            .map_err(|err| err.to_string())?;
+        let staged = stage_with_token(&exe, &bytes, token).map_err(|err| err.to_string())?;
+        let staged = scopeguard::guard(staged, |path| { let _ = std::fs::remove_file(path); });
+        crate::handoff::prepare(exe, staged.to_path_buf(), &bytes, &dirs.root_launcher_dir, update.new_version.to_string())?;
+        let _ = scopeguard::ScopeGuard::into_inner(staged);
+        return Ok(());
+    }
     match update.install_type {
-        UpdateInstallType::AppImage(appimage) => {
-            let Some(filename) = appimage.file_name() else {
-                return Err("Appimage path has no filename".into());
-            };
-
-            // This is temporary to address pre-3.3.0 including the version inside the filename
-            // This should be removed at some point in the near future
-            let new_filename = replace_os_str(filename, &format!("-{}", &update.old_version), "");
-            let new_appimage = appimage.with_file_name(new_filename);
-
-            replace_exe(appimage, new_appimage, &bytes, dirs)?;
-        },
+        UpdateInstallType::AppImage(appimage) => replace_exe(appimage, &bytes, dirs)?,
         UpdateInstallType::Executable => {
-            let Ok(current_exe) = std::env::current_exe() else {
-                return Err("Unable to determine current exe path".into());
-            };
-
-            let Some(filename) = current_exe.file_name() else {
-                return Err("Current exe path has no filename".into());
-            };
-
-            // This is temporary to address pre-3.3.0 including the version inside the filename
-            // This should be removed at some point in the near future
-            let new_filename = replace_os_str(filename, &format!("-{}", &update.old_version), "");
-            let new_exe = current_exe.with_file_name(new_filename);
-
-            replace_exe(current_exe, new_exe, &bytes, dirs)?;
+            let current_exe = std::env::current_exe().map_err(|_| "Could not determine the launcher path.")?;
+            replace_exe(current_exe, &bytes, dirs)?;
         },
         UpdateInstallType::App(current_app_folder) => {
             let mut temp_extract = dirs.temp_dir.join(format!("app_unpack_{}", rand::thread_rng().next_u64()));
@@ -291,176 +412,62 @@ fn validate_and_install_update(
     Ok(())
 }
 
-fn add_new_extension(path: &Path) -> PathBuf {
-    let mut new_exe_data = path.with_added_extension(format!("{}.new", rand::thread_rng().next_u64()));
-    while new_exe_data.exists() {
-        log::warn!("Randomly generated new_exe_data file exists... what are the chances? ({:?})", new_exe_data);
-        new_exe_data = path.with_added_extension(format!("{}.new", rand::thread_rng().next_u64()));
-    }
-    return new_exe_data;
+fn stage_executable(exe: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
+    stage_with_token(exe, data, uuid::Uuid::new_v4())
 }
 
-fn write_new_exe_temp(new_exe: &Path, data: &[u8], dirs: &LauncherDirectories) -> Result<PathBuf, String> {
-    let new_exe_data = add_new_extension(new_exe);
+fn stage_with_token(exe: &Path, data: &[u8], token: uuid::Uuid) -> std::io::Result<PathBuf> {
+    use std::io::Write;
 
-    let Err(err) = std::fs::write(&new_exe_data, data) else {
-        return Ok(new_exe_data);
-    };
-
-    if err.kind() != std::io::ErrorKind::PermissionDenied {
-        log::error!("Error while writing new executable: {}", err);
-        return Err("Error while writing new executable, see logs for more details".into());
-    }
-
-    let new_exe_data = add_new_extension(&dirs.temp_dir.join("new_exe_data"));
-
-    if let Err(err) = std::fs::write(&new_exe_data, data) {
-        log::error!("Error while writing new executable: {}", err);
-        return Err("Error while writing new executable, see logs for more details".into());
-    }
-
-    Ok(new_exe_data)
-}
-
-fn replace_exe(old_exe: PathBuf, new_exe: PathBuf, data: &[u8], dirs: &LauncherDirectories) -> Result<(), String> {
-    let new_exe_temp = write_new_exe_temp(&new_exe, data, dirs)?;
-
+    let path = exe.with_added_extension(format!("{token}.new"));
+    let mut file = std::fs::File::create_new(&path)?;
+    let staged = scopeguard::guard(path, |path| {
+        let _ = std::fs::remove_file(path);
+    });
+    file.write_all(data)?;
     #[cfg(unix)]
     {
-        let result = move_new_exe_into(old_exe, new_exe, &new_exe_temp);
-        _ = std::fs::remove_file(new_exe_temp);
-        return result;
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
+    file.sync_all()?;
+    Ok(scopeguard::ScopeGuard::into_inner(staged))
+}
+
+fn replace_exe(exe: PathBuf, data: &[u8], dirs: &LauncherDirectories) -> Result<(), String> {
+    #[cfg(unix)]
+    let exe = exe.canonicalize().map_err(|error| error.to_string())?;
+    let staged = match stage_executable(&exe, data) {
+        Ok(path) => path,
+        #[cfg(unix)]
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            stage_executable(&dirs.temp_dir.join("launcher"), data).map_err(|error| error.to_string())?
+        },
+        Err(error) => return Err(format!("Could not write to the launcher installation folder: {error}")),
+    };
+    let staged = scopeguard::guard(staged, |path| {
+        let _ = std::fs::remove_file(path);
+    });
     #[cfg(windows)]
     {
-        let result = launch_update_helper(old_exe, new_exe, &new_exe_temp);
-        if result.is_err() {
-            _ = std::fs::remove_file(new_exe_temp);
-        }
-        return result;
+        crate::handoff::install_manual(&exe, &staged, &dirs.root_launcher_dir)
+            .map_err(|error| format!("Could not replace Aurora Launcher: {error}"))?;
     }
-}
-
-fn try_canonicalize(path: &Path) -> Option<PathBuf> {
-    let canonical = path.canonicalize().ok()?;
-
-    if cfg!(windows) {
-        let path_bytes = path.as_os_str().as_encoded_bytes();
-        let canonical_bytes = canonical.as_os_str().as_encoded_bytes();
-        if canonical_bytes.len() == path_bytes.len()+4
-            && &canonical_bytes[..4] == b"\\\\?\\"
-            && &canonical_bytes[4..] == path_bytes
-        {
-            None
+    #[cfg(unix)]
+    if let Err(error) = std::fs::rename(&*staged, &exe) {
+        if error.kind() != std::io::ErrorKind::PermissionDenied {
+            return Err(format!("Could not replace Aurora Launcher: {error}"));
+        }
+        // Elevation is reserved for a user-initiated update.
+        let result = if cfg!(target_os = "linux") {
+            std::process::Command::new("pkexec").arg("mv").arg("--").arg(&*staged).arg(&exe).status()
         } else {
-            Some(canonical)
+            runas::Command::new("mv").arg("--").arg(&*staged).arg(&exe).gui(true).status()
+        };
+        if !result.is_ok_and(|status| status.success()) {
+            return Err("Could not replace Aurora Launcher with elevated permissions.".into());
         }
-    } else {
-        Some(canonical)
     }
-}
-
-// Windows doesn't like replacing currently running executables, so we spawn a powershell script that waits for the
-// program to exit. Paths are passed through environment variables, never interpolated into the script.
-//
-// The launcher may already have exited by the time powershell starts, which makes Wait-Process fail, so its result
-// is ignored. The move is retried for a while because the executable can stay locked briefly after exit.
-#[cfg(windows)]
-fn launch_update_helper(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_data: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-    let mut script = format!(
-        "Wait-Process -Id {} -ErrorAction SilentlyContinue; \
-         $moved = $false; \
-         for ($i = 0; $i -lt 60; $i++) {{ \
-             try {{ Move-Item -LiteralPath $env:AURORA_UPDATE_SOURCE -Destination $env:AURORA_UPDATE_DEST -Force -ErrorAction Stop; $moved = $true; break }} \
-             catch {{ Start-Sleep -Milliseconds 500 }} \
-         }}",
-        std::process::id()
-    );
-    if old_exe_path != new_exe_path {
-        script.push_str("; if ($moved) { Remove-Item -LiteralPath $env:AURORA_UPDATE_OLD -Force }");
-    }
-
-    log::info!(
-        "Running update helper with powershell.exe: {} (source {:?}, destination {:?}, old {:?})",
-        script, new_exe_data, new_exe_path, old_exe_path
-    );
-
-    let mut command = std::process::Command::new("powershell.exe");
-    command
-        .arg("-NoProfile")
-        .arg("-NonInteractive")
-        .arg("-Command")
-        .arg(script)
-        .creation_flags(CREATE_NO_WINDOW)
-        .env("AURORA_UPDATE_SOURCE", new_exe_data)
-        .env("AURORA_UPDATE_DEST", &new_exe_path);
-    if old_exe_path != new_exe_path {
-        command.env("AURORA_UPDATE_OLD", &old_exe_path);
-    }
-
-    match command.spawn() {
-        Ok(_) => Ok(()),
-        Err(err) => {
-            log::error!("Unable to start the update helper: {}", err);
-            Err("Unable to start the update helper, see logs for more details".into())
-        },
-    }
-}
-
-#[cfg(unix)]
-fn move_new_exe_into(old_exe_path: PathBuf, new_exe_path: PathBuf, new_exe_data: &Path) -> Result<(), String> {
-    let old_exe_path = try_canonicalize(&old_exe_path).unwrap_or(old_exe_path);
-    let new_exe_path = try_canonicalize(&new_exe_path).unwrap_or(new_exe_path);
-
-    if let Err(err) = std::fs::rename(&new_exe_data, &new_exe_path) {
-        if err.kind() == std::io::ErrorKind::PermissionDenied {
-            log::info!("Permission denied while trying to update executable, need to elevate");
-
-            // Paths are passed as positional parameters, never interpolated into the script
-            let mut script = String::from(r#"mv -f -- "$1" "$2" && chmod +x -- "$2""#);
-            let mut args: Vec<&OsStr> = vec![new_exe_data.as_os_str(), new_exe_path.as_os_str()];
-            if old_exe_path != new_exe_path {
-                script.push_str(r#" && rm -f -- "$3""#);
-                args.push(old_exe_path.as_os_str());
-            }
-
-            // todo: replace runas with workspace command crate
-            let result = if cfg!(target_os = "linux") {
-                log::info!("Running with pkexec: {} {:?}", script, args);
-                std::process::Command::new("pkexec").arg("sh").arg("-c").arg(&script).arg("sh").args(&args).status()
-            } else {
-                log::info!("Running with runas: {} {:?}", script, args);
-                runas::Command::new("sh").arg("-c").arg(&script).arg("sh").args(&args).gui(true).status()
-            };
-
-            match result {
-                Ok(status) if status.success() => {
-                    return Ok(())
-                },
-                Ok(status) => {
-                    log::error!("Error completing elevated executable install: {}", status);
-                    return Err("Error completing elevated executable installation, see logs for more details".into());
-                },
-                Err(err) => {
-                    log::error!("Error completing elevated executable install: {}", err);
-                    return Err("Error completing elevated executable installation, see logs for more details".into());
-                },
-            }
-        }
-
-        return Err(format!("Error while updating executable file: {:?}", err).into());
-    }
-
-    if old_exe_path != new_exe_path {
-        _ = std::fs::remove_file(&old_exe_path);
-    }
-
-    use std::os::unix::fs::PermissionsExt;
-    _ = std::fs::set_permissions(&new_exe_path, std::fs::Permissions::from_mode(0o755));
-
     Ok(())
 }
 
@@ -549,28 +556,6 @@ fn install_app_update(current_app_folder: PathBuf, bytes: &[u8], temp_extract: &
     Ok(())
 }
 
-fn replace_os_str(input: &OsStr, from: &str, to: &str) -> OsString {
-    let encoded = input.as_encoded_bytes();
-
-    let from_bytes = from.as_bytes();
-    let to_bytes = to.as_bytes();
-
-    let mut new_encoded = Vec::new();
-    let mut index = 0;
-    while index < encoded.len() {
-        if encoded[index..].starts_with(from_bytes) {
-            new_encoded.extend_from_slice(to_bytes);
-            index += from_bytes.len();
-        } else {
-            new_encoded.push(encoded[index]);
-            index += 1;
-        }
-    }
-
-    // SAFETY: We construct new_encoded from a mixture of encoded and valid utf-8
-    unsafe { OsString::from_encoded_bytes_unchecked(new_encoded) }
-}
-
 fn find_child_with_extension(folder: &Path, extension: &OsStr) -> std::io::Result<Option<PathBuf>> {
     let read_dir = std::fs::read_dir(folder)?;
 
@@ -592,6 +577,47 @@ mod tests {
     use schema::pandora_update::UpdateManifestExe;
     use std::{num::NonZeroU32, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_failed_start_only_blocks_that_version_and_a_changed_cache_is_rejected() {
+        let root = std::env::temp_dir().join(format!("aurora-rejected-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = scopeguard::guard(&root, |p| { let _ = std::fs::remove_dir_all(p); });
+        let cache = root.join("launcher-update.cache");
+        let update = fixture("unused".into(), 4);
+        std::fs::write(&cache, b"data").unwrap();
+        assert_eq!(cached_bytes(&cache, &update).unwrap(), b"data");
+        std::fs::write(&cache, b"edit").unwrap();
+        assert!(cached_bytes(&cache, &update).is_none());
+        assert!(!rejected(&root, "3.4.0"));
+        std::fs::write(root.join("launcher-update-rejected"), "3.4.0").unwrap();
+        assert!(rejected(&root, "3.4.0"));
+        assert!(!rejected(&root, "3.4.1"));
+    }
+
+    #[test]
+    fn retry_delay_is_specific_to_one_version_and_expires() {
+        let path = std::env::temp_dir().join(format!("aurora-attempt-{}", uuid::Uuid::new_v4()));
+        let cleanup = scopeguard::guard(path.as_path(), |p| { let _ = std::fs::remove_file(p); });
+        assert!(!recently_attempted(&cleanup, "3.1.2"));
+        std::fs::write(&path, "3.1.2").unwrap();
+        assert!(recently_attempted(&path, "3.1.2"));
+        assert!(!recently_attempted(&path, "3.1.3"));
+        std::fs::File::options().write(true).open(&path).unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600)).unwrap();
+        assert!(!recently_attempted(&path, "3.1.2"));
+    }
+
+    #[test]
+    fn only_accepts_bounded_packages_from_the_exact_official_release() {
+        let url = format!("{AURORA_REPOSITORY_URL}/releases/download/v3.4.0/Aurora.Launcher_3.4.0_x64-portable.exe");
+        assert!(official_package("3.4.0", &url, 80_000_000));
+        assert!(!official_package("3.4.1", &url, 100));
+        assert!(!official_package("3.4.0", &url.replace("github.com", "other.example"), 100));
+        assert!(!official_package("3.4.0", &format!("{url}/../file"), 100));
+        assert!(!official_package("3.4.0", &url, 0));
+        assert!(!official_package("3.4.0", &url, usize::MAX));
+    }
 
     fn fixture(url: String, size: usize) -> UpdatePrompt {
         UpdatePrompt {

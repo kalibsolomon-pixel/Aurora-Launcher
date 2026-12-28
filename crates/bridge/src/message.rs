@@ -533,6 +533,15 @@ pub enum MessageToBackend {
         id: InstanceID,
         path: PathBuf
     },
+    UpdateWindowReady,
+    ConfigureUpdates {
+        manual: bool,
+        startup: bool,
+    },
+    ReleaseNotes {
+        refresh: bool,
+        channel: tokio::sync::oneshot::Sender<Vec<aurora::news::ProductNews>>,
+    },
     InstallUpdate {
         update: UpdatePrompt,
         modal_action: ModalAction,
@@ -697,6 +706,7 @@ pub enum MessageToFrontend {
     SkinLibraryUpdated {
         skin_library: SkinLibrary,
     },
+    RestartForUpdate,
     UpdateAvailable {
         update: UpdatePrompt,
     },
@@ -750,6 +760,8 @@ pub struct SyncState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BridgeNotificationType {
+    InstallerRequired,
+    Updated,
     Success,
     Info,
     Error,

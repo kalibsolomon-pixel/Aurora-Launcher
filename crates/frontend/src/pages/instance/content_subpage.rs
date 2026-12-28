@@ -32,9 +32,8 @@ pub struct InstanceContentSubpage {
     content: Entity<Option<Arc<[InstanceContentSummary]>>>,
     sort_dropdown: Entity<SelectState<NamedDropdown<InstanceContentSortKey>>>,
 
-    needs_update_check: bool,
-    update_count: usize,
-
+    // Calculate once per content change. Toggling update mode only switches the displayed count.
+    update_counts: UpdateCounts,
     aurora_status: Option<AuroraInstanceStatus>,
     _aurora_status_task: Task<()>,
     bisect_state: Option<BisectState>,
@@ -183,11 +182,11 @@ impl InstanceContentSubpage {
             content_folder,
         );
 
-        let (needs_update_check, update_count) = if let Some(new_content) = content.read(cx) {
+        let update_counts = if let Some(new_content) = content.read(cx) {
             content_list_delegate.set_content(new_content, cx);
-            calculate_update_count(instance_loader, instance_version, new_content)
+            UpdateCounts::for_content(instance_loader, instance_version, new_content)
         } else {
-            (false, 0)
+            UpdateCounts::default()
         };
 
         let sort_dropdown = cx.new(|cx| {
@@ -206,12 +205,11 @@ impl InstanceContentSubpage {
         cx.observe(&instance_entry, |_, _, cx| cx.notify()).detach();
 
         cx.observe_in(&content, window, |page, content, window, cx| {
-            if let Some(new_content) = content.read(cx) {
-                let (needs_update_check, update_count) = calculate_update_count(page.instance_loader, page.instance_version, new_content);
-                page.needs_update_check = needs_update_check;
-                page.update_count = update_count;
-            }
-
+            page.update_counts = UpdateCounts::for_content(
+                page.instance_loader,
+                page.instance_version,
+                content.read(cx).as_deref().unwrap_or_default(),
+            );
             page.content_list.update(cx, |list, cx| {
                 if let Some(new_content) = content.read(cx) {
                     list.delegate_mut().set_content(new_content, cx);
@@ -265,8 +263,7 @@ impl InstanceContentSubpage {
             updating,
             content,
             sort_dropdown,
-            needs_update_check,
-            update_count,
+            update_counts,
             aurora_status: None,
             _aurora_status_task: Task::ready(()),
             bisect_state: None,
@@ -676,23 +673,39 @@ impl InstanceContentSubpage {
     }
 }
 
-fn calculate_update_count(loader: Loader, version: Ustr, content: &Arc<[InstanceContentSummary]>) -> (bool, usize) {
-    let mut update_count = 0;
+#[derive(Default)]
+struct UpdateCounts {
+    other: usize,
+    aurora: usize,
+    aurora_unchecked: bool,
+}
 
-    for content in content.iter() {
-        let status = content.update.status_if_matches(loader, version.as_str());
-        match status {
-            bridge::instance::ContentUpdateStatus::Unknown => {
-                return (true, 0);
-            },
-            bridge::instance::ContentUpdateStatus::Modrinth | bridge::instance::ContentUpdateStatus::Curseforge | bridge::instance::ContentUpdateStatus::Aurora => {
-                update_count += 1;
-            },
-            _ => {},
+impl UpdateCounts {
+    fn for_content(loader: Loader, version: Ustr, content: &[InstanceContentSummary]) -> Self {
+        use bridge::instance::ContentUpdateStatus;
+        let mut counts = Self::default();
+        for item in content {
+            let managed = item.content_summary.id.as_deref().and_then(aurora::Product::from_mod_id).is_some();
+            match item.update.status_if_matches(loader, version.as_str()) {
+                ContentUpdateStatus::Unknown if managed => counts.aurora_unchecked = true,
+                ContentUpdateStatus::Unknown => return Self::default(),
+                ContentUpdateStatus::Aurora => counts.aurora += 1,
+                ContentUpdateStatus::Modrinth | ContentUpdateStatus::Curseforge => counts.other += 1,
+                _ => {},
+            }
         }
+        counts
     }
 
-    (false, update_count)
+    fn visible(&self, manual: bool) -> usize {
+        if !manual {
+            self.other
+        } else if self.aurora_unchecked {
+            0
+        } else {
+            self.aurora + self.other
+        }
+    }
 }
 
 impl Render for InstanceContentSubpage {
@@ -712,6 +725,7 @@ impl Render for InstanceContentSubpage {
 
         use crate::aurora_ui::{components, tokens::*};
 
+        let update_count = self.update_counts.visible(InterfaceConfig::get(cx).manual_updates);
         let self_entity = cx.entity();
         let mods_locked = matches!(self.content_type, ContentType::Mods)
             && (!self.instance_stopped(cx) || self.bisect_busy || self.bisect_state.is_some());
@@ -728,12 +742,12 @@ impl Render for InstanceContentSubpage {
                         row.child(div().text_sm().text_color(cx.theme().muted_foreground).child(count.to_string()))
                     }),
             )
-            .when(!self.needs_update_check && self.update_count > 0, |this| {
+            .when(update_count > 0, |this| {
                 this.child(Button::new("update_all")
                     .label(match self.content_type {
-                        ContentType::Mods => t::instance::content::update_all_mods(self.update_count),
-                        ContentType::ResourcePacks => t::instance::content::update_all_resourcepacks(self.update_count),
-                        ContentType::Shaders => t::instance::content::update_all_shaders(self.update_count),
+                        ContentType::Mods => t::instance::content::update_all_mods(update_count),
+                        ContentType::ResourcePacks => t::instance::content::update_all_resourcepacks(update_count),
+                        ContentType::Shaders => t::instance::content::update_all_shaders(update_count),
                     })
                     .primary()
                     .compact()
@@ -746,7 +760,9 @@ impl Render for InstanceContentSubpage {
                                 for summary in content.iter() {
                                     let status = summary.update.status_if_matches(page.instance_loader, page.instance_version.as_str());
                                     if status == bridge::instance::ContentUpdateStatus::Aurora {
-                                        first_aurora_update.get_or_insert(summary.id);
+                                        if InterfaceConfig::get(cx).manual_updates {
+                                            first_aurora_update.get_or_insert(summary.id);
+                                        }
                                     } else if summary.update.can_update(page.instance_loader, page.instance_version.as_str()) {
                                         crate::root::update_single_mod(page.instance, summary.id, summary.filename_hash, &page.updating, &page.backend_handle, window, cx);
                                     }

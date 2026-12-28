@@ -29,7 +29,7 @@ static RESTORE_POINT_LOCK: Mutex<()> = Mutex::new(());
 
 /// The game folders a restore point captures. Nothing else in the instance is read or changed.
 pub const CAPTURED_TREES: [&str; 2] = ["mods", "config"];
-/// Restore points kept per instance; the oldest are pruned with their unreferenced objects.
+/// Restore points kept per instance in each category (manual and automatic); the oldest are pruned with their unreferenced objects.
 pub const MAX_RESTORE_POINTS: usize = 10;
 const MAX_FILES: usize = 20_000;
 const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -522,7 +522,7 @@ fn create_locked(
     Ok(summary)
 }
 
-/// Removes the oldest restore points beyond `keep`, then every object no manifest references, and stale temp files.
+/// Removes the oldest restore points beyond `keep` per category, then every object no manifest references, and stale temp files.
 pub fn prune(instance_root: &Path, keep: usize) -> Result<usize, RestorePointError> {
     let _guard = RESTORE_POINT_LOCK.lock().map_err(failed)?;
     prune_locked(instance_root, keep)
@@ -530,13 +530,19 @@ pub fn prune(instance_root: &Path, keep: usize) -> Result<usize, RestorePointErr
 
 fn prune_locked(instance_root: &Path, keep: usize) -> Result<usize, RestorePointError> {
     let manifests = load_manifests(instance_root)?;
-    let excess = manifests.len().saturating_sub(keep);
+    let mut remaining = [keep; 2];
+    let (kept, expired): (Vec<_>, Vec<_>) = manifests.into_iter().rev().partition(|point| {
+        let budget = &mut remaining[usize::from(point.reason.is_automatic())];
+        let retain = *budget > 0;
+        *budget = budget.saturating_sub(1);
+        retain
+    });
     let points = points_dir(instance_root);
-    for manifest in &manifests[..excess] {
+    for manifest in &expired {
         fs::remove_file(points.join(format!("{}.json", manifest.id))).map_err(failed)?;
     }
-    collect_garbage(instance_root, &manifests[excess..])?;
-    Ok(excess)
+    collect_garbage(instance_root, &kept)?;
+    Ok(expired.len())
 }
 
 fn collect_garbage(instance_root: &Path, kept: &[Manifest]) -> Result<(), RestorePointError> {
@@ -980,6 +986,19 @@ mod tests {
         assert!(delete(&fixture.root, "..").is_err());
         let outside = fixture.root.parent().unwrap().join("elsewhere");
         assert!(create(&fixture.root, &outside, RestoreReason::Manual, None).is_err());
+    }
+
+    #[test]
+    fn automatic_points_never_evict_manual_points() {
+        let fixture = Fixture::new("rp-independent");
+        let manual = create(&fixture.root, &fixture.game, RestoreReason::Manual, None).unwrap();
+        for index in 0..=MAX_RESTORE_POINTS {
+            fs::write(fixture.game.join("config/aurora.json"), index.to_string()).unwrap();
+            create(&fixture.root, &fixture.game, RestoreReason::BeforeAuroraUpdate, None).unwrap();
+        }
+        let points = list(&fixture.root).unwrap();
+        assert_eq!(points.len(), MAX_RESTORE_POINTS + 1);
+        assert!(points.iter().any(|point| point.id == manual.id));
     }
 
     #[test]

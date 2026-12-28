@@ -4,7 +4,7 @@ use bridge::{
     handle::BackendHandle,
     message::{LauncherShortcutLocation, MessageToBackend},
 };
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 use gpui_component::{
     Disableable, Sizable, WindowExt,
     button::Button,
@@ -59,9 +59,30 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         ..Default::default()
                     },
                     SettingItem {
-                        title: t::aurora::launcher_updates,
-                        description: t::aurora::launcher_updates_desc,
-                        widget: SettingItemWidget::Any(Rc::new(move |_, cx| manual_update_check_button(checking_update.clone(), cx))),
+                        title: t::aurora::manual_updates,
+                        description: t::aurora::manual_updates_desc,
+                        widget: SettingItemWidget::Any(Rc::new(move |_, cx| {
+                            let manual = InterfaceConfig::get(cx).manual_updates;
+                            h_flex()
+                                .flex_wrap()
+                                .justify_end()
+                                .gap_2()
+                                .when(manual, |row| row.child(manual_update_check_button(checking_update.clone(), cx)))
+                                .child(
+                                    Switch::new("manual-updates")
+                                        .accessibility_label(t::aurora::manual_updates())
+                                        .checked(manual)
+                                        .on_click(cx.listener(|root, manual, _, cx| {
+                                            InterfaceConfig::get_mut(cx).manual_updates = *manual;
+                                            root.backend_handle.send(MessageToBackend::ConfigureUpdates {
+                                                manual: *manual,
+                                                startup: false,
+                                            });
+                                            cx.refresh_windows();
+                                        })),
+                                )
+                                .into_any_element()
+                        })),
                         ..Default::default()
                     },
                     SettingItem {
@@ -302,6 +323,9 @@ fn manual_update_check_button(checking_state: Rc<Cell<bool>>, cx: &mut Context<S
                 checking_state.set(false);
                 _ = this.update_in(cx, |_, window, cx| {
                     cx.notify();
+                    if !InterfaceConfig::get(cx).manual_updates {
+                        return;
+                    }
                     let (kind, message): (NotificationType, SharedString) = match result {
                         Ok(Ok(Some(update))) => {
                             crate::modals::update_prompt::open_update_prompt(update, backend, window, cx);

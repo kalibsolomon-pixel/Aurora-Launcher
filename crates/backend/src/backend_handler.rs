@@ -28,6 +28,15 @@ async fn send_preview<T>(mut channel: tokio::sync::oneshot::Sender<T>, preview: 
 
 impl BackendState {
     pub async fn handle_message(self: &Arc<Self>, message: MessageToBackend) {
+        if matches!(&message,
+            MessageToBackend::StartInstanceByName { .. } | MessageToBackend::StartInstance { .. }
+            | MessageToBackend::CreateInstance { .. } | MessageToBackend::DuplicateInstance { .. }
+            | MessageToBackend::ExportInstance { .. } | MessageToBackend::InstallContent { .. }
+            | MessageToBackend::CreateInstanceFromFile { .. } | MessageToBackend::ImportFromOtherLauncher { .. }
+            | MessageToBackend::Login { .. } | MessageToBackend::AddNewAccount { .. } | MessageToBackend::UnzipModpack { .. }
+        ) {
+            bridge::quit::mark_activity();
+        }
         match message {
             MessageToBackend::RequestMetadata { request, force_reload } => {
                 let meta = self.meta.clone();
@@ -308,14 +317,18 @@ impl BackendState {
                 });
             },
             MessageToBackend::DuplicateInstance { id, name, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let backend = self.clone();
                 tokio::task::spawn(async move {
+                    let _job = _job;
                     crate::duplicate::duplicate_instance(backend, id, &name, modal_action).await;
                 });
             },
             MessageToBackend::ExportInstance { id, format, options, output, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let backend = self.clone();
                 tokio::task::spawn(async move {
+                    let _job = _job;
                     crate::export::export_instance(backend, id, format, options, output, modal_action).await;
                 });
             },
@@ -761,15 +774,18 @@ impl BackendState {
                 self.download_all_metadata().await;
             },
             MessageToBackend::InstallContent { content, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let this = self.clone();
 
                 tokio::spawn(async move {
+                    let _job = _job;
                     this.install_content(content, modal_action.clone()).await;
                     modal_action.set_finished();
                     this.send.send(MessageToFrontend::Refresh);
                 });
             },
             MessageToBackend::CreateInstanceFromFile { file, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let metadata = self.mod_metadata_manager.clone();
                 let source = file.clone();
                 let scan = self.gameplay.run_file_work(move |_| metadata.get_path(&source));
@@ -832,6 +848,7 @@ impl BackendState {
                 let this = self.clone();
 
                 tokio::spawn(async move {
+                    let _job = _job;
                     this.install_content(content_install, modal_action.clone()).await;
                     modal_action.set_finished();
                     this.send.send(MessageToFrontend::Refresh);
@@ -928,6 +945,10 @@ impl BackendState {
                             let tracker = &tracker;
                             let this_ref = &this;
                             let aurora_product = summary.content_summary.id.as_deref().and_then(aurora::Product::from_mod_id);
+                            if aurora_product.is_some() && !this_ref.manual_updates.load(Ordering::Acquire) {
+                                tracker.add_count(1);
+                                continue;
+                            }
                             futures.push(async move {
                                 if let Some(product) = aurora_product {
                                     let installed = &summary.content_summary.version_str;
@@ -1267,6 +1288,7 @@ impl BackendState {
                 self.send.send(MessageToFrontend::Refresh);
             },
             MessageToBackend::UnzipModpack { id, content_id, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let (summary, loader, minecraft_version, dot_minecraft_dir, mods_dir) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     let Some((summary, _)) = instance.try_get_content(content_id) else {
                         return;
@@ -1902,8 +1924,10 @@ impl BackendState {
                 });
             },
             MessageToBackend::AddNewAccount { modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let this = self.clone();
                 tokio::spawn(async move {
+                    let _job = _job;
                     this.login_flow(&modal_action, None, true).await;
                     modal_action.set_finished();
                 });
@@ -2179,6 +2203,21 @@ impl BackendState {
                     }
                 });
             },
+            MessageToBackend::UpdateWindowReady => {
+                crate::handoff::window_ready(&self.directories.root_launcher_dir);
+            },
+            MessageToBackend::ConfigureUpdates { manual, startup } => {
+                self.manual_updates.store(manual, Ordering::Release);
+                if startup {
+                    tokio::spawn(crate::update::startup(self.clone(), manual));
+                }
+            },
+            MessageToBackend::ReleaseNotes { channel, refresh } => {
+                let client = self.http_client_provider.client();
+                tokio::spawn(async move {
+                    send_preview(channel, aurora::news::fetch(&client, refresh)).await;
+                });
+            },
             MessageToBackend::InstallUpdate { update, modal_action } => {
                 tokio::task::spawn(crate::update::install_update(
                     self.http_client_provider.clone(),
@@ -2229,6 +2268,7 @@ impl BackendState {
                 });
             },
             MessageToBackend::ImportFromOtherLauncher { launcher, import_job, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 crate::launcher_import::import_from_other_launcher(self, launcher, import_job, modal_action).await;
             },
             MessageToBackend::GetAccountSkin { account, result } => {
@@ -2595,8 +2635,10 @@ impl BackendState {
                 SkinManager::skin_added(&self);
             },
             MessageToBackend::Login { account, modal_action } => {
+                let Some(_job) = self.quit_coordinator.start_job() else { return };
                 let this = self.clone();
                 tokio::spawn(async move {
+                    let _job = _job;
                     this.login_flow(&modal_action, Some(account), true).await;
                     modal_action.set_finished();
                 });
@@ -2671,10 +2713,12 @@ impl BackendState {
         modal_action: ModalAction,
         benchmark: Option<crate::benchmark::BenchmarkLaunch>,
     ) {
-        let Ok(maintenance) = self.maintenance.try_acquire() else {
-            modal_action.set_finished_with_error("Wait for the active maintenance operation before launching Minecraft.".into());
+        let Some(Ok(maintenance)) = modal_action.cancellable_download(self.maintenance.acquire()).await else {
             return;
         };
+        if modal_action.has_requested_cancel() || self.should_quit.load(Ordering::Acquire) {
+            return;
+        }
         let keepalive = KeepAlive::new();
 
         let (instance_name, dot_minecraft, mut configuration) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {

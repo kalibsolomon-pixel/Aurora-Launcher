@@ -208,6 +208,11 @@ impl BackendState {
     }
 }
 
+pub(crate) enum UpdatePolicy {
+    Reviewed(AuroraConflictResolution),
+    Automatic { installed: ReleaseAsset, target: [u8; 32] },
+}
+
 /// A verified newer release for one installed Aurora Client or Ephemera JAR.
 pub struct AuroraUpdate {
     pub product: Product,
@@ -228,13 +233,20 @@ impl BackendState {
         fabric_api: Option<&str>,
     ) -> ContentUpdateAction {
         let name = product.display_name();
+        let report = |message: String| {
+            if self.manual_updates.load(std::sync::atomic::Ordering::Acquire) {
+                self.send.send_warning(message);
+            } else {
+                log::warn!("{message}");
+            }
+        };
         // Pandora displays mod versions with a "v" prefix; Fabric versions never start with one.
         let installed_version = installed_version.strip_prefix('v').unwrap_or(installed_version);
         let fabric_api = fabric_api.map(|version| version.strip_prefix('v').unwrap_or(version));
         let java_major = match self.java_major_for(minecraft).await {
             Ok(java_major) => java_major,
             Err(error) => {
-                self.send.send_warning(format!("Could not check {name} for updates: {error}"));
+                report(format!("Could not check {name} for updates: {error}"));
                 return ContentUpdateAction::ErrorNotFound;
             },
         };
@@ -264,13 +276,14 @@ impl BackendState {
             })),
             Ok(Discovery::UpToDate) => ContentUpdateAction::AlreadyUpToDate,
             Ok(Discovery::Incompatible { version, reason }) => {
-                self.send
-                    .send_info(format!("{name} {version} is available but can't be used here: {reason}"));
+                if self.manual_updates.load(std::sync::atomic::Ordering::Acquire) {
+                    self.send.send_info(format!("{name} {version} is available but can't be used here: {reason}"));
+                }
                 ContentUpdateAction::AlreadyUpToDate
             },
             Ok(Discovery::NoRelease) => ContentUpdateAction::ErrorNotFound,
             Err(error) => {
-                self.send.send_warning(format!("Could not check {name} for updates: {error}"));
+                report(format!("Could not check {name} for updates: {error}"));
                 ContentUpdateAction::ErrorNotFound
             },
         }
@@ -398,7 +411,7 @@ impl BackendState {
         modal_action: ModalAction,
     ) {
         match self
-            .try_apply_aurora_update_inner(instance_id, content_id, conflict_resolution, &modal_action)
+            .try_apply_aurora_update_inner(instance_id, content_id, UpdatePolicy::Reviewed(conflict_resolution), &modal_action)
             .await
         {
             Ok(()) => modal_action.set_finished(),
@@ -449,7 +462,7 @@ impl BackendState {
         self: &Arc<Self>,
         instance_id: InstanceID,
         content_id: InstanceContentID,
-        conflict_resolution: AuroraConflictResolution,
+        policy: UpdatePolicy,
         modal_action: &ModalAction,
     ) -> Result<(), String> {
         let (update, old, loader, minecraft, pinned_loader, root_path, mods_dir) =
@@ -471,13 +484,17 @@ impl BackendState {
         tracker.set_finished(ProgressTrackerFinishType::Fast);
         let (jar, loader_upgrade) = prepared.ok_or("Update cancelled.")??;
 
+        // Wait outside the file worker pool, then revalidate the instance under the permit.
+        let maintenance = modal_action.cancellable_download(self.maintenance.clone().acquire_owned())
+            .await.ok_or("Update cancelled.")?.map_err(|_| "Launcher is shutting down.")?;
+
         let this = self.clone();
         let cancel = modal_action.request_cancel.clone();
         self.gameplay.run_file_work(move |_| {
             if cancel.is_cancelled() {
                 return Err("Update cancelled.".into());
             }
-            let _maintenance = this.maintenance.try_acquire().map_err(|_| "Another maintenance operation is active.")?;
+            let _maintenance = maintenance;
             let (current_update, current, current_loader, current_minecraft, current_pin, current_root, current_mods) =
                 this.pending_aurora_update(instance_id, content_id)?;
             if current_update.asset.sha256 != jar.sha256 || current.path != old.path || current.enabled != old.enabled
@@ -491,7 +508,6 @@ impl BackendState {
             if this.benchmarking.lock().contains(&instance_id) {
                 return Err("A benchmark is running on this instance.".into());
             }
-            this.create_automatic_restore_point(instance_id, aurora::restore_points::RestoreReason::BeforeAuroraUpdate)?;
             if old.path.parent() != Some(mods_dir.as_path())
                 || !fs::symlink_metadata(&old.path).is_ok_and(|meta| meta.is_file() && !is_reparse_or_symlink(&meta))
                 || !matches!(crate::fs::check_sha1_hash(&old.path, old.content_summary.hash), Ok(true))
@@ -503,6 +519,34 @@ impl BackendState {
             let updated_file_name = managed_filename(update.product, &update.version, old.enabled)?;
             let previous_version = old.content_summary.version_str.strip_prefix('v')
                 .unwrap_or(&old.content_summary.version_str).to_owned();
+            // Closing the last window must never cut a file swap or its rollback short.
+            let vote = this.quit_coordinator.try_fork().ok_or("Aurora Launcher is closing.")?;
+            let _vote = scopeguard::guard(vote, |vote| vote.set_can_quit(true));
+            if let UpdatePolicy::Automatic { installed, target } = &policy {
+                if !this.automatic_updates_active()
+                    || aurora::rollback::skipped_version(&root_path, update.product)
+                        .map_err(|error| error.to_string())?.as_ref() == Some(&update.version)
+                    || *target != jar.sha256
+                    || previous_file_name != managed_filename(update.product, &previous_version, old.enabled)?
+                    || !matches!(aurora::bisect::load(&root_path), Ok(None))
+                    || !check_jar_bytes(&old.path, installed.size, installed.sha256).unwrap_or(false)
+                {
+                    return Err("The installed mod could not be confirmed for automatic replacement.".into());
+                }
+                // Avoid creating a new restore point on every startup for a known conflict.
+                if old.enabled {
+                    let info = aurora::jar::inspect(&jar.path).map_err(|error| error.to_string())?;
+                    let existing = conflicts::scan_mods_dir(&mods_dir);
+                    require_fabric_api(update.product, &info, &existing)?;
+                    if let Some(conflict) = candidate_conflicts(update.product, &existing, &info)
+                        .into_iter()
+                        .find(|conflict| conflict.file_name != previous_file_name)
+                    {
+                        return Err(format!("{} conflicts with this update. Review it in Mods.", conflict.file_name));
+                    }
+                }
+            }
+            this.create_automatic_restore_point(instance_id, aurora::restore_points::RestoreReason::BeforeAuroraUpdate)?;
             let target = mods_dir.join(&updated_file_name);
             install_verified_jar(&jar, &target)?;
             let new_file = scopeguard::guard(target, |path| remove_transaction_file(&path));
@@ -514,10 +558,19 @@ impl BackendState {
             } else {
                 Vec::new()
             };
-            let disabled = disable_conflicts(&mods_dir, conflicts.into_iter().filter(|conflict| {
+            let others = conflicts.into_iter().filter(|conflict| {
                 conflict.file_name != previous_file_name && conflict.file_name != updated_file_name
-                    && (conflict.kind == ConflictKind::DuplicateMod || conflict_resolution == AuroraConflictResolution::DisableConflicts)
-            }))?;
+            });
+            let mut to_disable = Vec::new();
+            for conflict in others {
+                match policy {
+                    UpdatePolicy::Automatic { .. } => return Err(format!("{} conflicts with this update. Review it in Mods.", conflict.file_name)),
+                    UpdatePolicy::Reviewed(choice) if conflict.kind == ConflictKind::DuplicateMod
+                        || choice == AuroraConflictResolution::DisableConflicts => to_disable.push(conflict),
+                    _ => {},
+                }
+            }
+            let disabled = disable_conflicts(&mods_dir, to_disable)?;
 
             let old_staging = mods_dir.join(format!(".aurora-{}.tmp", uuid::Uuid::new_v4()));
             fs::hard_link(&old.path, &old_staging).map_err(|err| format!("Could not stage the previous JAR: {err}"))?;
@@ -557,10 +610,12 @@ impl BackendState {
             scopeguard::ScopeGuard::into_inner(prepared_backup).commit(&root_path);
             let _ = scopeguard::ScopeGuard::into_inner(disabled);
             let _ = scopeguard::ScopeGuard::into_inner(new_file);
-            this.send.send_success(format!(
-                "Updated {} to {}. Previous {} kept for rollback.",
-                update.product.display_name(), update.version, previous_version,
-            ));
+            if matches!(policy, UpdatePolicy::Reviewed(_)) {
+                this.send.send_success(format!(
+                    "Updated {} to {}. Previous {} kept for rollback.",
+                    update.product.display_name(), update.version, previous_version,
+                ));
+            }
             tokio::task::spawn(Instance::load_content(this.clone(), instance_id, ContentFolder::Mods));
             this.prune_aurora_jar_cache(&[jar.sha256]);
             Ok(())
@@ -1300,7 +1355,7 @@ fn require_private_mods_dir(root: &Path, mods_dir: &Path) -> Result<(), String> 
     Ok(())
 }
 
-fn managed_filename(product: Product, version: &str, enabled: bool) -> Result<String, String> {
+pub(crate) fn managed_filename(product: Product, version: &str, enabled: bool) -> Result<String, String> {
     let suffix = if enabled { ".jar" } else { ".jar.disabled" };
     let name = format!("{}-{version}{suffix}", product.mod_id());
     if !SafePath::new(&name).is_some_and(|path| path.file_name() == Some(name.as_str())) {

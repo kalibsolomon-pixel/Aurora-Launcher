@@ -250,6 +250,13 @@ impl FrontendHandle {
         })
     }
 
+    pub fn send_updated(&self, message: impl Into<Arc<str>>) {
+        self.send(MessageToFrontend::AddNotification {
+            notification_type: BridgeNotificationType::Updated,
+            message: message.into(),
+        })
+    }
+
     pub fn send_success(&self, success: impl Into<Arc<str>>) {
         self.send(MessageToFrontend::AddNotification {
             notification_type: BridgeNotificationType::Success,

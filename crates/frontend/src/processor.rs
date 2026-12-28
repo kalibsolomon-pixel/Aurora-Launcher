@@ -10,6 +10,9 @@ use gpui_component::{notification::{Notification, NotificationType}, Root, Windo
 
 use crate::{entity::{DataEntities, account::AccountEntries, instance::{ContentStates, InstanceEntries}, metadata::FrontendMetadata}, interface_config::InterfaceConfig, root::LauncherRoot};
 
+pub(crate) struct PendingRestart(pub Arc<QuitCoordinator>);
+impl gpui::Global for PendingRestart {}
+
 pub struct Processor {
     data: DataEntities,
     main_window_handle: Option<AnyWindowHandle>,
@@ -212,13 +215,27 @@ impl Processor {
                         unreachable!();
                     };
 
+                    let installer = notification_type == BridgeNotificationType::InstallerRequired;
+                    let updated = notification_type == BridgeNotificationType::Updated;
                     let notification_type = match notification_type {
+                        BridgeNotificationType::InstallerRequired => NotificationType::Warning,
+                        BridgeNotificationType::Updated => NotificationType::Success,
                         BridgeNotificationType::Success => NotificationType::Success,
                         BridgeNotificationType::Info => NotificationType::Info,
                         BridgeNotificationType::Error => NotificationType::Error,
                         BridgeNotificationType::Warning => NotificationType::Warning,
                     };
                     let mut notification: Notification = (notification_type, SharedString::from(message)).into();
+                    if installer {
+                        notification = notification.on_click(|_, _, cx| {
+                            cx.open_url("https://github.com/kalibsolomon-pixel/Aurora-Launcher/releases/latest");
+                        });
+                    }
+                    if updated {
+                        notification = notification.on_click(|_, window, cx| {
+                            crate::root::switch_page(crate::ui::PageType::WhatsNew, &[], window, cx);
+                        });
+                    }
                     if let NotificationType::Error = notification_type {
                         notification = notification.autohide(false);
                     }
@@ -248,6 +265,21 @@ impl Processor {
                 _ = handle.update(cx, |_, window, _| {
                     window.refresh();
                 });
+            },
+            MessageToFrontend::RestartForUpdate => {
+                if InterfaceConfig::get(cx).manual_updates {
+                    return;
+                }
+                if bridge::quit::has_user_activity()
+                    || self.main_window_handle.is_none()
+                    || cx.windows().len() != 1
+                {
+                    cx.set_global(PendingRestart(self.quit_coordinator.clone()));
+                    cx.refresh_windows();
+                } else {
+                    bridge::quit::request_restart();
+                    self.quit_coordinator.set_can_quit(true);
+                }
             },
             MessageToFrontend::Quit => {
                 cx.quit();
@@ -289,6 +321,7 @@ impl Processor {
                 self.quit_coordinator.set_can_quit(false);
 
                 if let Some(handle) = self.main_window_handle {
+                    bridge::quit::mark_activity();
                     let res = handle.update(cx, |_, window, _| {
                         window.activate_window();
                     });

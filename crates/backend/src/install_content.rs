@@ -138,9 +138,13 @@ impl BackendState {
         if matches!(content.target, InstallTarget::Library) {
             return;
         }
+        let Some(Ok(permit)) = modal_action.cancellable_download(self.maintenance.clone().acquire_owned()).await else {
+            return;
+        };
         let backend = self.clone();
         let action = modal_action.clone();
         finish_install(&self.gameplay, &modal_action, move || {
+            let _permit = permit;
             backend.commit_content_install(content, action, files, icon);
         })
         .await;
@@ -259,10 +263,6 @@ impl BackendState {
         files: Vec<InstallFromContentLibrary>,
         icon: Option<bridge::message::EmbeddedOrRaw>,
     ) {
-        let Ok(_maintenance) = self.maintenance.try_acquire() else {
-            modal_action.set_finished_with_error("Another maintenance operation is active.".into());
-            return;
-        };
         let mut dot_minecraft_dir = None;
         let mut instance_running = false;
 

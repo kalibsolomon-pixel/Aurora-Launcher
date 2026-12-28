@@ -5861,10 +5861,26 @@ en = "Hue"
 en = "Saturation"
 [aurora.hsv_brightness]
 en = "Brightness"
-[aurora.launcher_updates]
-en = "Launcher updates"
-[aurora.launcher_updates_desc]
-en = "Check GitHub for a newer Aurora Launcher release"
+[aurora.manual_updates]
+en = "Manage updates manually"
+[aurora.manual_updates_desc]
+en = "Aurora updates the launcher, Aurora Client and Ephemera at startup. Launcher updates restart the app. Turn this on to choose when to update and show Update Center and rollbacks."
+[aurora.whats_new]
+en = "What's new"
+[aurora.news_loading]
+en = "Loading release notes…"
+[aurora.news_unavailable]
+en = "Release notes are unavailable right now."
+[aurora.news_no_summary]
+en = "No summary was provided for this release."
+[aurora.news_empty]
+en = "No release notes have been published yet."
+[aurora.news_full]
+en = "View release on GitHub"
+[aurora.news_earlier]
+en = "Earlier releases"
+[aurora.news_refresh]
+en = "Refresh release notes"
 [aurora.check_for_updates]
 en = "Check for updates"
 [aurora.checking_for_updates]

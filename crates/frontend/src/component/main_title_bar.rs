@@ -14,13 +14,28 @@ pub struct MainTitleBar {
 }
 
 impl RenderOnce for MainTitleBar {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         TitleBar {
             left_content: vec![
                 div().overflow_hidden().pr_8().child(self.page_path).into_any_element(),
                 self.controls
             ],
-            right_content: if let Some(update) = self.update {
+            right_content: if let Some(pending) = cx.try_global::<crate::processor::PendingRestart>()
+                .filter(|_| !crate::interface_config::InterfaceConfig::get(cx).manual_updates)
+            {
+                let coordinator = pending.0.clone();
+                vec![Button::new("restart-update")
+                    .label(if bridge::quit::restart_requested() { "Will restart when finished" } else { "Restart to update" })
+                    .primary()
+                    .compact()
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        bridge::quit::request_restart();
+                        cx.refresh_windows();
+                        coordinator.set_can_quit(true);
+                    })
+                    .into_any_element()]
+            } else if let Some(update) = self.update {
                 vec![
                     Button::new("update")
                         .label(t::system::update::available())

@@ -127,7 +127,11 @@ pub async fn import_from_other_launcher(backend: &std::sync::Arc<BackendState>, 
         OtherLauncher::Aurora2 => {
             // Copying 2.x instances is slow file work, so it runs off the backend's async threads.
             let backend = backend.clone();
-            tokio::task::spawn_blocking(move || aurora2::import_from_aurora2(&backend, import_job, modal_action));
+            let Some(_job) = backend.quit_coordinator.start_job() else { return };
+            tokio::task::spawn_blocking(move || {
+                let _job = _job;
+                aurora2::import_from_aurora2(&backend, import_job, modal_action);
+            });
         }
     }
 }

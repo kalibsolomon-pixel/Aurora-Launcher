@@ -9,3 +9,4 @@ pub mod home;
 pub mod skins_page;
 pub mod syncing_page;
 pub mod update_center;
+pub mod whats_new;

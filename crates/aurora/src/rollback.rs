@@ -84,6 +84,8 @@ pub struct RollbackEntry {
 struct RollbackManifest {
     schema_version: u32,
     entries: Vec<RollbackEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<(RollbackProduct, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -285,7 +287,7 @@ fn consume_entry(instance_root: &Path, mut manifest: RollbackManifest, index: us
     let entry = manifest.entries.remove(index);
     save_manifest(instance_root, &manifest)?;
     remove_retired_backup(instance_root, &entry);
-    if manifest.entries.is_empty() {
+    if manifest.entries.is_empty() && manifest.skipped.is_empty() {
         fs::remove_file(manifest_path(instance_root)).map_err(io_error)?;
         let _ = fs::remove_dir(rollback_dir(instance_root));
     }
@@ -297,6 +299,14 @@ fn remove_retired_backup(instance_root: &Path, entry: &RollbackEntry) {
     if matches!(regular_file(&path), Ok(true)) {
         let _ = fs::remove_file(path);
     }
+}
+
+/// Suppress only the release explicitly rolled back, until a different update is committed.
+pub fn skipped_version(instance_root: &Path, product: Product) -> Result<Option<String>, RollbackError> {
+    let target: RollbackProduct = product.into();
+    Ok(load_manifest(instance_root)?.and_then(|m| {
+        m.skipped.into_iter().find_map(|(p, version)| (p == target).then_some(version))
+    }))
 }
 
 /// Loads all recorded rollback entries for an instance. Returns an empty list if none exist.
@@ -409,8 +419,10 @@ pub fn prepare_backup(
     let mut manifest = previous_manifest.clone().unwrap_or(RollbackManifest {
         schema_version: ROLLBACK_SCHEMA_VERSION,
         entries: Vec::new(),
+        skipped: Vec::new(),
     });
     let product: RollbackProduct = params.product.into();
+    manifest.skipped.retain(|(p, _)| *p != product);
     let digest = sha256_file(existing_jar)?;
     let updated = mods_dir.join(&params.updated_file_name);
     let updated_sha256 = if updated != existing_jar && regular_file(&updated)? {
@@ -471,7 +483,7 @@ pub fn apply_rollback(
     let _guard = ROLLBACK_LOCK.lock().map_err(io_error)?;
     validate_mods_dir(instance_root, mods_dir)?;
     let target_product: RollbackProduct = product.into();
-    let manifest = load_manifest(instance_root)?
+    let mut manifest = load_manifest(instance_root)?
         .ok_or_else(|| RollbackError(format!("No rollback backup is available for {}.", product.display_name())))?;
     let Some(entry_index) = manifest.entries.iter().position(|e| e.product == target_product) else {
         return Err(RollbackError(format!("No rollback backup is available for {}.", product.display_name())));
@@ -548,6 +560,8 @@ pub fn apply_rollback(
         fs::remove_file(path).map_err(io_error)?;
     }
     let entry = entry.clone();
+    manifest.skipped.retain(|(p, _)| *p != target_product);
+    manifest.skipped.push((target_product, entry.updated_to_version.clone()));
     consume_entry(instance_root, manifest, entry_index)?;
 
     Ok(RollbackApplied {
@@ -641,7 +655,8 @@ mod tests {
         assert!(!new_path.exists());
         assert_eq!(fs::read(&user_mod).unwrap(), b"user-mod-bytes");
         assert!(load(&root).unwrap().is_empty());
-        assert!(!rollback_dir(&root).exists());
+        assert_eq!(skipped_version(&root, Product::Client).unwrap().as_deref(), Some("3.10.0"));
+        assert_eq!(skipped_version(&root, Product::Ephemera).unwrap(), None);
 
         let _ = fs::remove_dir_all(&root);
     }

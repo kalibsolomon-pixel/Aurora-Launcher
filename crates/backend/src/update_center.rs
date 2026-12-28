@@ -342,7 +342,7 @@ impl BackendState {
                         self.try_apply_aurora_update_inner(
                             item.instance,
                             content_id,
-                            conflict_resolution,
+                            crate::aurora_mods::UpdatePolicy::Reviewed(conflict_resolution),
                             &modal_action,
                         )
                         .await

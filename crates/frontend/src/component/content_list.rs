@@ -212,6 +212,7 @@ impl ContentListDelegate {
             _ => t::common::unknown(),
         };
         let update_button = match status {
+            _ if managed && !InterfaceConfig::get(cx).manual_updates => None,
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
                 if matches!(summary.content_summary.id.as_deref(), Some("aurora" | "ephemera")) {
                     // Aurora Launcher installs these itself and finds their updates with "Check for updates".
@@ -294,7 +295,10 @@ impl ContentListDelegate {
                             let delegate = this.delegate_mut();
                             if delegate.is_selected(element_id) {
                                 for summary in &delegate.content {
-                                    if delegate.is_selected(summary.filename_hash) && summary.update.can_update(delegate.for_loader, delegate.for_version.as_str()) {
+                                    if delegate.is_selected(summary.filename_hash)
+                                        && matches!(summary.update.status_if_matches(delegate.for_loader, delegate.for_version.as_str()),
+                                            bridge::instance::ContentUpdateStatus::Modrinth | bridge::instance::ContentUpdateStatus::Curseforge)
+                                    {
                                         crate::root::update_single_mod(id, summary.id, summary.filename_hash, &updating, &backend_handle, window, cx);
                                     }
                                 }

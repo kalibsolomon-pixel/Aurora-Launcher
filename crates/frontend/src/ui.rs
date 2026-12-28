@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}}, entity::{
         DataEntities, account::AccountExt, instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, home::HomePage, skins_page::SkinsPage, syncing_page::SyncingPage, update_center::UpdateCenterPage}, png_render_cache,
+    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, home::HomePage, skins_page::SkinsPage, syncing_page::SyncingPage, update_center::UpdateCenterPage, whats_new::WhatsNewPage}, png_render_cache,
 };
 
 pub struct LauncherUI {
@@ -52,6 +52,7 @@ pub enum PageType {
     Import,
     Syncing,
     UpdateCenter,
+    WhatsNew,
     ModrinthProject {
         project_id: SharedString,
         project_title: SharedString,
@@ -85,6 +86,7 @@ impl PageType {
             PageType::Import => t::import::label().into(),
             PageType::Syncing => t::instance::sync::label().into(),
             PageType::UpdateCenter => t::aurora::update_center_title().into(),
+            PageType::WhatsNew => t::aurora::whats_new().into(),
             PageType::ModrinthProject { project_title, .. } => project_title.clone(),
             // The instance's header shows its version and loader, so the title is just its name.
             PageType::InstancePage { name } => name.clone(),
@@ -102,6 +104,7 @@ pub enum LauncherPage {
     Import(Entity<ImportPage>),
     Syncing(Entity<SyncingPage>),
     UpdateCenter(Entity<UpdateCenterPage>),
+    WhatsNew(Entity<WhatsNewPage>),
     ModrinthProject(Entity<ModrinthProjectPage>),
     InstancePage(Entity<InstancePage>),
 }
@@ -123,6 +126,7 @@ impl LauncherPage {
             LauncherPage::Import(entity) => process(entity, window, cx),
             LauncherPage::Syncing(entity) => process(entity, window, cx),
             LauncherPage::UpdateCenter(entity) => process(entity, window, cx),
+            LauncherPage::WhatsNew(entity) => process(entity, window, cx),
             LauncherPage::ModrinthProject(entity) => process(entity, window, cx),
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
         };
@@ -130,12 +134,13 @@ impl LauncherPage {
         let config = InterfaceConfig::get(cx);
         let main_page = config.main_page.clone();
         let breadcrumb = config.page_path.clone();
+        let manual_updates = config.manual_updates;
         let opacity = crate::aurora_ui::motion::reveal(&main_page, window, cx);
         let page_path = PagePath::new(ui.data.clone(), main_page, breadcrumb);
         let title_bar = MainTitleBar {
             page_path,
             controls,
-            update: ui.update.clone(),
+            update: ui.update.clone().filter(|_| manual_updates),
             send: ui.data.backend_handle.clone(),
         };
 
@@ -364,6 +369,8 @@ impl LauncherUI {
             PageType::Syncing => {
                 Ok(LauncherPage::Syncing(cx.new(|cx| SyncingPage::new(data, window, cx))))
             },
+            PageType::WhatsNew => Ok(LauncherPage::WhatsNew(cx.new(|cx| WhatsNewPage::new(data, cx)))),
+            PageType::UpdateCenter if !InterfaceConfig::get(cx).manual_updates => Err(PageType::Home),
             PageType::UpdateCenter => {
                 Ok(LauncherPage::UpdateCenter(cx.new(|cx| UpdateCenterPage::new(data, window, cx))))
             },
@@ -469,6 +476,14 @@ impl LauncherUI {
 
 impl Render for LauncherUI {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !InterfaceConfig::get(cx).manual_updates {
+            if matches!(self.pending_page, Some((PageType::UpdateCenter, _))) {
+                self.pending_page = None;
+            }
+            if matches!(self.page, LauncherPage::UpdateCenter(_)) {
+                self.switch_page_without_history(PageType::Home, [].into(), window, cx);
+            }
+        }
         if let Some(pending_page) = self.pending_page.clone() {
             if let Ok(page) = Self::create_page(&self.data, pending_page.0.clone(), window, cx) {
                 self.pending_page = None;
@@ -500,7 +515,7 @@ impl Render for LauncherUI {
             ("Minecraft", &[
                 (true, t::aurora::home(), PandoraIcon::House, PageType::Home),
                 (true, t::instance::title(), PandoraIcon::Box, PageType::Instances),
-                (true, t::aurora::update_center_title(), PandoraIcon::RefreshCcw, PageType::UpdateCenter),
+                (InterfaceConfig::get(cx).manual_updates, t::aurora::update_center_title(), PandoraIcon::RefreshCcw, PageType::UpdateCenter),
             ]),
             (t::instance::content::title(), &[
                 (true, modrinth_label(), PandoraIcon::Compass, PageType::Modrinth { installing_for: None }),
@@ -720,6 +735,22 @@ impl Render for LauncherUI {
                 }
             });
 
+        let news_button = crate::aurora_ui::components::selectable(page_type == PageType::WhatsNew, cx)
+            .id("whats-new-button")
+            .role(Role::Button)
+            .aria_label(t::aurora::whats_new())
+            .focusable()
+            .tab_stop(true)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(crate::aurora_ui::tokens::CONTROL_MD)
+            .child(footer_symbol("newspaper", cx))
+            .when(iconized_sidebar, |button| button.tooltip(|window, cx| Tooltip::new(t::aurora::whats_new()).build(window, cx)))
+            .on_click(cx.listener(|launcher, _, window, cx| {
+                launcher.switch_page(PageType::WhatsNew, &[], window, cx);
+            }));
         let settings_button = div()
             .id("settings-button")
             .role(Role::Button)
@@ -837,7 +868,7 @@ impl Render for LauncherUI {
         // Compact sidebars keep the utility controls stacked above the account.
         let (header, footer) = if iconized_sidebar {
             let footer =
-                v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(settings_button).child(bug_report_button).child(account_button);
+                v_flex().pb_2().px_2().items_center().min_w_full().max_w_full().w_full().child(footer_buttons).child(news_button).child(settings_button).child(bug_report_button).child(account_button);
             (header.into_any_element(), footer)
         } else {
             let header = h_flex()
@@ -852,6 +883,13 @@ impl Render for LauncherUI {
                 .pb(crate::aurora_ui::tokens::SPACE_3)
                 .gap(crate::aurora_ui::tokens::SPACE_2)
                 .child(crate::aurora_ui::components::groove())
+                .child(news_button
+                    .w_full()
+                    .justify_start()
+                    .px(crate::aurora_ui::tokens::SPACE_2)
+                    .gap(crate::aurora_ui::tokens::SPACE_2)
+                    .text_sm()
+                    .child(t::aurora::whats_new()))
                 .child(settings_button
                     .w_full()
                     .justify_start()
@@ -906,6 +944,7 @@ fn nav_symbol(page: &PageType) -> &'static str {
         PageType::Import => "download",
         PageType::Syncing => "autorenew",
         PageType::UpdateCenter => "system_update",
+        PageType::WhatsNew => "newspaper",
     }
 }
 

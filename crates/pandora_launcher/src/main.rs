@@ -79,6 +79,15 @@ fn main() {
             .enable_all()
             .build()
             .expect("Failed to initialize Tokio runtime");
+        if runtime.block_on(backend::prepare_deferred(&launcher_dir)) {
+            drop(runtime);
+            drop(lockfile);
+            bridge::quit::request_restart();
+            if let Err(err) = backend::restart_if_updated(cli.run_instance.as_deref()) {
+                show_error(format!("Aurora Launcher could not restart after updating. {err}"));
+            }
+            return;
+        }
         let runtime_handle = runtime.handle().clone();
 
         _ = std::fs::remove_file(&socket);
@@ -200,6 +209,9 @@ fn main() {
         backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit_handler.fork_idle());
         frontend::start(launcher_dir.clone(), runtime_handle, panic_message, deadlock_message, backend_handle, frontend_recv, quit_handler);
         log::info!("Quitting...");
+        if let Err(err) = backend::restart_if_updated(None) {
+            show_error(format!("Aurora Launcher could not restart after updating. {err}"));
+        }
     } else {
         eprintln!("Connecting to existing local socket: {socket:?}");
 

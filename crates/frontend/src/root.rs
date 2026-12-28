@@ -25,6 +25,7 @@ impl Global for LauncherRootGlobal {}
 
 pub struct LauncherRoot {
     pub ui: Entity<LauncherUI>,
+    acknowledge_update: bool,
     data: DataEntities,
     focus_handle: FocusHandle,
 }
@@ -42,6 +43,7 @@ impl LauncherRoot {
 
         Self {
             ui: launcher_ui,
+            acknowledge_update: std::env::var_os("AURORA_UPDATE_TOKEN").is_some(),
             data: data.clone(),
             focus_handle,
         }
@@ -86,6 +88,16 @@ impl Render for LauncherRoot {
             return v_flex().size_full().text_color(gpui::white()).bg(gpui::red()).child(t::system::backend_shutdown()).into_any_element();
         }
 
+        if std::mem::take(&mut self.acknowledge_update) {
+            let backend = self.data.backend_handle.clone();
+            let errors = self.data.panic_messages.clone();
+            window.on_next_frame(move |_, _| {
+                if errors.panic_message.read().is_none() && errors.deadlock_message.read().is_none() {
+                    backend.send(bridge::message::MessageToBackend::UpdateWindowReady);
+                }
+            });
+        }
+
         if cx.theme().sheet.margin_top != Pixels::ZERO {
             Theme::global_mut(cx).sheet.margin_top = Pixels::ZERO;
         }
@@ -97,6 +109,8 @@ impl Render for LauncherRoot {
         v_flex()
             .size_full()
             .relative()
+            .capture_any_mouse_down(|_, _, _| bridge::quit::mark_activity())
+            .on_scroll_wheel(|_, _, _| bridge::quit::mark_activity())
             .child(self.ui.clone())
             .child(window_frame(window, cx))
             .children(sheet_layer)

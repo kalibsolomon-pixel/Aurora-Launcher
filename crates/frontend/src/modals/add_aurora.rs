@@ -951,6 +951,9 @@ pub fn render_rollback_banners(
     disabled: bool,
     cx: &App,
 ) -> Option<AnyElement> {
+    if !crate::interface_config::InterfaceConfig::get(cx).manual_updates {
+        return None;
+    }
     let entries: Vec<&AuroraRollbackInfo> = [status.client_rollback.as_ref(), status.ephemera_rollback.as_ref()]
         .into_iter()
         .flatten()

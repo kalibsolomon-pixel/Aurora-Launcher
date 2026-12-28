@@ -291,13 +291,14 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
             config: Arc::new(Mutex::new(config)),
             secret_storage,
             login_semaphore: Arc::new(Semaphore::new(1)),
-            maintenance: Semaphore::new(1),
+            maintenance: Arc::new(Semaphore::new(1)),
             benchmarking: Default::default(),
             cached_minecraft_profiles: Default::default(),
             skin_manager: Default::default(),
             server_list_pinger: Arc::new(ServerListPinger::new()),
             quit_coordinator: quit_handler,
             should_quit: AtomicBool::new(false),
+            manual_updates: AtomicBool::new(false),
             content_install_semaphore: Semaphore::new(32),
             gameplay,
             manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
@@ -752,7 +753,7 @@ pub struct BackendState {
     pub secret_storage: Arc<OnceCell<Result<PlatformSecretStorage, SecretStorageError>>>,
     pub login_semaphore: Arc<Semaphore>,
     // Reserves filesystem changes against launch startup without holding instance state during disk I/O.
-    pub(crate) maintenance: Semaphore,
+    pub(crate) maintenance: Arc<Semaphore>,
     /// Instances an A/B benchmark currently owns; other changes to their mods and settings wait until it finishes.
     pub(crate) benchmarking: Mutex<FxHashSet<InstanceID>>,
     pub cached_minecraft_profiles: Arc<RwLock<FxHashMap<Uuid, CachedMinecraftProfile>>>,
@@ -760,6 +761,7 @@ pub struct BackendState {
     pub server_list_pinger: Arc<ServerListPinger>,
     pub quit_coordinator: QuitCoordinator,
     pub should_quit: AtomicBool,
+    pub(crate) manual_updates: AtomicBool,
     pub content_install_semaphore: Semaphore,
     pub(crate) gameplay: Arc<aurora::gameplay::Gameplay>,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
@@ -804,10 +806,6 @@ impl BackendState {
 
     async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<Result<Vec<notify::Event>, Vec<notify::Error>>>) {
         log::info!("Starting backend");
-
-        if option_env!("PANDORA_UPDATE_PUBKEY").is_some() {
-            tokio::task::spawn(crate::update::check_for_updates(self.http_client_provider.redirecting(), self.send.clone()));
-        }
 
         Arc::new(self).handle(recv, watcher_rx).await;
     }
@@ -1166,7 +1164,7 @@ impl BackendState {
         }
     }
 
-    fn has_active_work(&self) -> bool {
+    pub(crate) fn has_active_work(&self) -> bool {
         let instance_state = self.instance_state.read();
         instance_state.instances.iter().any(|instance| {
             !instance.processes.is_empty()

@@ -18,6 +18,27 @@ Work in progress. See [docs/aurora/FORK_PLAN.md](docs/aurora/FORK_PLAN.md) for t
 - No third-party metadata servers (no downtime, no delay when MC updates)
 - Automatic redaction of sensitive information (i.e. access tokens) in logs
 
+## Updates
+
+At startup, official builds check for a signed launcher release and restart after installing it.
+Aurora also checks existing Fabric instances for compatible Aurora Client and Ephemera releases.
+It waits for games to finish, keeps disabled mods disabled and skips conflicting mods and files
+it cannot verify. Missing Ephemera stays uninstalled.
+
+If you start using the launcher before the download finishes, choose **Restart to update**
+when you're ready. Aurora restores the previous launcher if the replacement fails to open.
+A deferred download is checked again before the next launch, including game shortcuts.
+Interrupted downloads retry on the next startup. Aurora skips releases that fail to start
+until a newer version arrives. For a read-only installation, download the appropriate
+[installer or Debian package](https://github.com/kalibsolomon-pixel/Aurora-Launcher/releases/latest).
+
+Each instance keeps up to ten manual restore points and ten automatic restore points separately.
+
+Turn on **Settings → General → Manage updates manually** to choose when to install updates.
+This shows **Update Center**, the launcher update check and per-instance rollback controls.
+Rolling back skips that version for that instance even if you switch back to automatic updates.
+Open **What's new** beside Settings to read recent release notes in either mode.
+
 ## Playing on a busy PC or connection
 
 Open **Settings → Gameplay** and choose **Apply preset**. Aurora turns on Competitive mode,

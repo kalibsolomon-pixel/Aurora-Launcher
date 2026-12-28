@@ -63,6 +63,10 @@ pub struct InterfaceConfig {
     #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
     pub home_instance: Option<SharedString>,
 
+    /// Existing settings without this preference opt into automatic updates.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub manual_updates: bool,
+
     // Instance management
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quick_delete_mods: bool,
@@ -468,6 +472,7 @@ impl Default for InterfaceConfig {
             sidebar_width: Default::default(),
             show_sidebar_icons: true,
             home_instance: None,
+            manual_updates: false,
             quick_delete_mods: Default::default(),
             quick_delete_instance: Default::default(),
             preferred_add_content_source: Default::default(),
@@ -744,6 +749,7 @@ mod review_tests {
     fn loads_defaults_for_missing_page_preferences() {
         let config: InterfaceConfig = serde_json::from_str(r#"{"sidebar_width":216}"#).unwrap();
         assert_eq!(config.sidebar_width, 216.0);
+        assert!(!config.manual_updates);
         assert!(!config.home_quick_play_showing_servers);
         assert!(!config.instance_quick_play_showing_servers);
         assert!(!config.instance_quick_play_favourites_only);
@@ -764,6 +770,7 @@ mod review_tests {
     #[::core::prelude::v1::test]
     fn round_trips_page_preferences() {
         let config = InterfaceConfig {
+            manual_updates: true,
             home_quick_play_showing_servers: true,
             instance_quick_play_showing_servers: true,
             instance_quick_play_favourites_only: true,
@@ -788,6 +795,7 @@ mod review_tests {
         };
         let serialized = serde_json::to_vec(&config).unwrap();
         let restored: InterfaceConfig = serde_json::from_slice(&serialized).unwrap();
+        assert!(restored.manual_updates);
         assert_eq!(restored.home_quick_play_showing_servers, config.home_quick_play_showing_servers);
         assert_eq!(restored.instance_quick_play_showing_servers, config.instance_quick_play_showing_servers);
         assert_eq!(restored.instance_quick_play_favourites_only, config.instance_quick_play_favourites_only);
