@@ -6028,6 +6028,18 @@ en = "Instances, worlds and mods"
 en = "Instances, worlds and mods"
 [aurora.import_detail_app]
 en = "Profiles from its app folder"
+[aurora.import_detail_lunar]
+en = "Profile mods by version"
+[aurora.import_detail_dawn]
+en = "Formerly Feather Client"
+[aurora.import_detail_oneclient]
+en = "Instances and local game files"
+[aurora.import_hint_lunar]
+en = "Choose .lunarclient or its profiles folder. Aurora copies each version’s mods into a separate instance. Built-in Lunar features stay in Lunar."
+[aurora.import_hint_dawn]
+en = "Choose .dawn to copy local profile files, or .feather to import older custom mods by version. Shared files and built-in Dawn features stay in Dawn."
+[aurora.import_hint_oneclient]
+en = "Choose OneClient or its clusters folder. Aurora copies supported instances and their local game files. Shared files stay in OneClient."
 [aurora.import_modpack]
 en = "Modpack file"
 [aurora.import_modpack_detail]

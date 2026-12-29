@@ -135,8 +135,12 @@ the embedded PNG, platform SVGs, Windows ICO, Linux PNGs and macOS ICNS.
   instance. The Home instance is the one last opened or switched to, otherwise
   the most recently played. With no instances, Home offers Create instance and
   Import.
-- **Import** offers Prism Launcher, Modrinth App, MultiMC, ATLauncher and
-  modpack files. The launcher no longer checks for Aurora 2.x data at startup.
+- **Import** offers Prism Launcher, Modrinth App, MultiMC, ATLauncher, Lunar Client,
+  Dawn Client (formerly Feather Client), OneClient and modpack files. Lunar and
+  legacy Feather import version-specific mods. Dawn and OneClient import game
+  files stored in individual profiles. Shared game
+  directories and client accounts stay untouched. The launcher no longer checks for
+  Aurora 2.x data at startup.
 - **Instance page:** header card with icon, name, version chips (Minecraft,
   loader, and the installed Aurora Client and Ephemera in the theme color) and
   the Play button; then the page tab bar, full width and `CONTROL_LG` tall with

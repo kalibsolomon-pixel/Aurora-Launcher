@@ -185,6 +185,9 @@ impl Render for ImportPage {
             // (OtherLauncher::CurseForge, "local_fire_department", "CurseForge App", t::aurora::import_detail_app()),
             (OtherLauncher::MultiMC, "stacks", "MultiMC", t::aurora::import_detail_multimc()),
             (OtherLauncher::ATLauncher, "rocket_launch", "ATLauncher", t::aurora::import_detail_app()),
+            (OtherLauncher::Lunar, "moon_stars", OtherLauncher::Lunar.name(), t::aurora::import_detail_lunar()),
+            (OtherLauncher::Dawn, "wb_twilight", OtherLauncher::Dawn.name(), t::aurora::import_detail_dawn()),
+            (OtherLauncher::OneClient, "looks_one", OtherLauncher::OneClient.name(), t::aurora::import_detail_oneclient()),
         ];
         let sources: Vec<AnyElement> = sources
             .into_iter()
@@ -220,7 +223,7 @@ impl Render for ImportPage {
                     .child(components::card_title(t::aurora::import_heading(), cx))
                     .child(div().text_sm().text_color(muted).child(t::aurora::import_help())),
             )
-            .child(v_flex().gap(SPACE_2).children(sources));
+            .child(div().grid().grid_cols(2).gap(SPACE_2).children(sources));
 
         let mut content = v_flex().w_full().p(SPACE_3).gap(SPACE_3).child(sources_card);
         if selected.is_none() {
@@ -288,6 +291,16 @@ impl Render for ImportPage {
                 .flex_col()
                 .w_full()
                 .gap(SPACE_2);
+
+            let hint = match import_from {
+                OtherLauncher::Lunar => Some(t::aurora::import_hint_lunar()),
+                OtherLauncher::Dawn => Some(t::aurora::import_hint_dawn()),
+                OtherLauncher::OneClient => Some(t::aurora::import_hint_oneclient()),
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                import_box = import_box.child(div().text_sm().text_color(muted).child(hint));
+            }
 
             let pick_folder = cx.listener(move |_, _: &ClickEvent, _, cx| {
                 let receiver = cx.prompt_for_paths(PathPromptOptions {

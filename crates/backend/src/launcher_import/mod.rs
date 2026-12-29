@@ -8,16 +8,16 @@ use crate::{BackendState, launcher_import::{
 };
 
 mod aurora2;
+mod clients;
 mod multimc;
 mod modrinth;
 mod atlauncher;
 mod curseforge;
 
 pub fn get_import_from_other_launcher_job(other_launcher: OtherLauncher, path: Arc<Path>) -> Option<ImportFromOtherLauncherJob> {
-    if !path.is_dir() {
-        return None;
-    }
     match other_launcher {
+        OtherLauncher::Lunar | OtherLauncher::Dawn | OtherLauncher::OneClient => clients::detect(other_launcher, path),
+        _ if !path.is_dir() => None,
         OtherLauncher::Prism | OtherLauncher::MultiMC => {
             if !path.join("prismlauncher.cfg").is_file() && !path.join("multimc.cfg").is_file() && !path.join("fjordlauncher.cfg").is_file() {
                 return None;
@@ -124,13 +124,17 @@ pub async fn import_from_other_launcher(backend: &std::sync::Arc<BackendState>, 
         OtherLauncher::ATLauncher => {
             import_from_atlauncher(backend, import_job, modal_action).await;
         }
-        OtherLauncher::Aurora2 => {
-            // Copying 2.x instances is slow file work, so it runs off the backend's async threads.
+        OtherLauncher::Aurora2 | OtherLauncher::Lunar | OtherLauncher::Dawn | OtherLauncher::OneClient => {
+            // Keep large file copies off the backend's async threads.
             let backend = backend.clone();
             let Some(_job) = backend.quit_coordinator.start_job() else { return };
             tokio::task::spawn_blocking(move || {
                 let _job = _job;
-                aurora2::import_from_aurora2(&backend, import_job, modal_action);
+                if matches!(launcher, OtherLauncher::Aurora2) {
+                    aurora2::import_from_aurora2(&backend, import_job, modal_action);
+                } else {
+                    clients::import(&backend.directories.instances_dir, launcher, import_job, modal_action);
+                }
             });
         }
     }
